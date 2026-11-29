@@ -2467,6 +2467,12 @@ namespace mango::image::jpeg
             p = decodeState.buffer.ptr;
         }
 
+        // Progressive / multiscan Huffman often leaves the bit reader short of the
+        // next marker (padding / unread fill). Without a seek the parser treats
+        // entropy bytes as a marker and fails with "Incorrect JPEG data."
+        if (is_progressive || is_multiscan)
+            p = seekMarker(p, end);
+
         jpegPrintMemory(p);
 
         return p;
@@ -3016,7 +3022,7 @@ namespace mango::image::jpeg
 
                 default:
                     printLine(Print::Debug, "[ {:#x} ]", marker);
-                    header.setError("Incorrect JPEG data.");
+                    header.setError("Incorrect JPEG data (marker {:#x}).", marker);
                     p = end; // terminate parsing
                     break;
             }
