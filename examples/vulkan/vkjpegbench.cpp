@@ -36,7 +36,7 @@ struct Args
     float min_mp = 0.0f;           // 0 = send every JPEG to compute when enabled
     int inflight = 6;              // max_inflight_compute (TextureDecoder default)
     int cpu_jobs = 0;              // max_concurrent_cpu (0 = auto from HW threads)
-    int loops = 1;                 // repeat the whole set
+    int count = 1;                 // repeat the whole set
     int depth = 64;                // target in-flight decodes (submit window)
     int staging_mb = 0;            // staging arena limit (0 = default)
 };
@@ -140,7 +140,7 @@ protected:
     std::unordered_map<TextureDecoder::Handle, Inflight> m_inflight;
 
     size_t m_next = 0;             // next file index to submit
-    size_t m_total_jobs = 0;       // files * loops
+    size_t m_total_jobs = 0;       // files * count
     size_t m_completed = 0;
 
     Stats m_stats;
@@ -154,7 +154,7 @@ public:
         , m_args(args)
         , m_files(std::move(files))
     {
-        m_total_jobs = m_files.size() * size_t(std::max(m_args.loops, 1));
+        m_total_jobs = m_files.size() * size_t(std::max(m_args.count, 1));
     }
 
     ~JpegBenchWindow() override
@@ -192,8 +192,8 @@ public:
         vkGetPhysicalDeviceProperties(physicalDevice(), &props);
 
         printLine("device     : {}", props.deviceName);
-        printLine("files      : {} JPEG(s), loops {}, total jobs {}",
-            m_files.size(), std::max(m_args.loops, 1), m_total_jobs);
+        printLine("files      : {} JPEG(s), count {}, total jobs {}",
+            m_files.size(), std::max(m_args.count, 1), m_total_jobs);
         printLine("decoder    : compute={} min_mp={:.2f} wait_pipelines={} inflight={} cpu_jobs={} depth={}",
             config.compute ? "on" : "off",
             m_args.min_mp,
@@ -498,8 +498,8 @@ int mangoMain(const mango::CommandLine& commands)
         [&] (int value) { args.cpu_jobs = std::max(value, 1); });
     commands.optionInt("--depth", "submit window: keep this many decodes pending (default 64)",
         [&] (int value) { args.depth = std::max(value, 1); });
-    commands.optionInt("--loops", "repeat the whole folder N times (default 1)",
-        [&] (int value) { args.loops = std::max(value, 1); });
+    commands.optionInt("--count", "repeat the whole folder N times (default 1)",
+        [&] (int value) { args.count = std::max(value, 1); });
     commands.optionInt("--staging-limit", "staging arena limit in MB (default 256)",
         [&] (int value) { args.staging_mb = std::max(value, 1); });
     commands.positional([&] (std::string_view token)
@@ -524,7 +524,7 @@ int mangoMain(const mango::CommandLine& commands)
         printLine("    --cpu          force CPU path");
         printLine("    --min-mp F     compute threshold in megapixels (0 = all JPEGs)");
         printLine("    --no-wait      allow CPU fallback while shaders compile");
-        printLine("    --loops N      replay the set");
+        printLine("    --count N      replay the set");
         printLine("    --staging-limit MB  staging arena limit");
         printLine("    --verbose      per-image READY lines");
         return 1;

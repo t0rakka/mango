@@ -1603,9 +1603,22 @@ bool JpegCompute::prepare(image::jpeg::JpegDecoder& decoder, JpegComputeJob& job
         total += align16(max_upload[i]);
     }
 
-    // After extract, tables/pipelines and staging pack are independent. Run pack
-    // on the ThreadPool so prepare wall ≈ max(tables+pipelines, alloc+unstuff)
-    // and idle cores show up on the TP graph while scrolling.
+    // Acquire staging on this prepare thread — never inside a ThreadPool task.
+    // ConcurrentQueue::wait() cooperatively runs *any* pool task; if that task
+    // blocked in acquire while this job already held a range, staging could not
+    // drain and every prepare worker wedged (vkjpegbench --inflight 2 on 16k).
+    const u64 t_alloc0 = Time::us();
+    job.staging = m_staging.acquire(total);
+    const double alloc_ms = double(Time::us() - t_alloc0) / 1000.0;
+    if (!job.staging)
+    {
+        error = "staging allocation failed";
+        return false;
+    }
+    job.staging_bytes = size_t(total);
+
+    // Tables/pipelines overlap unstuff on the pool so prepare wall ≈
+    // max(tables+pipelines, unstuff).
     struct PackLane
     {
         bool ok = true;
@@ -1616,21 +1629,11 @@ bool JpegCompute::prepare(image::jpeg::JpegDecoder& decoder, JpegComputeJob& job
         double alloc_ms = 0.0;
         double unstuff_ms = 0.0;
     } pack;
+    pack.alloc_ms = alloc_ms;
 
     ConcurrentQueue pack_queue;
     pack_queue.enqueue([&]
     {
-        const u64 t_alloc0 = Time::us();
-        job.staging = m_staging.acquire(total);
-        pack.alloc_ms = double(Time::us() - t_alloc0) / 1000.0;
-        if (!job.staging)
-        {
-            pack.ok = false;
-            pack.error = "staging allocation failed";
-            return;
-        }
-        job.staging_bytes = size_t(total);
-
         const u64 t_pack0 = Time::us();
         u8* dst = job.staging.mapped;
         u8* const words = dst + job.src_offset[BindWords];
