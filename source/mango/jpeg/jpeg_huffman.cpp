@@ -444,9 +444,10 @@ namespace mango::image::jpeg
                         if (bits)
                         {
                             i += (symbol >> 4);
+                            symbol = buffer.receive(bits);
+                            // Keep stream aligned; drop coefficient if run past block.
                             if (i >= 64)
                                 break;
-                            symbol = buffer.receive(bits);
                             if constexpr (Spectral)
                             {
                                 output[i++] = s16(symbol);
@@ -570,8 +571,6 @@ namespace mango::image::jpeg
                     }
 
                     i += symbol >> 4;
-                    if (i >= 64)
-                        break;
 
                     if (remain < bits) [[unlikely]]
                     {
@@ -582,6 +581,10 @@ namespace mango::image::jpeg
                     top <<= unsigned(bits);
                     remain -= bits;
                     magnitude = huff_extend(magnitude, bits);
+
+                    // Keep stream aligned; drop coefficient if run past block.
+                    if (i >= 64)
+                        break;
 
                     if constexpr (Spectral)
                     {
@@ -674,19 +677,19 @@ namespace mango::image::jpeg
         }
         else
         {
+            // r is a zero-run only for a coefficient/ZRL; for EOB it is the EOBRUN field.
             for (int i = start; i <= end; ++i)
             {
                 int s = ac->decode(buffer);
                 int r = s >> 4;
                 s &= 15;
 
-                i += r;
-                if (i > end)
-                    break;
-
                 if (s)
                 {
+                    i += r;
                     s = buffer.receive(s);
+                    if (i > end)
+                        break;
                     output[zigzagTable[i]] = s16(s << state->successive_low);
                 }
                 else
@@ -702,6 +705,7 @@ namespace mango::image::jpeg
                         --huffman.eob_run;
                         break;
                     }
+                    i += 15; // ZRL
                 }
             }
         }
