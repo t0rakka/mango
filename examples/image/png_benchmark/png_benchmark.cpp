@@ -45,7 +45,9 @@ using namespace mango::image;
 bool g_option_save = true;
 bool g_option_tracing = false;
 bool g_option_multithread = true;
+bool g_option_mango_only = false;
 int g_option_compression = 4;
+int g_option_count = 1;
 
 // ----------------------------------------------------------------------
 // utils
@@ -713,6 +715,9 @@ void test_file(const std::string& filename)
     printLine("          decode(ms)  encode(ms)   size(KB)        ");
     printLine("---------------------------------------------------");
 
+    if (!g_option_mango_only)
+    {
+
 #if defined ENABLE_LIBPNG
     test("libpng:  ", load_libpng, save_libpng, buffer, bitmap);
 #endif
@@ -745,8 +750,53 @@ void test_file(const std::string& filename)
     test("wuffs:   ", load_wuffs, save_none, buffer, bitmap);
 #endif
 
+    } // !g_option_mango_only
+
 #if defined(ENABLE_MANGO)
-    test("mango:   ", load_mango, save_mango, buffer, bitmap);
+    auto print_mango_row = [](const char* name, u64 load_us, u64 save_us, size_t bytes)
+    {
+        std::string msg = name;
+        msg += fmt::format("  {:7}.{} ", load_us / 1000, (load_us / 100) % 10);
+        if (g_option_save)
+            msg += fmt::format("  {:7}.{} ", save_us / 1000, (save_us / 100) % 10);
+        else
+            msg += "        N/A ";
+        msg += fmt::format("  {:8}", bytes / 1024);
+        printLine(msg);
+    };
+
+    const int run_count = std::max(1, g_option_count);
+    u64 load_total = 0;
+    u64 save_total = 0;
+    u64 load_lowest = ~0ull;
+    u64 save_lowest = ~0ull;
+    size_t size = 0;
+
+    for (int i = 0; i < run_count; ++i)
+    {
+        u64 time0 = Time::us();
+        load_mango(buffer);
+        u64 time1 = Time::us();
+        size = save_mango(bitmap);
+        u64 time2 = Time::us();
+
+        const u64 load = time1 - time0;
+        const u64 save = time2 - time1;
+        load_total += load;
+        save_total += save;
+        load_lowest = std::min(load_lowest, load);
+        save_lowest = std::min(save_lowest, save);
+
+        print_mango_row(i == 0 ? "mango:   " : "         ", load, save, size);
+    }
+
+    if (run_count > 1)
+    {
+        printLine("---------------------------------------------------");
+        print_mango_row("average: ", load_total / u64(run_count), save_total / u64(run_count), size);
+        print_mango_row("lowest : ", load_lowest, save_lowest, size);
+        printLine("---------------------------------------------------");
+    }
 #endif
 }
 
@@ -799,30 +849,33 @@ void test_folder(Path& path)
     FileIndex index;
     scan(path, index);
 
-    std::vector<TestCodec> codecs =
+    std::vector<TestCodec> codecs;
+
+    if (!g_option_mango_only)
     {
 #if defined ENABLE_LIBPNG
-        { load_libpng, "libpng" },
+        codecs.push_back({ load_libpng, "libpng" });
 #endif
 #if defined ENABLE_LODEPNG
-        { load_lodepng, "lodepng" },
+        codecs.push_back({ load_lodepng, "lodepng" });
 #endif
 #if defined(ENABLE_STB)
-        { load_stb, "stb" },
+        codecs.push_back({ load_stb, "stb" });
 #endif
 #if defined(ENABLE_SPNG)
-        { load_spng, "spng" },
+        codecs.push_back({ load_spng, "spng" });
 #endif
 #if defined(ENABLE_BLEND2D)
-        { load_blend2d, "blend2d" },
+        codecs.push_back({ load_blend2d, "blend2d" });
 #endif
 #if defined(ENABLE_WUFFS)
-        { load_wuffs, "wuffs" },
+        codecs.push_back({ load_wuffs, "wuffs" });
 #endif
+    }
+
 #if defined(ENABLE_MANGO)
-        { load_mango, "mango" },
+    codecs.push_back({ load_mango, "mango" });
 #endif
-    };
 
     printLine("Decoding {} images.", index.size());
 
@@ -905,6 +958,18 @@ namespace
             []()
             {
                 g_option_save = false;
+            });
+
+        commands.flag("--mango", "benchmark mango codec only",
+            []()
+            {
+                g_option_mango_only = true;
+            });
+
+        commands.optionInt("--count", "total mango benchmark runs (minimum 1)",
+            [](int value)
+            {
+                g_option_count = value;
             });
     }
 
