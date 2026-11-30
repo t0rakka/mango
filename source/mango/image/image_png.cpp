@@ -71,6 +71,7 @@ namespace fpng
         Integration with mango includes some modifications:
         - use the existing architecture neutral load/store
         - defer Adler32 checksum computation to the caller
+        - optional non-final blocks with empty stored sync flush (pLLD / multi-IDAT)
     */
     using namespace mango;
 
@@ -4473,19 +4474,15 @@ namespace
         Buffer buffer(bytes_per_scan * surface.height);
 
         const int N = div_ceil(surface.height, segment_height);
+        const int level = math::clamp(options.compression, 0, 9);
 
         // fpng: 4-byte symbols → 32-bit pixels (factor 1) or 64-bit as two symbols (factor 2)
+        // Luminance I/IA at 8/16 bpp fall through to the zlib/isal path below.
         int fpng_factor = 0;
         switch (surface.format.bits)
         {
             case 32: fpng_factor = 1; break;
             case 64: fpng_factor = 2; break;
-        }
-
-        if (!fpng_factor)
-        {
-            status.setError("parallel PNG encode requires 32 or 64 bit pixels.");
-            return;
         }
 
         u32 cumulative_adler = 1;
@@ -4513,56 +4510,60 @@ namespace
             {
                 filter_range(source.address, surface, color_bits, y, y + h);
 
-                // fpng per pLLD segment: non-last clears BFINAL + sync flush,
-                // non-first strips zlib header, last reserves Adler for combine.
-                constexpr size_t guardband = 4096;
-                Buffer compressed(source.size + guardband);
+                Memory segment_memory;
+                u32 segment_adler = 0;
+                u32 segment_length = u32(source.size);
 
-                size_t bytes_out = fpng::pixel_deflate_dyn_4_rle_one_pass(
-                    source.address,
-                    u32(surface.width * fpng_factor),
-                    u32(h),
-                    compressed.data(),
-                    u32(compressed.size()),
-                    is_last);
-
-                if (!bytes_out)
+                if (fpng_factor)
                 {
-                    u32 block_overhead = u32(((source.size + 65534) / 65535) * 5);
-                    u32 header_and_adler = 6;
-                    compressed.resize(source.size + block_overhead + header_and_adler + guardband);
-                    bytes_out = fpng::write_raw_block(
-                        source.address, u32(source.size),
-                        compressed.data(), u32(compressed.size()),
+                    // fpng per pLLD segment: non-last clears BFINAL + sync flush,
+                    // non-first strips zlib header, last reserves Adler for combine.
+                    constexpr size_t guardband = 4096;
+                    Buffer compressed(source.size + guardband);
+
+                    size_t bytes_out = fpng::pixel_deflate_dyn_4_rle_one_pass(
+                        source.address,
+                        u32(surface.width * fpng_factor),
+                        u32(h),
+                        compressed.data(),
+                        u32(compressed.size()),
                         is_last);
-                }
 
-                if (!bytes_out)
-                {
-                    encoding_failure = true;
-                    return;
-                }
+                    if (!bytes_out)
+                    {
+                        u32 block_overhead = u32(((source.size + 65534) / 65535) * 5);
+                        u32 header_and_adler = 6;
+                        compressed.resize(source.size + block_overhead + header_and_adler + guardband);
+                        bytes_out = fpng::write_raw_block(
+                            source.address, u32(source.size),
+                            compressed.data(), u32(compressed.size()),
+                            is_last);
+                    }
 
-                // reserve Adler slot on the final segment (filled in ticket order)
-                if (is_last)
-                {
-                    if (bytes_out + 4 > compressed.size())
+                    if (!bytes_out)
                     {
                         encoding_failure = true;
                         return;
                     }
-                    bigEndian::ustore32(compressed.data() + bytes_out, 0);
-                    bytes_out += 4;
+
+                    // reserve Adler slot on the final segment (filled in ticket order)
+                    if (is_last)
+                    {
+                        if (bytes_out + 4 > compressed.size())
+                        {
+                            encoding_failure = true;
+                            return;
+                        }
+                        bigEndian::ustore32(compressed.data() + bytes_out, 0);
+                        bytes_out += 4;
+                    }
+
+                    compressed.resize(bytes_out);
+                    segment_memory = compressed.acquire();
+                    segment_adler = adler32(1, source);
                 }
-
-                compressed.resize(bytes_out);
-                Memory segment_memory = compressed.acquire();
-                u32 segment_adler = adler32(1, source);
-                u32 segment_length = u32(source.size);
-
-#if 0 // memorabilia: previous ISAL / zlib parallel segment encoder
-                const int level = math::clamp(options.compression, 0, 9);
-
+                else
+                {
 #if defined(USE_ISAL_ENCODE)
 
                 constexpr size_t TEMP_SIZE = 128 * 1024;
@@ -4621,7 +4622,7 @@ namespace
                 zstream.gzip_flag = IGZIP_ZLIB;
                 zstream.hist_bits = 15; // log2 compression window size
 
-                Buffer compressed_legacy;
+                Buffer compressed;
 
                 while (zstream.avail_in != 0)
                 {
@@ -4634,13 +4635,13 @@ namespace
 
                     if (zstream.avail_out == 0)
                     {
-                        compressed_legacy.append(temp, TEMP_SIZE);
+                        compressed.append(temp, TEMP_SIZE);
                         zstream.next_out = temp;
                         zstream.avail_out = u32(TEMP_SIZE);
                     }
                 }
 
-                compressed_legacy.append(temp, TEMP_SIZE - zstream.avail_out);
+                compressed.append(temp, TEMP_SIZE - zstream.avail_out);
                 zstream.next_out = temp;
                 zstream.avail_out = u32(TEMP_SIZE);
 
@@ -4661,9 +4662,9 @@ namespace
                     return;
                 }
 
-                compressed_legacy.append(temp, TEMP_SIZE - zstream.avail_out);
+                compressed.append(temp, TEMP_SIZE - zstream.avail_out);
 
-                segment_memory = compressed_legacy.acquire();
+                segment_memory = compressed.acquire();
                 segment_adler = adler32(1, source);
 
 #else
@@ -4682,7 +4683,7 @@ namespace
 
                 ::deflateInit(&strm, level);
 
-                Buffer compressed_legacy;
+                Buffer compressed;
 
                 while (strm.avail_in != 0)
                 {
@@ -4695,13 +4696,13 @@ namespace
 
                     if (strm.avail_out == 0)
                     {
-                        compressed_legacy.append(temp, TEMP_SIZE);
+                        compressed.append(temp, TEMP_SIZE);
                         strm.next_out = temp;
                         strm.avail_out = TEMP_SIZE;
                     }
                 }
 
-                compressed_legacy.append(temp, TEMP_SIZE - strm.avail_out);
+                compressed.append(temp, TEMP_SIZE - strm.avail_out);
                 strm.next_out = temp;
                 strm.avail_out = TEMP_SIZE;
 
@@ -4715,13 +4716,13 @@ namespace
 
                 ::deflateEnd(&strm);
 
-                compressed_legacy.append(temp, TEMP_SIZE - strm.avail_out);
+                compressed.append(temp, TEMP_SIZE - strm.avail_out);
 
-                segment_memory = compressed_legacy.acquire();
+                segment_memory = compressed.acquire();
                 segment_adler = strm.adler;
 
 #endif
-#endif // memorabilia
+                }
 
                 ticket.consume([=, &cumulative_adler, &stream]
                 {
@@ -4756,7 +4757,13 @@ namespace
 
         if (encoding_failure)
         {
-            status.setError("fpng encoding failure.");
+            status.setError(fpng_factor ? "fpng encoding failure." :
+#if defined(USE_ISAL_ENCODE)
+                "ISAL encoding failure."
+#else
+                "ZLib encoding failure."
+#endif
+            );
         }
     }
 
