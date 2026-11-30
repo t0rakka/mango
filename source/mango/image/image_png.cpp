@@ -137,13 +137,18 @@ namespace fpng
 } while(0)
 
     static
-    u32 pixel_deflate_dyn_4_rle_one_pass(const u8* pImg, u32 w, u32 h, u8* pDst, u32 dst_buf_size)
+    // final_block: when false, clear BFINAL so the stream can continue (pLLD segments).
+    // Adler32 is never written here; the caller appends it on the final segment.
+    u32 pixel_deflate_dyn_4_rle_one_pass(const u8* pImg, u32 w, u32 h, u8* pDst, u32 dst_buf_size, bool final_block = true)
     {
         const u32 bpl = 1 + w * 4;
 
         if (dst_buf_size < sizeof(g_dyn_huff_4))
             return false;
         memcpy(pDst, g_dyn_huff_4, sizeof(g_dyn_huff_4));
+        // g_dyn_huff_4 = zlib header (2) + dyn block with BFINAL=1 baked in bit0 of byte 2
+        if (!final_block)
+            pDst[2] &= ~u8(1);
         u32 dst_ofs = sizeof(g_dyn_huff_4);
 
         u64 bit_buf = DYN_HUFF_4_BITBUF;
@@ -250,13 +255,34 @@ do_literals:
 
         PUT_BITS_CZ(g_dyn_huff_4_codes[256].m_code, g_dyn_huff_4_codes[256].m_code_size);
 
-        PUT_BITS_FORCE_FLUSH;
+        if (final_block)
+        {
+            // BFINAL=1: trailing bits in the last byte are ignored; Adler follows at byte boundary.
+            PUT_BITS_FORCE_FLUSH;
+        }
+        else
+        {
+            // BFINAL=0: zero-padding after EOB would be parsed as the next block header.
+            // Emit an empty stored block (zlib sync flush) so the stream is byte-aligned
+            // and a following segment can start a new deflate block cleanly.
+            PUT_BITS(0, 3); // BFINAL=0, BTYPE=00 (stored)
+            PUT_BITS_FORCE_FLUSH; // byte-align (required padding before LEN)
+
+            if ((dst_ofs + 4) > dst_buf_size)
+                return 0;
+
+            pDst[dst_ofs + 0] = 0x00; // LEN
+            pDst[dst_ofs + 1] = 0x00;
+            pDst[dst_ofs + 2] = 0xFF; // ~LEN
+            pDst[dst_ofs + 3] = 0xFF;
+            dst_ofs += 4;
+        }
 
         return dst_ofs;
     }
 
     static
-    u32 write_raw_block(const u8* pSrc, u32 src_len, u8* pDst, u32 dst_buf_size)
+    u32 write_raw_block(const u8* pSrc, u32 src_len, u8* pDst, u32 dst_buf_size, bool final_block = true)
     {
         if (dst_buf_size < 2)
             return 0;
@@ -271,12 +297,13 @@ do_literals:
         {
             const u32 src_remaining = src_len - src_ofs;
             const u32 block_size = std::min<u32>(UINT16_MAX, src_remaining);
-            const bool final_block = (block_size == src_remaining);
+            const bool is_last_stored = (block_size == src_remaining);
+            const bool mark_final = final_block && is_last_stored;
 
             if ((dst_ofs + 5 + block_size) > dst_buf_size)
                 return 0;
 
-            pDst[dst_ofs + 0] = final_block ? 1 : 0;
+            pDst[dst_ofs + 0] = mark_final ? 1 : 0;
 
             pDst[dst_ofs + 1] = block_size & 0xFF;
             pDst[dst_ofs + 2] = (block_size >> 8) & 0xFF;
@@ -4446,7 +4473,20 @@ namespace
         Buffer buffer(bytes_per_scan * surface.height);
 
         const int N = div_ceil(surface.height, segment_height);
-        const int level = math::clamp(options.compression, 0, 9);
+
+        // fpng: 4-byte symbols → 32-bit pixels (factor 1) or 64-bit as two symbols (factor 2)
+        int fpng_factor = 0;
+        switch (surface.format.bits)
+        {
+            case 32: fpng_factor = 1; break;
+            case 64: fpng_factor = 2; break;
+        }
+
+        if (!fpng_factor)
+        {
+            status.setError("parallel PNG encode requires 32 or 64 bit pixels.");
+            return;
+        }
 
         u32 cumulative_adler = 1;
 
@@ -4472,6 +4512,56 @@ namespace
             q.enqueue([=, &encoding_failure, &surface, &stream, &cumulative_adler]
             {
                 filter_range(source.address, surface, color_bits, y, y + h);
+
+                // fpng per pLLD segment: non-last clears BFINAL + sync flush,
+                // non-first strips zlib header, last reserves Adler for combine.
+                constexpr size_t guardband = 4096;
+                Buffer compressed(source.size + guardband);
+
+                size_t bytes_out = fpng::pixel_deflate_dyn_4_rle_one_pass(
+                    source.address,
+                    u32(surface.width * fpng_factor),
+                    u32(h),
+                    compressed.data(),
+                    u32(compressed.size()),
+                    is_last);
+
+                if (!bytes_out)
+                {
+                    u32 block_overhead = u32(((source.size + 65534) / 65535) * 5);
+                    u32 header_and_adler = 6;
+                    compressed.resize(source.size + block_overhead + header_and_adler + guardband);
+                    bytes_out = fpng::write_raw_block(
+                        source.address, u32(source.size),
+                        compressed.data(), u32(compressed.size()),
+                        is_last);
+                }
+
+                if (!bytes_out)
+                {
+                    encoding_failure = true;
+                    return;
+                }
+
+                // reserve Adler slot on the final segment (filled in ticket order)
+                if (is_last)
+                {
+                    if (bytes_out + 4 > compressed.size())
+                    {
+                        encoding_failure = true;
+                        return;
+                    }
+                    bigEndian::ustore32(compressed.data() + bytes_out, 0);
+                    bytes_out += 4;
+                }
+
+                compressed.resize(bytes_out);
+                Memory segment_memory = compressed.acquire();
+                u32 segment_adler = adler32(1, source);
+                u32 segment_length = u32(source.size);
+
+#if 0 // memorabilia: previous ISAL / zlib parallel segment encoder
+                const int level = math::clamp(options.compression, 0, 9);
 
 #if defined(USE_ISAL_ENCODE)
 
@@ -4531,7 +4621,7 @@ namespace
                 zstream.gzip_flag = IGZIP_ZLIB;
                 zstream.hist_bits = 15; // log2 compression window size
 
-                Buffer compressed;
+                Buffer compressed_legacy;
 
                 while (zstream.avail_in != 0)
                 {
@@ -4544,13 +4634,13 @@ namespace
 
                     if (zstream.avail_out == 0)
                     {
-                        compressed.append(temp, TEMP_SIZE);
+                        compressed_legacy.append(temp, TEMP_SIZE);
                         zstream.next_out = temp;
                         zstream.avail_out = u32(TEMP_SIZE);
                     }
                 }
 
-                compressed.append(temp, TEMP_SIZE - zstream.avail_out);
+                compressed_legacy.append(temp, TEMP_SIZE - zstream.avail_out);
                 zstream.next_out = temp;
                 zstream.avail_out = u32(TEMP_SIZE);
 
@@ -4571,13 +4661,10 @@ namespace
                     return;
                 }
 
-                compressed.append(temp, TEMP_SIZE - zstream.avail_out);
+                compressed_legacy.append(temp, TEMP_SIZE - zstream.avail_out);
 
-                // capture compressed memory
-                Memory segment_memory = compressed.acquire();
-
-                u32 segment_adler = adler32(1, source);
-                u32 segment_length = u32(source.size);
+                segment_memory = compressed_legacy.acquire();
+                segment_adler = adler32(1, source);
 
 #else
 
@@ -4595,7 +4682,7 @@ namespace
 
                 ::deflateInit(&strm, level);
 
-                Buffer compressed;
+                Buffer compressed_legacy;
 
                 while (strm.avail_in != 0)
                 {
@@ -4608,13 +4695,13 @@ namespace
 
                     if (strm.avail_out == 0)
                     {
-                        compressed.append(temp, TEMP_SIZE);
+                        compressed_legacy.append(temp, TEMP_SIZE);
                         strm.next_out = temp;
                         strm.avail_out = TEMP_SIZE;
                     }
                 }
 
-                compressed.append(temp, TEMP_SIZE - strm.avail_out);
+                compressed_legacy.append(temp, TEMP_SIZE - strm.avail_out);
                 strm.next_out = temp;
                 strm.avail_out = TEMP_SIZE;
 
@@ -4628,15 +4715,13 @@ namespace
 
                 ::deflateEnd(&strm);
 
-                compressed.append(temp, TEMP_SIZE - strm.avail_out);
+                compressed_legacy.append(temp, TEMP_SIZE - strm.avail_out);
 
-                // capture compressed memory
-                Memory segment_memory = compressed.acquire();
-
-                u32 segment_adler = strm.adler;
-                u32 segment_length = u32(source.size);
+                segment_memory = compressed_legacy.acquire();
+                segment_adler = strm.adler;
 
 #endif
+#endif // memorabilia
 
                 ticket.consume([=, &cumulative_adler, &stream]
                 {
@@ -4671,11 +4756,7 @@ namespace
 
         if (encoding_failure)
         {
-#if defined(USE_ISAL_ENCODE)
-            status.setError("ISAL encoding failure.");
-#else
-            status.setError("ZLib encoding failure.");
-#endif
+            status.setError("fpng encoding failure.");
         }
     }
 
