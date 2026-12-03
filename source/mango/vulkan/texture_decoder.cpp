@@ -763,7 +763,13 @@ struct TextureDecoder::Impl
         job->downscale = info.width != info.source_width || info.height != info.source_height;
 
         info.format = plan.format;
-        info.image_format = plan.format;
+        // 8-bit sRGB is stored as codes in a UNORM image, with an sRGB view on
+        // top. JPEG compute already did this (the storage image cannot be sRGB).
+        // The CPU path used to create the image as sRGB, so the only sample was
+        // linear light and an sRGB block format encoded that light a second time.
+        info.image_format = plan.format == VK_FORMAT_R8G8B8A8_SRGB
+            ? VK_FORMAT_R8G8B8A8_UNORM
+            : plan.format;
         info.linear = plan.convert || plan.format != VK_FORMAT_R8G8B8A8_SRGB;
         info.needs_tonemap = isHdrContent(header, plan);
         info.color = header.color;
@@ -810,8 +816,6 @@ struct TextureDecoder::Impl
         // Estimate only — the VkImage is allocated in ensureImage() at record/submit
         // time. Allocating here pinned ~1 GB per job for every prepare/CPU-wait entry
         // and blew past any client memory budget on 16k folders.
-        if (job->storage)
-            info.image_format = VK_FORMAT_R8G8B8A8_UNORM;
         const size_t bpp = plan.format == VK_FORMAT_R16G16B16A16_SFLOAT ? 8u
             : plan.format == VK_FORMAT_R32G32B32A32_SFLOAT ? 16u : 4u;
         report.image_bytes = size_t(info.width) * size_t(info.height) * bpp;
@@ -869,12 +873,18 @@ struct TextureDecoder::Impl
             .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
         };
 
-        if (job.storage)
+        // Same image for both decoders: UNORM codes, mutable sRGB view. Compute
+        // also needs storage usage, which an sRGB format cannot carry.
+        if (job.plan.format == VK_FORMAT_R8G8B8A8_SRGB)
         {
             image_info.pNext = &format_list;
-            image_info.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
+            image_info.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
             image_info.format = VK_FORMAT_R8G8B8A8_UNORM;
-            image_info.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+            if (job.storage)
+            {
+                image_info.flags |= VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
+                image_info.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+            }
             job.info.image_format = VK_FORMAT_R8G8B8A8_UNORM;
         }
 

@@ -651,7 +651,7 @@ protected:
         retire(m_current);
         m_current = std::move(texture);
 
-        setTitle(fmt::format("vkimageview: [{}/{}] {} ({} x {})", index + 1, m_args.files.size(),
+        setTitle(fmt::format("imageview: [{}/{}] {} ({} x {})", index + 1, m_args.files.size(),
             filesystem::removePath(filename), m_current.info.width, m_current.info.height));
 
         advance();
@@ -917,7 +917,7 @@ int mangoMain(const mango::CommandLine& commands)
 
     if (args.files.empty())
     {
-        printLine("usage: vkimageview [options] file [file ...]");
+        printLine("usage: imageview [options] file [file ...]");
         printLine("  keys: left/right/space = previous/next, R = reload, 1/2 = nearest/linear, F = fullscreen, Esc = quit");
         printLine("  tip:  --warmup 1 --count 8 --quit file.jpg   (gpujpeg-style warm timing)");
         return 1;
@@ -962,7 +962,7 @@ int mangoMain(const mango::CommandLine& commands)
     VkApplicationInfo applicationInfo =
     {
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        .pApplicationName = "vkimageview",
+        .pApplicationName = "imageview",
         .applicationVersion = 1,
         .pEngineName = "mango",
         .engineVersion = 1,
@@ -973,7 +973,7 @@ int mangoMain(const mango::CommandLine& commands)
 
     VulkanContext context(instance);
     ImageViewWindow window(context, args);
-    window.setTitle("vkimageview");
+    window.setTitle("imageview");
 
     EventLoopConfig config;
     config.mode = FrameMode::OnDemand;

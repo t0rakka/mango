@@ -526,6 +526,7 @@ if (BUILD_VULKAN)
         FILE(GLOB VULKAN_SOURCES
             "${MANGO_SOURCE_DIR}/vulkan/*.cpp"
             "${MANGO_SOURCE_DIR}/vulkan/font/*.cpp"
+            "${MANGO_SOURCE_DIR}/vulkan/compress/*.cpp"
         )
 
     elseif (NOT EMSCRIPTEN)
@@ -533,6 +534,7 @@ if (BUILD_VULKAN)
         FILE(GLOB VULKAN_SOURCES
             "${MANGO_SOURCE_DIR}/vulkan/*.cpp"
             "${MANGO_SOURCE_DIR}/vulkan/font/*.cpp"
+            "${MANGO_SOURCE_DIR}/vulkan/compress/*.cpp"
         )
 
     endif ()
