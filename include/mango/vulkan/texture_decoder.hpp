@@ -71,8 +71,8 @@ namespace mango::vulkan
         u32 source_width = 0;       // file dimensions
         u32 source_height = 0;
 
-        VkFormat format = VK_FORMAT_UNDEFINED;          // view format to sample with
-        VkFormat image_format = VK_FORMAT_UNDEFINED;    // VkImage creation format (mutable to format)
+        VkFormat format = VK_FORMAT_UNDEFINED;          // view to sample. sRGB decodes to linear light
+        VkFormat image_format = VK_FORMAT_UNDEFINED;    // image format. 8-bit sRGB is UNORM codes, mutable to format
 
         bool linear = false;        // stored values are linear (format is not an _SRGB view)
         bool needs_tonemap = false; // scene-linear values can exceed display range
@@ -162,7 +162,7 @@ namespace mango::vulkan
         // Compute decodes recorded but not yet retired. Each owns a slot of device
         // buffers sized to the largest JPEG it has decoded (132 bytes per 8x8
         // block, roughly 75 MB for a 24 MP 4:2:0 frame). Default 6 matches the
-        // throughput sweet spot on high-end GPUs (vkjpegbench / RTX 4090); beyond
+        // throughput sweet spot on high-end GPUs (jpegbench / RTX 4090); beyond
         // that READY grows with little wall-time gain.
         int max_inflight_compute = 6;
 

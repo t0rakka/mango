@@ -391,7 +391,7 @@ private:
 
         std::string summary = fmt::format(
             "==================================================\n"
-            "vkjpegbench  (TextureDecoder stress)\n"
+            "jpegbench  (TextureDecoder stress)\n"
             "  wall       : {:.2f} ms ({:.2f} s)\n"
             "  jobs       : submitted={} ready={} failed={} cancelled={}\n"
             "  paths      : compute={} cpu={}\n"
@@ -452,13 +452,6 @@ private:
         summary += "==================================================\n";
 
         printLine("{}", summary);
-        // WinMain/AllocConsole often detach stdout from the parent pipe; keep a
-        // copy on disk so scripted runs can read the numbers.
-        if (FILE* fp = std::fopen("vkjpegbench.log", "w"))
-        {
-            std::fputs(summary.c_str(), fp);
-            std::fclose(fp);
-        }
         requestQuit();
     }
 };
@@ -513,7 +506,7 @@ int mangoMain(const mango::CommandLine& commands)
 
     if (args.root.empty())
     {
-        printLine("usage: vkjpegbench [options] <folder>");
+        printLine("usage: jpegbench [options] <folder>");
         printLine("  Recursively loads every JPEG under <folder> into vulkan::TextureDecoder");
         printLine("  and measures READY throughput with a deep in-flight pipeline.");
         printLine("");
@@ -577,7 +570,7 @@ int mangoMain(const mango::CommandLine& commands)
     VkApplicationInfo applicationInfo =
     {
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        .pApplicationName = "vkjpegbench",
+        .pApplicationName = "jpegbench",
         .applicationVersion = 1,
         .pEngineName = "mango",
         .engineVersion = 1,
@@ -588,7 +581,7 @@ int mangoMain(const mango::CommandLine& commands)
     VulkanContext context(instance);
 
     JpegBenchWindow window(context, args, std::move(files));
-    window.setTitle("vkjpegbench");
+    window.setTitle("jpegbench");
 
     EventLoopConfig config;
     config.mode = FrameMode::OnDemand;

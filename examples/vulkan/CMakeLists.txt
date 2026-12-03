@@ -5,6 +5,7 @@ list(APPEND EXAMPLES
     font
     vkimageview
     vkjpegbench
+    vkcompress
 )
 
 if (IMAGE_FORMAT_KTX2)
@@ -16,6 +17,11 @@ foreach(example IN LISTS EXAMPLES)
     set_target_properties(${example} PROPERTIES FOLDER "examples/vulkan")
     source_group("" FILES ${example}.cpp)
 endforeach()
+
+# The OpenGL and misc trees already own the target names imageview and compress.
+set_target_properties(vkimageview PROPERTIES OUTPUT_NAME imageview)
+set_target_properties(vkjpegbench PROPERTIES OUTPUT_NAME jpegbench)
+set_target_properties(vkcompress PROPERTIES OUTPUT_NAME compress)
 
 file(COPY data DESTINATION ${CMAKE_CURRENT_BINARY_DIR})
 

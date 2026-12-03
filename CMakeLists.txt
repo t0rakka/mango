@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.19)
 project(mango
-        VERSION 3.11.1
+        VERSION 3.12.0
         DESCRIPTION "C++ Graphics Library for the NÖRDS"
         LANGUAGES CXX C)
 
@@ -526,6 +526,7 @@ if (BUILD_VULKAN)
         FILE(GLOB VULKAN_SOURCES
             "${MANGO_SOURCE_DIR}/vulkan/*.cpp"
             "${MANGO_SOURCE_DIR}/vulkan/font/*.cpp"
+            "${MANGO_SOURCE_DIR}/vulkan/compress/*.cpp"
         )
 
     elseif (NOT EMSCRIPTEN)
@@ -533,6 +534,7 @@ if (BUILD_VULKAN)
         FILE(GLOB VULKAN_SOURCES
             "${MANGO_SOURCE_DIR}/vulkan/*.cpp"
             "${MANGO_SOURCE_DIR}/vulkan/font/*.cpp"
+            "${MANGO_SOURCE_DIR}/vulkan/compress/*.cpp"
         )
 
     endif ()

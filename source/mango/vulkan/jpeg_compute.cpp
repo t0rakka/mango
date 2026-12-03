@@ -1606,7 +1606,7 @@ bool JpegCompute::prepare(image::jpeg::JpegDecoder& decoder, JpegComputeJob& job
     // Acquire staging on this prepare thread — never inside a ThreadPool task.
     // ConcurrentQueue::wait() cooperatively runs *any* pool task; if that task
     // blocked in acquire while this job already held a range, staging could not
-    // drain and every prepare worker wedged (vkjpegbench --inflight 2 on 16k).
+    // drain and every prepare worker wedged (jpegbench --inflight 2 on 16k).
     const u64 t_alloc0 = Time::us();
     job.staging = m_staging.acquire(total);
     const double alloc_ms = double(Time::us() - t_alloc0) / 1000.0;
