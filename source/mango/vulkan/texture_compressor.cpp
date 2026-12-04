@@ -4,8 +4,12 @@
 */
 #include <mango/vulkan/texture_compressor.hpp>
 
+#include <mango/image/compression.hpp>
+
 #include <algorithm>
+#include <cstring>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <utility>
 
@@ -158,9 +162,57 @@ namespace mango::vulkan
             return effort == CompressEffort::Fast ? 0 : 1;
         }
 
+        // Bytes of one tightly packed uncompressed texel. 0 when this compressor
+        // will not upload the format.
+        u32 texelBytes(VkFormat format)
+        {
+            switch (format)
+            {
+                case VK_FORMAT_R8_UNORM:
+                case VK_FORMAT_R8_SNORM:
+                case VK_FORMAT_R8_SRGB:
+                    return 1;
+                case VK_FORMAT_R8G8_UNORM:
+                case VK_FORMAT_R8G8_SNORM:
+                case VK_FORMAT_R8G8_SRGB:
+                case VK_FORMAT_R16_UNORM:
+                case VK_FORMAT_R16_SNORM:
+                case VK_FORMAT_R16_SFLOAT:
+                    return 2;
+                case VK_FORMAT_R8G8B8A8_UNORM:
+                case VK_FORMAT_R8G8B8A8_SNORM:
+                case VK_FORMAT_R8G8B8A8_SRGB:
+                case VK_FORMAT_B8G8R8A8_UNORM:
+                case VK_FORMAT_B8G8R8A8_SRGB:
+                case VK_FORMAT_R16G16_UNORM:
+                case VK_FORMAT_R16G16_SNORM:
+                case VK_FORMAT_R16G16_SFLOAT:
+                case VK_FORMAT_R32_SFLOAT:
+                    return 4;
+                case VK_FORMAT_R16G16B16A16_UNORM:
+                case VK_FORMAT_R16G16B16A16_SNORM:
+                case VK_FORMAT_R16G16B16A16_SFLOAT:
+                case VK_FORMAT_R32G32_SFLOAT:
+                    return 8;
+                case VK_FORMAT_R32G32B32A32_SFLOAT:
+                    return 16;
+                default:
+                    return 0;
+            }
+        }
+
+        u64 blockByteCount(VkFormat format, u32 width, u32 height)
+        {
+            const TextureFormat vkFormat = TextureFormat(u32(format));
+            image::TextureCompression tc(vkFormat);
+            if (tc.bytes == 0 || tc.vulkan != u32(format))
+                return 0;
+            return tc.getBlockBytes(int(width), int(height));
+        }
+
         template <typename CodecResult>
         CompressResult pack(u64 handle, const CodecResult& codec, ImageAllocation image, VkImageView view,
-                            VkFormat written, VkFormat requested, u32 width, u32 height)
+                            std::vector<u8> blocks, VkFormat written, VkFormat requested, u32 width, u32 height)
         {
             CompressResult result;
             result.handle = handle;
@@ -175,6 +227,11 @@ namespace mango::vulkan
                 result.status = TextureStatus::Ready;
                 result.image = image;
                 result.view = view;
+            }
+            else if (codec.success && !blocks.empty())
+            {
+                result.status = TextureStatus::Ready;
+                result.blocks = std::move(blocks);
             }
             else
             {
@@ -284,6 +341,186 @@ namespace mango::vulkan
             return true;
         }
 
+        struct Uploaded
+        {
+            ImageAllocation image;
+            VkImageView view = VK_NULL_HANDLE;
+            BufferAllocation staging;
+        };
+
+        void releaseUploaded(Uploaded& up)
+        {
+            if (up.view)
+                vkDestroyImageView(device, up.view, nullptr);
+            if (up.image)
+                allocator.destroyImage(up.image);
+            if (up.staging)
+                allocator.destroyBuffer(up.staging);
+            up = {};
+        }
+
+        bool submitWait(const std::function<void(VkCommandBuffer)>& record, std::string& error)
+        {
+            VkCommandBufferAllocateInfo alloc
+            {
+                .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+                .commandPool = pool,
+                .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+                .commandBufferCount = 1,
+            };
+            VkCommandBuffer cmd = VK_NULL_HANDLE;
+            if (vkAllocateCommandBuffers(device, &alloc, &cmd) != VK_SUCCESS || !cmd)
+            {
+                error = "compress: command buffer allocation failed";
+                return false;
+            }
+
+            VkCommandBufferBeginInfo begin
+            {
+                .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+                .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+            };
+            vkBeginCommandBuffer(cmd, &begin);
+            record(cmd);
+            vkEndCommandBuffer(cmd);
+
+            VkSubmitInfo submit
+            {
+                .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+                .commandBufferCount = 1,
+                .pCommandBuffers = &cmd,
+            };
+            const VkResult submitted = vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE);
+            if (submitted == VK_SUCCESS)
+                vkQueueWaitIdle(queue);
+            vkFreeCommandBuffers(device, pool, 1, &cmd);
+            if (submitted != VK_SUCCESS)
+            {
+                error = "compress: upload submit failed";
+                return false;
+            }
+            return true;
+        }
+
+        // Host pixels become a sampleable image. The caller releases it.
+        bool uploadPixels(const CompressRequest& req, Uploaded& up, std::string& error)
+        {
+            const u32 bpp = texelBytes(req.pixelFormat);
+            if (bpp == 0)
+            {
+                error = "compress: pixel format cannot be uploaded";
+                return false;
+            }
+            const u64 tight = u64(req.width) * bpp;
+            const u64 stride = req.stride ? req.stride : tight;
+            if (stride < tight)
+            {
+                error = "compress: pixel stride is shorter than a row";
+                return false;
+            }
+
+            VkFormatProperties props {};
+            vkGetPhysicalDeviceFormatProperties(physical, req.pixelFormat, &props);
+            const VkFormatFeatureFlags need =
+                VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+            if ((props.optimalTilingFeatures & need) != need)
+            {
+                error = "compress: pixel format cannot be sampled";
+                return false;
+            }
+
+            const u64 bytes = tight * req.height;
+            up.staging = allocator.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                MemoryUsage::Upload, true);
+            if (!up.staging || !up.staging.mapped)
+            {
+                error = "compress: pixel upload allocation failed";
+                return false;
+            }
+
+            u8* dst = static_cast<u8*>(up.staging.mapped);
+            if (stride == tight)
+            {
+                std::memcpy(dst, req.pixels, size_t(bytes));
+            }
+            else
+            {
+                for (u32 y = 0; y < req.height; ++y)
+                    std::memcpy(dst + y * tight, req.pixels + y * stride, size_t(tight));
+            }
+            allocator.flush(up.staging.allocation, 0, bytes);
+
+            VkImageCreateInfo imageInfo
+            {
+                .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                .imageType = VK_IMAGE_TYPE_2D,
+                .format = req.pixelFormat,
+                .extent = { req.width, req.height, 1 },
+                .mipLevels = 1,
+                .arrayLayers = 1,
+                .samples = VK_SAMPLE_COUNT_1_BIT,
+                .tiling = VK_IMAGE_TILING_OPTIMAL,
+                .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+            };
+            up.image = allocator.createImage(imageInfo, MemoryUsage::GpuOnly);
+            if (!up.image)
+            {
+                error = "compress: source image allocation failed";
+                return false;
+            }
+
+            VkImageViewCreateInfo viewInfo
+            {
+                .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+                .image = up.image.image,
+                .viewType = VK_IMAGE_VIEW_TYPE_2D,
+                .format = req.pixelFormat,
+                .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+            };
+            if (vkCreateImageView(device, &viewInfo, nullptr, &up.view) != VK_SUCCESS)
+            {
+                error = "compress: source view failed";
+                return false;
+            }
+
+            return submitWait([&] (VkCommandBuffer cmd)
+            {
+                VkImageMemoryBarrier toDst
+                {
+                    .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                    .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                    .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                    .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = up.image.image,
+                    .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+                };
+                vkCmdPipelineBarrier(cmd,
+                    VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    0, 0, nullptr, 0, nullptr, 1, &toDst);
+
+                VkBufferImageCopy region
+                {
+                    .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+                    .imageExtent = { req.width, req.height, 1 },
+                };
+                vkCmdCopyBufferToImage(cmd, up.staging.buffer, up.image.image,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+
+                VkImageMemoryBarrier toSample = toDst;
+                toSample.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                toSample.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                toSample.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                toSample.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                vkCmdPipelineBarrier(cmd,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                    0, 0, nullptr, 0, nullptr, 1, &toSample);
+            }, error);
+        }
+
         CompressResult run(const Job& job)
         {
             const CompressRequest& req = job.request;
@@ -294,9 +531,11 @@ namespace mango::vulkan
             failed.height = req.height;
             failed.status = TextureStatus::Failed;
 
-            if (!req.source || !req.sourceView || req.width == 0 || req.height == 0)
+            const bool deviceSource = req.source && req.sourceView;
+            const bool hostSource = req.pixels != nullptr;
+            if (req.width == 0 || req.height == 0 || deviceSource == hostSource)
             {
-                failed.error = "compress: source image, view, and size are required";
+                failed.error = "compress: size, and either a source image or host pixels, are required";
                 return failed;
             }
             if (!isSupported(req.format))
@@ -328,6 +567,66 @@ namespace mango::vulkan
                 return failed;
             };
 
+            if (req.output == CompressOutput::Image && !canRenderFormat(physical, written))
+            {
+                failed.error = "compress: format cannot be sampled on this device";
+                return failed;
+            }
+
+            std::vector<u8> blocks;
+            u8* blockData = nullptr;
+            u64 blockBytes = 0;
+            if (req.output == CompressOutput::Blocks)
+            {
+                blockBytes = blockByteCount(written, req.width, req.height);
+                if (blockBytes == 0)
+                {
+                    failed.error = "compress: block size is unknown";
+                    return failed;
+                }
+                blocks.resize(size_t(blockBytes));
+                blockData = blocks.data();
+            }
+
+            Uploaded uploaded;
+            struct SourceGuard
+            {
+                Impl* impl = nullptr;
+                Uploaded* up = nullptr;
+                ~SourceGuard()
+                {
+                    if (impl && up)
+                        impl->releaseUploaded(*up);
+                }
+            } guard { this, &uploaded };
+
+            VkImage sourceImage = req.source;
+            VkImageView sourceView = req.sourceView;
+            ImageAllocation* imageOut = req.output == CompressOutput::Image ? &image : nullptr;
+            VkImageView* viewOut = req.output == CompressOutput::Image ? &view : nullptr;
+            if (hostSource)
+            {
+                if (!uploadPixels(req, uploaded, error))
+                    return failCodec(error);
+                sourceImage = uploaded.image.image;
+                sourceView = uploaded.view;
+            }
+
+            auto finish = [&] (const auto& codec) -> CompressResult
+            {
+                if (req.output == CompressOutput::Blocks)
+                {
+                    if (view)
+                        vkDestroyImageView(device, view, nullptr);
+                    if (image)
+                        allocator.destroyImage(image);
+                    view = VK_NULL_HANDLE;
+                    image = {};
+                }
+                return pack(job.handle, codec, image, view, std::move(blocks),
+                    written, req.format, req.width, req.height);
+            };
+
             switch (written)
             {
                 case VK_FORMAT_BC1_RGB_UNORM_BLOCK:
@@ -340,9 +639,9 @@ namespace mango::vulkan
                     const bool punch = written == VK_FORMAT_BC1_RGBA_UNORM_BLOCK ||
                                        written == VK_FORMAT_BC1_RGBA_SRGB_BLOCK;
                     Bc1ComputeEncodeResult codec = bc1.encodeFromImage(
-                        req.source, req.sourceView, req.width, req.height, punch, effort,
-                        written, &image, &view, nullptr, 0);
-                    return pack(job.handle, codec, image, view, written, req.format, req.width, req.height);
+                        sourceImage, sourceView, req.width, req.height, punch, effort,
+                        written, imageOut, viewOut, blockData, blockBytes);
+                    return finish(codec);
                 }
                 case VK_FORMAT_BC3_UNORM_BLOCK:
                 case VK_FORMAT_BC3_SRGB_BLOCK:
@@ -350,36 +649,36 @@ namespace mango::vulkan
                     if (!ensure(bc4, bc4Ready, "BC3", error))
                         return failCodec(error);
                     Bc4ComputeEncodeResult codec = bc4.encodeFromImage(
-                        Bc4Mode::BC3, req.source, req.sourceView, req.width, req.height,
-                        0, effort, written, &image, &view, nullptr, 0);
-                    return pack(job.handle, codec, image, view, written, req.format, req.width, req.height);
+                        Bc4Mode::BC3, sourceImage, sourceView, req.width, req.height,
+                        0, effort, written, imageOut, viewOut, blockData, blockBytes);
+                    return finish(codec);
                 }
                 case VK_FORMAT_BC4_UNORM_BLOCK:
                 {
                     if (!ensure(bc4, bc4Ready, "BC4", error))
                         return failCodec(error);
                     Bc4ComputeEncodeResult codec = bc4.encodeFromImage(
-                        Bc4Mode::BC4, req.source, req.sourceView, req.width, req.height,
-                        0, effort, written, &image, &view, nullptr, 0);
-                    return pack(job.handle, codec, image, view, written, req.format, req.width, req.height);
+                        Bc4Mode::BC4, sourceImage, sourceView, req.width, req.height,
+                        0, effort, written, imageOut, viewOut, blockData, blockBytes);
+                    return finish(codec);
                 }
                 case VK_FORMAT_BC5_UNORM_BLOCK:
                 {
                     if (!ensure(bc4, bc4Ready, "BC5", error))
                         return failCodec(error);
                     Bc4ComputeEncodeResult codec = bc4.encodeFromImage(
-                        Bc4Mode::BC5, req.source, req.sourceView, req.width, req.height,
-                        0, effort, written, &image, &view, nullptr, 0);
-                    return pack(job.handle, codec, image, view, written, req.format, req.width, req.height);
+                        Bc4Mode::BC5, sourceImage, sourceView, req.width, req.height,
+                        0, effort, written, imageOut, viewOut, blockData, blockBytes);
+                    return finish(codec);
                 }
                 case VK_FORMAT_BC6H_UFLOAT_BLOCK:
                 {
                     if (!ensure(bc6h, bc6hReady, "BC6H", error))
                         return failCodec(error);
                     Bc6hComputeEncodeResult codec = bc6h.encodeFromImage(
-                        req.source, req.sourceView, req.width, req.height,
-                        written, &image, &view, nullptr, 0);
-                    return pack(job.handle, codec, image, view, written, req.format, req.width, req.height);
+                        sourceImage, sourceView, req.width, req.height,
+                        written, imageOut, viewOut, blockData, blockBytes);
+                    return finish(codec);
                 }
                 case VK_FORMAT_BC7_UNORM_BLOCK:
                 case VK_FORMAT_BC7_SRGB_BLOCK:
@@ -387,9 +686,9 @@ namespace mango::vulkan
                     if (!ensure(bc7, bc7Ready, "BC7", error))
                         return failCodec(error);
                     Bc7ComputeEncodeResult codec = bc7.encodeFromImage(
-                        req.source, req.sourceView, req.width, req.height,
-                        written, &image, &view, nullptr, 0);
-                    return pack(job.handle, codec, image, view, written, req.format, req.width, req.height);
+                        sourceImage, sourceView, req.width, req.height,
+                        written, imageOut, viewOut, blockData, blockBytes);
+                    return finish(codec);
                 }
                 case VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK:
                 case VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK:
@@ -397,9 +696,9 @@ namespace mango::vulkan
                     if (!ensure(etc2, etc2Ready, "ETC2", error))
                         return failCodec(error);
                     Etc2ComputeEncodeResult codec = etc2.encodeFromImage(
-                        req.source, req.sourceView, req.width, req.height,
-                        written, &image, &view, nullptr, 0);
-                    return pack(job.handle, codec, image, view, written, req.format, req.width, req.height);
+                        sourceImage, sourceView, req.width, req.height,
+                        written, imageOut, viewOut, blockData, blockBytes);
+                    return finish(codec);
                 }
                 case VK_FORMAT_ETC2_R8G8B8A1_UNORM_BLOCK:
                 case VK_FORMAT_ETC2_R8G8B8A1_SRGB_BLOCK:
@@ -407,9 +706,9 @@ namespace mango::vulkan
                     if (!ensure(etc2a1, etc2a1Ready, "ETC2 A1", error))
                         return failCodec(error);
                     Etc2A1ComputeEncodeResult codec = etc2a1.encodeFromImage(
-                        req.source, req.sourceView, req.width, req.height,
-                        written, &image, &view, nullptr, 0);
-                    return pack(job.handle, codec, image, view, written, req.format, req.width, req.height);
+                        sourceImage, sourceView, req.width, req.height,
+                        written, imageOut, viewOut, blockData, blockBytes);
+                    return finish(codec);
                 }
                 case VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK:
                 case VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK:
@@ -417,9 +716,9 @@ namespace mango::vulkan
                     if (!ensure(etc2rgba, etc2rgbaReady, "ETC2 RGBA", error))
                         return failCodec(error);
                     Etc2RgbaComputeEncodeResult codec = etc2rgba.encodeFromImage(
-                        req.source, req.sourceView, req.width, req.height,
-                        written, &image, &view, nullptr, 0);
-                    return pack(job.handle, codec, image, view, written, req.format, req.width, req.height);
+                        sourceImage, sourceView, req.width, req.height,
+                        written, imageOut, viewOut, blockData, blockBytes);
+                    return finish(codec);
                 }
                 case VK_FORMAT_EAC_R11_UNORM_BLOCK:
                 case VK_FORMAT_EAC_R11_SNORM_BLOCK:
@@ -428,9 +727,9 @@ namespace mango::vulkan
                         return failCodec(error);
                     const u32 signedMode = written == VK_FORMAT_EAC_R11_SNORM_BLOCK ? 1u : 0u;
                     EacComputeEncodeResult codec = eac.encodeFromImage(
-                        req.source, req.sourceView, req.width, req.height, 0, signedMode,
-                        written, &image, &view, nullptr, 0);
-                    return pack(job.handle, codec, image, view, written, req.format, req.width, req.height);
+                        sourceImage, sourceView, req.width, req.height, 0, signedMode,
+                        written, imageOut, viewOut, blockData, blockBytes);
+                    return finish(codec);
                 }
                 case VK_FORMAT_EAC_R11G11_UNORM_BLOCK:
                 case VK_FORMAT_EAC_R11G11_SNORM_BLOCK:
@@ -439,9 +738,9 @@ namespace mango::vulkan
                         return failCodec(error);
                     const u32 signedMode = written == VK_FORMAT_EAC_R11G11_SNORM_BLOCK ? 1u : 0u;
                     EacRgComputeEncodeResult codec = eacrg.encodeFromImage(
-                        req.source, req.sourceView, req.width, req.height, signedMode,
-                        written, &image, &view, nullptr, 0);
-                    return pack(job.handle, codec, image, view, written, req.format, req.width, req.height);
+                        sourceImage, sourceView, req.width, req.height, signedMode,
+                        written, imageOut, viewOut, blockData, blockBytes);
+                    return finish(codec);
                 }
                 default:
                     break;
@@ -455,17 +754,17 @@ namespace mango::vulkan
                 if (!ensure(astcFast, astcFastReady, "ASTC", error))
                     return failCodec(error);
                 AstcNieppComputeEncodeResult codec = astcFast.encodeFromImage(
-                    req.source, req.sourceView, req.width, req.height,
-                    written, &image, &view, nullptr, 0);
-                return pack(job.handle, codec, image, view, written, req.format, req.width, req.height);
+                    sourceImage, sourceView, req.width, req.height,
+                    written, imageOut, viewOut, blockData, blockBytes);
+                return finish(codec);
             }
 
             if (!ensure(astcHigh, astcHighReady, "ASTC", error))
                 return failCodec(error);
             AstcArmComputeEncodeResult codec = astcHigh.encodeFromImage(
-                req.source, req.sourceView, req.width, req.height,
-                foot.w, foot.h, 0, written, &image, &view, nullptr, 0);
-            return pack(job.handle, codec, image, view, written, req.format, req.width, req.height);
+                sourceImage, sourceView, req.width, req.height,
+                foot.w, foot.h, 0, written, imageOut, viewOut, blockData, blockBytes);
+            return finish(codec);
         }
 
         void process()
@@ -566,7 +865,7 @@ namespace mango::vulkan
         return queued;
     }
 
-    CompressResult TextureCompressor::compressSync(const CompressRequest& request)
+    CompressResult TextureCompressor::compress(const CompressRequest& request)
     {
         CompressResult done;
         bool ready = false;

@@ -15,17 +15,31 @@ namespace mango::vulkan
 {
 
     // One instance compresses every format it supports. The block format is the
-    // VkFormat; there is no separate name table.
+    // VkFormat; there is no separate name table. The encode samples a source
+    // VkImage and writes compressed blocks. Two callers use that:
     //
-    // compress() queues work and returns immediately. process() runs the encode
-    // on the calling thread (the same thread that owns the queue) and invokes
-    // the callback once the image is SHADER_READ_ONLY_OPTIMAL. compressSync()
-    // waits for that one image.
+    //   Image  — render on this device. The source is a VkImage already in
+    //            SHADER_READ_ONLY_OPTIMAL, or host pixels uploaded for the encode.
+    //            The result is a sampleable image in that layout. canRender must
+    //            hold for the format that is written.
+    //            The caller owns the image and destroys the view and the allocation.
+    //   Blocks — store a file. The source is host pixels, uploaded for the encode
+    //            and discarded, or a VkImage. The result is the compressed block
+    //            bytes, tightly packed, in file order. canEncode is enough; this
+    //            device does not have to sample the format. The bytes are what
+    //            would have been copied into the image. Copy them out of the
+    //            callback. Host pixels stay valid until the callback returns.
+    //
+    // compress() with a callback queues work and returns immediately. process()
+    // runs the encode on the calling thread (the same thread that owns the queue)
+    // and invokes the callback. compress() without a callback blocks until the
+    // result is Ready or Failed.
     //
     // sourceLinear: the sampled values are linear light when true, and stored
     // codes when false. Fill it from TextureInfo.linear, and sample the stored
     // format (TextureInfo.image_format) when the decoder's view would decode
-    // those codes in hardware.
+    // those codes in hardware. The encoder samples the view as the hardware
+    // does: an sRGB view is linear light.
 
     enum class CompressEffort
     {
@@ -33,16 +47,31 @@ namespace mango::vulkan
         High, // ASTC: arm, effort 0, the requested footprint
     };
 
+    // Where the compressed blocks go.
+    enum class CompressOutput
+    {
+        Image,  // sampleable VkImage on this device
+        Blocks, // host bytes for a file
+    };
+
     struct CompressRequest
     {
         VkFormat format = VK_FORMAT_UNDEFINED;
         CompressEffort effort = CompressEffort::High;
+        CompressOutput output = CompressOutput::Image;
         u32 width = 0;
         u32 height = 0;
 
+        // Device feed. SHADER_READ_ONLY_OPTIMAL. Leave null to use pixels.
         VkImage source = VK_NULL_HANDLE;
         VkImageView sourceView = VK_NULL_HANDLE;
         bool sourceLinear = false;
+
+        // Host feed. Tightly packed rows when stride is 0. pixelFormat is the
+        // uncompressed format those bytes are stored in.
+        const u8* pixels = nullptr;
+        u64 stride = 0;
+        VkFormat pixelFormat = VK_FORMAT_UNDEFINED;
     };
 
     struct CompressResult
@@ -51,6 +80,7 @@ namespace mango::vulkan
         TextureStatus status = TextureStatus::Failed;
         ImageAllocation image;
         VkImageView view = VK_NULL_HANDLE;
+        std::vector<u8> blocks;                    // Blocks output, file order
         VkFormat format = VK_FORMAT_UNDEFINED;     // image that is Ready
         VkFormat requested = VK_FORMAT_UNDEFINED;  // what the caller asked for
         u32 width = 0;
@@ -60,7 +90,9 @@ namespace mango::vulkan
 
         explicit operator bool() const
         {
-            return status == TextureStatus::Ready && image.image != VK_NULL_HANDLE;
+            if (status != TextureStatus::Ready)
+                return false;
+            return image.image != VK_NULL_HANDLE || !blocks.empty();
         }
     };
 
@@ -93,9 +125,9 @@ namespace mango::vulkan
         // Queues one image. The returned handle is valid until the callback.
         CompressResult compress(const CompressRequest& request, Callback callback);
 
-        // Blocks until this image is Ready or Failed. process() must not be
-        // running on another thread.
-        CompressResult compressSync(const CompressRequest& request);
+        // Blocking. Runs the encode on this thread and returns when the result
+        // is Ready or Failed. process() must not be running on another thread.
+        CompressResult compress(const CompressRequest& request);
 
         void cancel(Handle handle);
         void process();

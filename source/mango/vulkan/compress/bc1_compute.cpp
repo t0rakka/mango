@@ -643,8 +643,9 @@ void main()
             result.error = "BC1 compute not initialized";
             return result;
         }
-        if (!src_image || !src_view || !out_alloc || !out_view ||
-            width == 0 || height == 0 || bc_format == VK_FORMAT_UNDEFINED)
+        if (!src_image || !src_view || width == 0 || height == 0 ||
+            bc_format == VK_FORMAT_UNDEFINED ||
+            ((!out_alloc || !out_view) && !out_blocks))
         {
             result.error = "BC1 compute: invalid encodeFromImage args";
             return result;
@@ -676,7 +677,7 @@ void main()
         ImageAllocation bcAlloc;
         VkDeviceMemory bcMem = VK_NULL_HANDLE;
         VkImageView bcView = VK_NULL_HANDLE;
-        if (sampledBlockImageSupported(m_physical, bc_format))
+        if (out_alloc && sampledBlockImageSupported(m_physical, bc_format))
         {
             VkImageCreateInfo imageInfo
             {
@@ -887,13 +888,15 @@ void main()
         vkDestroyBuffer(m_device, blockBuf, nullptr);
         vkFreeMemory(m_device, blockMem, nullptr);
 
-                *out_view = bcView;
-        *out_alloc = bcAlloc;
+        if (out_view)
+            *out_view = bcView;
+        if (out_alloc)
+            *out_alloc = bcAlloc;
 
         // silence unused when only image path is used
         (void)src_image;
 
-        result.success = bcImage != VK_NULL_HANDLE;
+        result.success = bcImage != VK_NULL_HANDLE || out_blocks != nullptr;
         if (!result.success && result.error.empty())
             result.error = "format cannot be sampled on this device";
         return result;

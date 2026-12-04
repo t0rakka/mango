@@ -5330,7 +5330,7 @@ static const u16 kModePercentile[28672] =
         ImageAllocation bcAlloc;
         VkDeviceMemory bcMem = VK_NULL_HANDLE;
         VkImageView bcView = VK_NULL_HANDLE;
-        if (sampledBlockImageSupported(m_physical, bc_format))
+        if (out_alloc && sampledBlockImageSupported(m_physical, bc_format))
         {
             VkImageCreateInfo imageInfo {
                 .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
@@ -5620,9 +5620,11 @@ static const u16 kModePercentile[28672] =
         vkDestroyBuffer(m_device, blockBuf, nullptr);
         vkFreeMemory(m_device, blockMem, nullptr);
 
-                *out_view = bcView;
-        *out_alloc = bcAlloc;
-        result.success = bcImage != VK_NULL_HANDLE;
+        if (out_view)
+            *out_view = bcView;
+        if (out_alloc)
+            *out_alloc = bcAlloc;
+        result.success = bcImage != VK_NULL_HANDLE || out_blocks != nullptr;
         if (!result.success && result.error.empty())
             result.error = "format cannot be sampled on this device";
         return result;
