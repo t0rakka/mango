@@ -18,6 +18,7 @@
 #include "compress/eac_compute.hpp"
 #include "compress/eac_rg_compute.hpp"
 #include "compress/etc2_a1_compute.hpp"
+#include "compress/block_image.hpp"
 #include "compress/etc2_compute.hpp"
 #include "compress/etc2_rgba_compute.hpp"
 
@@ -145,6 +146,11 @@ namespace mango::vulkan
         {
             const std::vector<VkFormat>& formats = supportedFormatList();
             return std::find(formats.begin(), formats.end(), format) != formats.end();
+        }
+
+        bool canRenderFormat(VkPhysicalDevice physical, VkFormat format)
+        {
+            return isSupported(format) && sampledBlockImageSupported(physical, format);
         }
 
         int refinePasses(CompressEffort effort)
@@ -511,14 +517,30 @@ namespace mango::vulkan
 
     TextureCompressor::~TextureCompressor() = default;
 
-    bool TextureCompressor::supports(VkFormat format) const
+    bool TextureCompressor::canEncode(VkFormat format) const
     {
         return isSupported(format);
     }
 
-    std::vector<VkFormat> TextureCompressor::supportedFormats() const
+    std::vector<VkFormat> TextureCompressor::encodeFormats() const
     {
         return supportedFormatList();
+    }
+
+    bool TextureCompressor::canRender(VkFormat format) const
+    {
+        return canRenderFormat(m->physical, format);
+    }
+
+    std::vector<VkFormat> TextureCompressor::renderFormats() const
+    {
+        std::vector<VkFormat> formats;
+        for (VkFormat format : encodeFormats())
+        {
+            if (canRender(format))
+                formats.push_back(format);
+        }
+        return formats;
     }
 
     CompressResult TextureCompressor::compress(const CompressRequest& request, Callback callback)

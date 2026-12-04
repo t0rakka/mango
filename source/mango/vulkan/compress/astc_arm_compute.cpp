@@ -26,6 +26,7 @@
 */
 
 #include "astc_arm_compute.hpp"
+#include "block_image.hpp"
 
 #include <algorithm>
 #include <array>
@@ -49,6 +50,7 @@ namespace mango::vulkan
 namespace
 {
 
+    // Adjacent literals: MSVC rejects a raw string past 16380 characters.
     static const char* kAstcArmSource =
 R"GLSL(
 #version 450
@@ -547,7 +549,8 @@ float encode_rgb(vec3 c0, vec3 c1, uint cq, out ivec3 v0, out ivec3 v1, out ivec
 }
 
 // Best CEM 9 encoding (base+offset, optionally blue-contracted); negative if not encodable.
-float encode_rgb_delta(vec3 c0, vec3 c1, uint cq, out ivec3 v0, out ivec3 v1, out ivec3 o0, out ivec3 o1)
+)GLSL"
+R"GLSL(float encode_rgb_delta(vec3 c0, vec3 c1, uint cq, out ivec3 v0, out ivec3 v1, out ivec3 o0, out ivec3 o1)
 {
     float best = -1.0;
     v0 = ivec3(0); v1 = ivec3(0); o0 = ivec3(0); o1 = ivec3(0);
@@ -1054,7 +1057,8 @@ bool realign_gradient(uint wq)
     {
         int j = pl * n + jx + jy * gW;
         int x0 = int(gx_range[jx] & 255u), x1 = int(gx_range[jx] >> 8);
-        int y0 = int(gy_range[jy] & 255u), y1 = int(gy_range[jy] >> 8);
+)GLSL"
+R"GLSL(        int y0 = int(gy_range[jy] & 255u), y1 = int(gy_range[jy] >> 8);
 
         float eOld = 0.0;
         float grad = 0.0;
@@ -1518,7 +1522,8 @@ void main()
     uint li = item % u.blockCount;
 #else
     // Shape-sorted order for better refine coherence when ntop>1.
-    uint pos = gl_GlobalInvocationID.x;
+)GLSL"
+R"GLSL(    uint pos = gl_GlobalInvocationID.x;
     if (pos >= bins[2u * uint(NKEYS)]) return;
     uint item = order[pos];
     uint li = item % u.blockCount;
@@ -5325,6 +5330,7 @@ static const u16 kModePercentile[28672] =
         ImageAllocation bcAlloc;
         VkDeviceMemory bcMem = VK_NULL_HANDLE;
         VkImageView bcView = VK_NULL_HANDLE;
+        if (sampledBlockImageSupported(m_physical, bc_format))
         {
             VkImageCreateInfo imageInfo {
                 .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
@@ -5523,6 +5529,8 @@ static const u16 kModePercentile[28672] =
             vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                 0, 0, nullptr, 1, &blockBarrier, 0, nullptr);
 
+            if (bcImage)
+            {
             VkImageMemoryBarrier bcToDst {
                 .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
                 .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -5547,6 +5555,7 @@ static const u16 kModePercentile[28672] =
             vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
                 0, 0, nullptr, 0, nullptr, 1, &bcToSample);
+            }
         });
         result.encode_ms = double(Time::us() - t0) / 1000.0;
 
@@ -5613,7 +5622,9 @@ static const u16 kModePercentile[28672] =
 
                 *out_view = bcView;
         *out_alloc = bcAlloc;
-        result.success = true;
+        result.success = bcImage != VK_NULL_HANDLE;
+        if (!result.success && result.error.empty())
+            result.error = "format cannot be sampled on this device";
         return result;
     }
 

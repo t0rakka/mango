@@ -1,0 +1,23 @@
+// Copyright 2026 Distance Technologies Oy. For internal use only.
+//
+#pragma once
+
+#include <vulkan/vulkan.h>
+
+namespace mango::vulkan
+{
+
+    // vkCreateImage of a block format this device cannot sample is not a clean
+    // VK_ERROR_FORMAT_NOT_SUPPORTED on every driver. Skip the image and keep
+    // the storage-buffer encode.
+    inline bool sampledBlockImageSupported(VkPhysicalDevice physical, VkFormat format)
+    {
+        VkFormatProperties props {};
+        vkGetPhysicalDeviceFormatProperties(physical, format, &props);
+        const VkFormatFeatureFlags need =
+            VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+            VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+        return (props.optimalTilingFeatures & need) == need;
+    }
+
+} // namespace mango::vulkan

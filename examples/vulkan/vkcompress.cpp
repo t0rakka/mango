@@ -1098,8 +1098,8 @@ public:
             isHDR(surface) ? "HDR" : "SDR");
         printLine("effort    : {}", m_fast ? "fast" : "high");
 
-        m_formats = m_compressor->supportedFormats();
-        printLine("formats   : {}", m_formats.size());
+        m_formats = m_compressor->renderFormats();
+        printLine("render    : {}", m_formats.size());
         for (VkFormat format : m_formats)
             printLine("  {}", getString(format));
         printLine("");

@@ -22,6 +22,7 @@
 */
 
 #include "etc2_rgba_compute.hpp"
+#include "block_image.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -424,6 +425,7 @@ void main(){
         ImageAllocation bcAlloc;
         VkDeviceMemory bcMem = VK_NULL_HANDLE;
         VkImageView bcView = VK_NULL_HANDLE;
+        if (sampledBlockImageSupported(m_physical, bc_format))
         {
             VkImageCreateInfo imageInfo {
                 .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
@@ -485,6 +487,8 @@ void main(){
             vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                 0, 0, nullptr, 1, &blockBarrier, 0, nullptr);
 
+            if (bcImage)
+            {
             VkImageMemoryBarrier bcToDst {
                 .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
                 .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -509,6 +513,7 @@ void main(){
             vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
                 0, 0, nullptr, 0, nullptr, 1, &bcToSample);
+            }
         });
         result.encode_ms = double(Time::us() - t0) / 1000.0;
 
@@ -548,7 +553,9 @@ void main(){
 
                 *out_view = bcView;
         *out_alloc = bcAlloc;
-        result.success = true;
+        result.success = bcImage != VK_NULL_HANDLE;
+        if (!result.success && result.error.empty())
+            result.error = "format cannot be sampled on this device";
         return result;
     }
 

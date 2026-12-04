@@ -82,10 +82,13 @@ namespace mango::vulkan
                           const TextureCompressorConfig& config = {});
         ~TextureCompressor();
 
-        bool supports(VkFormat format) const;
+        // Format the encoders can write. Independent of what this device can sample.
+        bool canEncode(VkFormat format) const;
+        std::vector<VkFormat> encodeFormats() const;
 
-        // Every format compress() accepts, in a stable demo order.
-        std::vector<VkFormat> supportedFormats() const;
+        // encodeFormats() this device can sample, in the same order.
+        bool canRender(VkFormat format) const;
+        std::vector<VkFormat> renderFormats() const;
 
         // Queues one image. The returned handle is valid until the callback.
         CompressResult compress(const CompressRequest& request, Callback callback);

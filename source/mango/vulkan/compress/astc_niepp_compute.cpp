@@ -22,6 +22,7 @@
 */
 
 #include "astc_niepp_compute.hpp"
+#include "block_image.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -40,6 +41,7 @@ namespace mango::vulkan
 namespace
 {
 
+    // Adjacent literals: MSVC rejects a raw string past 16380 characters.
     static const char* kAstcSource =
 R"GLSL(
 #version 450
@@ -599,7 +601,8 @@ void encode_color(uint qm_index, vec4 e0, vec4 e1, out uint endpoint_quantized[8
 	uvec4 e0q = uvec4(round(e0));
 	uvec4 e1q = uvec4(round(e1));
 	endpoint_quantized[0] = e0q.r;
-	endpoint_quantized[1] = e1q.r;
+)GLSL"
+R"GLSL(	endpoint_quantized[1] = e1q.r;
 	endpoint_quantized[2] = e0q.g;
 	endpoint_quantized[3] = e1q.g;
 	endpoint_quantized[4] = e0q.b;
@@ -1162,6 +1165,7 @@ void main()
         ImageAllocation bcAlloc;
         VkDeviceMemory bcMem = VK_NULL_HANDLE;
         VkImageView bcView = VK_NULL_HANDLE;
+        if (sampledBlockImageSupported(m_physical, bc_format))
         {
             VkImageCreateInfo imageInfo {
                 .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
@@ -1223,6 +1227,8 @@ void main()
             vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                 0, 0, nullptr, 1, &blockBarrier, 0, nullptr);
 
+            if (bcImage)
+            {
             VkImageMemoryBarrier bcToDst {
                 .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
                 .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -1247,6 +1253,7 @@ void main()
             vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
                 0, 0, nullptr, 0, nullptr, 1, &bcToSample);
+            }
         });
         result.encode_ms = double(Time::us() - t0) / 1000.0;
 
@@ -1286,7 +1293,9 @@ void main()
 
                 *out_view = bcView;
         *out_alloc = bcAlloc;
-        result.success = true;
+        result.success = bcImage != VK_NULL_HANDLE;
+        if (!result.success && result.error.empty())
+            result.error = "format cannot be sampled on this device";
         return result;
     }
 
