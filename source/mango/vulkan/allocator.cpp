@@ -15,12 +15,13 @@
 
 #include <mango/vulkan/vulkan_api.hpp>
 
-// This is the single translation unit that compiles the VMA implementation. With
-// the Vulkan prototypes (the default) VMA binds to the entry points mango links
+// This is the single translation unit that compiles the VMA implementation, unless
+// the application compiles it (MANGO_VMA_IMPLEMENTATION OFF defines MANGO_VMA_EXTERNAL).
+// With the Vulkan prototypes (the default) VMA binds to the entry points mango links
 // against. Under VK_NO_PROTOTYPES (MANGO_VULKAN_HEADER naming volk.h or a similar
 // loader header) VMA fetches its functions through the vkGetInstanceProcAddr and
 // vkGetDeviceProcAddr that header declares; see the Allocator constructor.
-#if defined(VK_NO_PROTOTYPES)
+#if !defined(MANGO_VMA_EXTERNAL) && defined(VK_NO_PROTOTYPES)
     #define VMA_STATIC_VULKAN_FUNCTIONS 0
     #define VMA_DYNAMIC_VULKAN_FUNCTIONS 1
 #endif
@@ -42,7 +43,9 @@
     #pragma GCC diagnostic ignored "-Wimplicit-fallthrough"
 #endif
 
-#define VMA_IMPLEMENTATION
+#if !defined(MANGO_VMA_EXTERNAL)
+    #define VMA_IMPLEMENTATION
+#endif
 #include <vk_mem_alloc.h>
 
 #if defined(__clang__)
@@ -110,7 +113,9 @@ namespace mango::vulkan
         createInfo.vulkanApiVersion = apiVersion;
 
 #if defined(VK_NO_PROTOTYPES)
-        // VMA loads the rest of its functions from these two.
+        // VMA loads the rest of its functions from these two. With the application's
+        // VMA (MANGO_VMA_IMPLEMENTATION OFF) that VMA must be compiled with
+        // VMA_DYNAMIC_VULKAN_FUNCTIONS 1 for this; the adopting constructor has no such need.
         VmaVulkanFunctions functions = {};
         functions.vkGetInstanceProcAddr = vkGetInstanceProcAddr;
         functions.vkGetDeviceProcAddr = vkGetDeviceProcAddr;
@@ -125,9 +130,16 @@ namespace mango::vulkan
         }
     }
 
+    Allocator::Allocator(VmaAllocator allocator, VkDevice device)
+        : m_allocator(allocator)
+        , m_device(device)
+        , m_owner(false)
+    {
+    }
+
     Allocator::~Allocator()
     {
-        if (m_allocator != VK_NULL_HANDLE)
+        if (m_owner && m_allocator != VK_NULL_HANDLE)
         {
             vmaDestroyAllocator(m_allocator);
             m_allocator = VK_NULL_HANDLE;

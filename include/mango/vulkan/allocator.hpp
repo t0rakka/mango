@@ -14,6 +14,10 @@
 // VMA implementation header into every translation unit that just wants the
 // convenience API. The typedefs are identical to VMA's, so include order with
 // <vk_mem_alloc.h> does not matter.
+//
+// mango vendors VMA 3.4.0 (source/external/vma). With MANGO_VMA_IMPLEMENTATION OFF the
+// application compiles VMA_IMPLEMENTATION itself and provides <vk_mem_alloc.h>; mango is
+// compiled against that header, which can be any VMA 3.x with the functions mango calls.
 VK_DEFINE_HANDLE(VmaAllocator)
 VK_DEFINE_HANDLE(VmaAllocation)
 
@@ -66,11 +70,20 @@ namespace mango::vulkan
     protected:
         VmaAllocator m_allocator = VK_NULL_HANDLE;
         VkDevice m_device = VK_NULL_HANDLE;
+        bool m_owner = true;
 
     public:
         // apiVersion is the VkApplicationInfo::apiVersion the instance was created
         // with (e.g. VK_API_VERSION_1_3); VMA enables version-specific paths from it.
         Allocator(VkInstance instance, VkPhysicalDevice physicalDevice, VkDevice device, u32 apiVersion);
+
+        // Adopts the application's allocator, created on device: everything mango
+        // allocates comes from it. The Allocator does not destroy it; the application
+        // keeps it alive until the Allocator and everything allocated through it are gone.
+        // mango and the application must use one VMA: build mango with
+        // MANGO_VMA_IMPLEMENTATION OFF, or build the application against mango's VMA.
+        Allocator(VmaAllocator allocator, VkDevice device);
+
         ~Allocator();
 
         // Create and back an image/buffer in one call. On failure a null allocation

@@ -60,6 +60,11 @@ if (NOT DEFINED MANGO_VULKAN_TARGET)
     set(MANGO_VULKAN_TARGET "Vulkan::Vulkan" CACHE STRING "Vulkan target linked by mango-vulkan-codec")
 endif ()
 
+# OFF: the application compiles VMA_IMPLEMENTATION and provides vk_mem_alloc.h through
+# the GPUOpen::VulkanMemoryAllocator target (any VMA 3.x with the functions mango calls).
+# Static builds only.
+OPTION(MANGO_VMA_IMPLEMENTATION "Compile the vendored VMA implementation into mango-vulkan-codec" ON)
+
 # Window-free Vulkan codecs: on when asked for, and with MANGO_BUILD_VULKAN (mango-vulkan links them).
 set(BUILD_VULKAN_CODEC ${MANGO_BUILD_VULKAN_CODEC})
 
@@ -1428,6 +1433,7 @@ message("    BUILD_VULKAN_CODEC: " ${BUILD_VULKAN_CODEC})
 if (BUILD_VULKAN_CODEC)
     message("    MANGO_VULKAN_HEADER: " ${MANGO_VULKAN_HEADER})
     message("    MANGO_VULKAN_TARGET: " ${MANGO_VULKAN_TARGET})
+    message("    MANGO_VMA_IMPLEMENTATION: " ${MANGO_VMA_IMPLEMENTATION})
 endif ()
 message("    BUILD_IMPORT3D:  " ${BUILD_IMPORT3D})
 message("    BUILD_EXAMPLES:  " ${BUILD_EXAMPLES})

@@ -242,9 +242,21 @@ if (BUILD_VULKAN_CODEC)
 
     mango_set_library_properties(mango-vulkan-codec)
     mango_apply_shared_config(mango-vulkan-codec)
-    target_include_directories(mango-vulkan-codec PRIVATE
-        "${EXTERNAL_SOURCE_DIR}/vma"
-    )
+    if (MANGO_VMA_IMPLEMENTATION)
+        target_include_directories(mango-vulkan-codec PRIVATE
+            "${EXTERNAL_SOURCE_DIR}/vma"
+        )
+    else ()
+        # The application's VMA: its vk_mem_alloc.h, its VMA_IMPLEMENTATION.
+        if (BUILD_SHARED_LIBS)
+            message(FATAL_ERROR "MANGO_VMA_IMPLEMENTATION OFF needs BUILD_SHARED_LIBS OFF: a shared mango-vulkan-codec would leave the vma* functions undefined")
+        endif ()
+        if (NOT TARGET GPUOpen::VulkanMemoryAllocator)
+            find_package(VulkanMemoryAllocator CONFIG REQUIRED)
+        endif ()
+        target_link_libraries(mango-vulkan-codec PRIVATE $<BUILD_INTERFACE:GPUOpen::VulkanMemoryAllocator>)
+        target_compile_definitions(mango-vulkan-codec PRIVATE MANGO_VMA_EXTERNAL)
+    endif ()
 
     target_link_libraries(mango-vulkan-codec PUBLIC mango-core mango-image)
 
