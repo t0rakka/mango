@@ -283,7 +283,6 @@ namespace mango::vulkan
     // Log formats for a live window using its bound swapchain format.
     void logSurfaceFormats(const VulkanWindow& window, SurfaceFormatIntent requested);
 
-    std::string_view getString(VkResult result);
     std::string_view getString(VkPhysicalDeviceType deviceType);
     std::string_view getString(VkFormat format);
     std::string_view getString(VkColorSpaceKHR colorSpace);

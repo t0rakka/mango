@@ -801,12 +801,6 @@ namespace mango::vulkan
         }
     };
 
-    TextureCompressor::TextureCompressor(VulkanContext& context, Allocator& allocator, const TextureCompressorConfig& config)
-        : m(std::make_unique<Impl>(context.physicalDevice(), context.device(), context.graphicsQueue(),
-                                   context.graphicsQueueFamilyIndex(), allocator, config))
-    {
-    }
-
     TextureCompressor::TextureCompressor(VkPhysicalDevice physicalDevice, VkDevice device,
                                          VkQueue queue, u32 queueFamilyIndex, Allocator& allocator,
                                          const TextureCompressorConfig& config)

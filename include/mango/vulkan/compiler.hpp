@@ -79,6 +79,7 @@ namespace mango::vulkan
 
     std::string_view getString(ShaderStage stage);
     std::string_view getString(VkShaderStageFlagBits stage);
+    std::string_view getString(VkResult result);
 
     std::string_view getString(ShaderVariableKind kind);
     std::string_view getGlDefineTypeString(s32 glDefineType);

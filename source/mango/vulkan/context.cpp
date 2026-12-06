@@ -216,4 +216,17 @@ namespace mango::vulkan
         vkGetDeviceQueue(m_device, m_graphicsQueueFamilyIndex, 0, &m_graphicsQueue);
     }
 
+    // The device-level codecs do not depend on VulkanContext; these overloads live here
+    TextureCompressor::TextureCompressor(VulkanContext& context, Allocator& allocator, const TextureCompressorConfig& config)
+        : TextureCompressor(context.physicalDevice(), context.device(), context.graphicsQueue(),
+                            context.graphicsQueueFamilyIndex(), allocator, config)
+    {
+    }
+
+    TextureDecoder::TextureDecoder(VulkanContext& context, Allocator& allocator, const TextureDecoderConfig& config)
+        : TextureDecoder(context.physicalDevice(), context.device(), context.graphicsQueue(),
+                         context.graphicsQueueFamilyIndex(), allocator, config)
+    {
+    }
+
 } // namespace mango::vulkan

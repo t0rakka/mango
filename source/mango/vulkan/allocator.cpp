@@ -43,7 +43,7 @@
 #endif
 
 #include <mango/vulkan/allocator.hpp>
-#include <mango/vulkan/vulkan.hpp>
+#include <mango/vulkan/compiler.hpp>
 #include <mango/core/print.hpp>
 
 namespace mango::vulkan

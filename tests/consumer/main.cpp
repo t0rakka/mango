@@ -1,10 +1,19 @@
 #include <cstdio>
-#include <mango/core/timer.hpp>
+#include <mango/vulkan/texture_compressor.hpp>
 
-int main()
+// Links the codec library; a device is needed to run it, so it is only built here.
+static void encode_with_device(VkPhysicalDevice physical, VkDevice device, VkQueue queue, uint32_t family, VkInstance instance)
 {
-    const mango::u64 t0 = mango::Time::us();
-    const mango::u64 t1 = mango::Time::us();
-    std::printf("mango_consumer: %llu us\n", static_cast<unsigned long long>(t1 - t0));
+    mango::vulkan::Allocator allocator(instance, physical, device, VK_API_VERSION_1_1);
+    mango::vulkan::TextureCompressor compressor(physical, device, queue, family, allocator);
+    std::printf("encodable formats: %zu\n", compressor.encodeFormats().size());
+}
+
+int main(int argc, char** argv)
+{
+    if (argc > 1000) {
+        encode_with_device(VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, 0, VK_NULL_HANDLE);
+    }
+    std::printf("mango_consumer: linked (%s)\n", argv[0]);
     return 0;
 }

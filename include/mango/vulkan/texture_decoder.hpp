@@ -206,6 +206,7 @@ namespace mango::vulkan
             }
         };
 
+        // Defined in mango-vulkan (context.cpp); the codec library does not need VulkanContext
         TextureDecoder(VulkanContext& context, Allocator& allocator,
                        const TextureDecoderConfig& config = TextureDecoderConfig());
 

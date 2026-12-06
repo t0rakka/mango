@@ -23,9 +23,8 @@
 #include <mango/image/decoder.hpp>
 #include <mango/image/jpeg.hpp>
 #include <mango/image/surface.hpp>
-#include <mango/vulkan/context.hpp>
 #include <mango/vulkan/texture_decoder.hpp>
-#include <mango/vulkan/vulkan.hpp>
+#include <vulkan/vulkan.h>
 
 #include "jpeg_compute.hpp"
 
@@ -1617,12 +1616,6 @@ struct TextureDecoder::Impl
 // ---------------------------------------------------------------------------
 // TextureDecoder
 // ---------------------------------------------------------------------------
-
-TextureDecoder::TextureDecoder(VulkanContext& context, Allocator& allocator, const TextureDecoderConfig& config)
-    : m(std::make_unique<Impl>(context.physicalDevice(), context.device(), context.graphicsQueue(),
-                               context.graphicsQueueFamilyIndex(), allocator, config))
-{
-}
 
 TextureDecoder::TextureDecoder(VkPhysicalDevice physicalDevice, VkDevice device,
                                VkQueue queue, u32 queueFamilyIndex, Allocator& allocator,

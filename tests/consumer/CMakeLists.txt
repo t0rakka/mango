@@ -46,10 +46,11 @@ CPMAddPackage(
                      "ENABLE_OPT OFF"
 )
 
-# mango with its defaults as a subproject: examples, tools, tests, install rules
-# and OpenGL / Import3D are off. Vulkan is on to exercise the glslang reuse.
-set(MANGO_BUILD_VULKAN ON CACHE BOOL "" FORCE)
+# mango with its defaults as a subproject: examples, tools, tests, install rules,
+# OpenGL, Import3D and the windowed Vulkan library are off. The window-free Vulkan
+# codec library is on; it uses the glslang targets above.
+set(MANGO_BUILD_VULKAN_CODEC ON CACHE BOOL "" FORCE)
 add_subdirectory("${MANGO_ROOT_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/mango")
 
 add_executable(mango_consumer main.cpp)
-target_link_libraries(mango_consumer PRIVATE mango-core)
+target_link_libraries(mango_consumer PRIVATE mango-vulkan-codec)
