@@ -11,7 +11,10 @@
 #include <mango/core/configure.hpp>
 
 #ifdef _MSC_VER
-    #define FMT_UNICODE 0
+    // Respect a consumer that configured fmt (or included it) first.
+    #ifndef FMT_UNICODE
+        #define FMT_UNICODE 0
+    #endif
     #pragma warning(disable : 5045)
 #endif
 #include <fmt/format.h>
