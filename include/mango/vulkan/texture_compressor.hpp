@@ -35,16 +35,26 @@ namespace mango::vulkan
     // and invokes the callback. compress() without a callback blocks until the
     // result is Ready or Failed.
     //
-    // sourceLinear: the sampled values are linear light when true, and stored
-    // codes when false. Fill it from TextureInfo.linear, and sample the stored
-    // format (TextureInfo.image_format) when the decoder's view would decode
-    // those codes in hardware. The encoder samples the view as the hardware
-    // does: an sRGB view is linear light.
+    // sourceLinear: the values the encoder reads are linear light when true,
+    // and stored codes when false. An sRGB view decodes to linear light, so
+    // pass true for that view, or pass a UNORM view of the stored codes
+    // (TextureInfo.image_format) with false. Host pixels use the same flag
+    // for the values in the buffer.
+    //
+    // An sRGB block stores codes. When sourceLinear is true the compressor
+    // applies the sRGB OETF and encodes those codes, so a later sRGB sample
+    // returns the original linear light. When the target is not an sRGB block,
+    // linear values are quantized into the block as stored numbers: an 8-bit
+    // UNORM target then bands in the darks.
+    //
+    // ASTC Fast encodes RGBA (CEM 12) and keeps alpha. ASTC High encodes RGB
+    // (CEM 8 and 9); every texel decodes with alpha 1. Neither writes
+    // luminance-alpha (CEM 4 and 5).
 
     enum class CompressEffort
     {
-        Fast, // ASTC: niepp, always 4x4 of the requested UNORM/SRGB family
-        High, // ASTC: arm, effort 0, the requested footprint
+        Fast, // ASTC: niepp, always 4x4, RGBA endpoints
+        High, // ASTC: arm, effort 0, the requested footprint, RGB only
     };
 
     // Where the compressed blocks go.

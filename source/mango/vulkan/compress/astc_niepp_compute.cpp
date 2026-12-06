@@ -71,7 +71,7 @@ layout(push_constant) uniform Push {
 #define SMALL_VALUE 0.00001
 #define CEM_LDR_RGB_DIRECT 8
 #define CEM_LDR_RGBA_DIRECT 12
-#define HAS_ALPHA 0
+#define HAS_ALPHA 1
 #define IS_NORMALMAP 0
 #define BLOCK_6X6 0
 #define QUANT_2 0

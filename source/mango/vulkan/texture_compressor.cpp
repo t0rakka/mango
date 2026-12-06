@@ -3,6 +3,7 @@
     Copyright (C) 2012-2026 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
 #include <mango/vulkan/texture_compressor.hpp>
+#include <mango/vulkan/compiler.hpp>
 
 #include <mango/image/compression.hpp>
 
@@ -88,6 +89,26 @@ namespace mango::vulkan
         VkFormat astc4x4(bool srgb)
         {
             return srgb ? VK_FORMAT_ASTC_4x4_SRGB_BLOCK : VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
+        }
+
+        bool isSrgbBlock(VkFormat format)
+        {
+            AstcFootprint foot;
+            if (astcFootprint(format, foot))
+                return foot.srgb;
+            switch (format)
+            {
+                case VK_FORMAT_BC1_RGB_SRGB_BLOCK:
+                case VK_FORMAT_BC1_RGBA_SRGB_BLOCK:
+                case VK_FORMAT_BC3_SRGB_BLOCK:
+                case VK_FORMAT_BC7_SRGB_BLOCK:
+                case VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK:
+                case VK_FORMAT_ETC2_R8G8B8A1_SRGB_BLOCK:
+                case VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK:
+                    return true;
+                default:
+                    return false;
+            }
         }
 
         const std::vector<VkFormat>& supportedFormatList()
@@ -257,6 +278,13 @@ namespace mango::vulkan
         VkCommandPool pool = VK_NULL_HANDLE;
         std::string initError; // set when construction failed; every compress then fails
 
+        // Linear light -> sRGB codes, sampled by the block encoders.
+        VkDescriptorSetLayout srgbSetLayout = VK_NULL_HANDLE;
+        VkDescriptorPool srgbPool = VK_NULL_HANDLE;
+        VkPipelineLayout srgbLayout = VK_NULL_HANDLE;
+        VkPipeline srgbPipeline = VK_NULL_HANDLE;
+        VkSampler srgbSampler = VK_NULL_HANDLE;
+
         Bc1Compute bc1;
         Bc4Compute bc4;
         Bc6hCompute bc6h;
@@ -323,6 +351,16 @@ namespace mango::vulkan
 
         ~Impl()
         {
+            if (srgbSampler)
+                vkDestroySampler(device, srgbSampler, nullptr);
+            if (srgbPipeline)
+                vkDestroyPipeline(device, srgbPipeline, nullptr);
+            if (srgbLayout)
+                vkDestroyPipelineLayout(device, srgbLayout, nullptr);
+            if (srgbPool)
+                vkDestroyDescriptorPool(device, srgbPool, nullptr);
+            if (srgbSetLayout)
+                vkDestroyDescriptorSetLayout(device, srgbSetLayout, nullptr);
             astcHigh.destroy();
             astcFast.destroy();
             eacrg.destroy();
@@ -404,6 +442,263 @@ namespace mango::vulkan
                 return false;
             }
             return true;
+        }
+
+        bool ensureSrgbEncode(std::string& error)
+        {
+            if (srgbPipeline)
+                return true;
+
+            VkFormatProperties props {};
+            vkGetPhysicalDeviceFormatProperties(physical, VK_FORMAT_R8G8B8A8_UNORM, &props);
+            const VkFormatFeatureFlags need =
+                VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+            if ((props.optimalTilingFeatures & need) != need)
+            {
+                error = "compress: sRGB code image is not supported";
+                return false;
+            }
+
+            static const char* source = R"(#version 450
+                layout(local_size_x = 8, local_size_y = 8) in;
+                layout(binding = 0) uniform sampler2D src;
+                layout(binding = 1, rgba8) uniform writeonly image2D dst;
+
+                vec3 linearToSrgb(vec3 c)
+                {
+                    c = clamp(c, vec3(0.0), vec3(1.0));
+                    vec3 lo = c * 12.92;
+                    vec3 hi = 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055;
+                    return mix(lo, hi, step(vec3(0.0031308), c));
+                }
+
+                void main()
+                {
+                    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+                    ivec2 size = imageSize(dst);
+                    if (p.x >= size.x || p.y >= size.y)
+                        return;
+                    vec4 c = texelFetch(src, p, 0);
+                    imageStore(dst, p, vec4(linearToSrgb(c.rgb), clamp(c.a, 0.0, 1.0)));
+                }
+            )";
+
+            Compiler compiler;
+            Shader shader = compiler.compile(source, ShaderStage::Compute);
+            if (!shader)
+            {
+                error = "compress: sRGB encode failed:\n" + shader.log;
+                return false;
+            }
+            VkShaderModule module = Compiler::createShaderModule(device, shader);
+            if (!module)
+            {
+                error = "compress: sRGB encode module failed";
+                return false;
+            }
+
+            VkDescriptorSetLayoutBinding bindings[2] =
+            {
+                { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
+                { 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
+            };
+            VkDescriptorSetLayoutCreateInfo setInfo =
+            {
+                .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+                .bindingCount = 2,
+                .pBindings = bindings,
+            };
+            if (vkCreateDescriptorSetLayout(device, &setInfo, nullptr, &srgbSetLayout) != VK_SUCCESS)
+            {
+                vkDestroyShaderModule(device, module, nullptr);
+                error = "compress: sRGB encode descriptors failed";
+                return false;
+            }
+
+            VkPipelineLayoutCreateInfo layoutInfo =
+            {
+                .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+                .setLayoutCount = 1,
+                .pSetLayouts = &srgbSetLayout,
+            };
+            if (vkCreatePipelineLayout(device, &layoutInfo, nullptr, &srgbLayout) != VK_SUCCESS ||
+                srgbLayout == VK_NULL_HANDLE)
+            {
+                vkDestroyShaderModule(device, module, nullptr);
+                error = "compress: sRGB encode layout failed";
+                return false;
+            }
+
+            VkComputePipelineCreateInfo pipeInfo =
+            {
+                .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+                .stage = { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = module, .pName = "main" },
+                .layout = srgbLayout,
+            };
+            const VkResult created = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipeInfo, nullptr, &srgbPipeline);
+            vkDestroyShaderModule(device, module, nullptr);
+            if (created != VK_SUCCESS || !srgbPipeline)
+            {
+                error = "compress: sRGB encode pipeline failed";
+                return false;
+            }
+
+            VkDescriptorPoolSize sizes[2] =
+            {
+                { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1 },
+                { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1 },
+            };
+            VkDescriptorPoolCreateInfo poolInfo =
+            {
+                .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+                .flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
+                .maxSets = 1,
+                .poolSizeCount = 2,
+                .pPoolSizes = sizes,
+            };
+            if (vkCreateDescriptorPool(device, &poolInfo, nullptr, &srgbPool) != VK_SUCCESS)
+            {
+                error = "compress: sRGB encode pool failed";
+                return false;
+            }
+
+            VkSamplerCreateInfo samplerInfo =
+            {
+                .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+                .magFilter = VK_FILTER_NEAREST,
+                .minFilter = VK_FILTER_NEAREST,
+                .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+                .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+            };
+            if (vkCreateSampler(device, &samplerInfo, nullptr, &srgbSampler) != VK_SUCCESS)
+            {
+                error = "compress: sRGB encode sampler failed";
+                return false;
+            }
+            return true;
+        }
+
+        // Writes sRGB codes into a UNORM image the block encoder can sample.
+        bool encodeSrgbCodes(VkImageView sourceView, u32 width, u32 height, Uploaded& out, std::string& error)
+        {
+            if (!ensureSrgbEncode(error))
+                return false;
+
+            VkImageCreateInfo imageInfo =
+            {
+                .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                .imageType = VK_IMAGE_TYPE_2D,
+                .format = VK_FORMAT_R8G8B8A8_UNORM,
+                .extent = { width, height, 1 },
+                .mipLevels = 1,
+                .arrayLayers = 1,
+                .samples = VK_SAMPLE_COUNT_1_BIT,
+                .tiling = VK_IMAGE_TILING_OPTIMAL,
+                .usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+            };
+            out.image = allocator.createImage(imageInfo, MemoryUsage::GpuOnly);
+            if (!out.image)
+            {
+                error = "compress: sRGB code image allocation failed";
+                return false;
+            }
+
+            VkImageViewCreateInfo viewInfo =
+            {
+                .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+                .image = out.image.image,
+                .viewType = VK_IMAGE_VIEW_TYPE_2D,
+                .format = VK_FORMAT_R8G8B8A8_UNORM,
+                .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+            };
+            if (vkCreateImageView(device, &viewInfo, nullptr, &out.view) != VK_SUCCESS)
+            {
+                error = "compress: sRGB code view failed";
+                return false;
+            }
+
+            VkDescriptorSet set = VK_NULL_HANDLE;
+            VkDescriptorSetAllocateInfo allocInfo =
+            {
+                .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+                .descriptorPool = srgbPool,
+                .descriptorSetCount = 1,
+                .pSetLayouts = &srgbSetLayout,
+            };
+            if (vkAllocateDescriptorSets(device, &allocInfo, &set) != VK_SUCCESS)
+            {
+                error = "compress: sRGB code descriptors failed";
+                return false;
+            }
+
+            VkDescriptorImageInfo srcInfo =
+            {
+                .sampler = srgbSampler,
+                .imageView = sourceView,
+                .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            };
+            VkDescriptorImageInfo dstInfo =
+            {
+                .imageView = out.view,
+                .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+            };
+            VkWriteDescriptorSet writes[2] =
+            {
+                {
+                    .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                    .dstSet = set,
+                    .dstBinding = 0,
+                    .descriptorCount = 1,
+                    .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                    .pImageInfo = &srcInfo,
+                },
+                {
+                    .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                    .dstSet = set,
+                    .dstBinding = 1,
+                    .descriptorCount = 1,
+                    .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                    .pImageInfo = &dstInfo,
+                },
+            };
+            vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
+
+            const bool submitted = submitWait([&] (VkCommandBuffer cmd)
+            {
+                VkImageMemoryBarrier toStore =
+                {
+                    .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                    .dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+                    .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                    .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = out.image.image,
+                    .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+                };
+                vkCmdPipelineBarrier(cmd,
+                    VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                    0, 0, nullptr, 0, nullptr, 1, &toStore);
+
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, srgbPipeline);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, srgbLayout, 0, 1, &set, 0, nullptr);
+                vkCmdDispatch(cmd, (width + 7u) / 8u, (height + 7u) / 8u, 1);
+
+                VkImageMemoryBarrier toSample = toStore;
+                toSample.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+                toSample.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                toSample.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+                toSample.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                vkCmdPipelineBarrier(cmd,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                    0, 0, nullptr, 0, nullptr, 1, &toSample);
+            }, error);
+            vkFreeDescriptorSets(device, srgbPool, 1, &set);
+            return submitted;
         }
 
         // Host pixels become a sampleable image. The caller releases it.
@@ -620,6 +915,16 @@ namespace mango::vulkan
                     return failCodec(error);
                 sourceImage = uploaded.image.image;
                 sourceView = uploaded.view;
+            }
+
+            Uploaded coded;
+            SourceGuard codedGuard { this, &coded };
+            if (req.sourceLinear && isSrgbBlock(written))
+            {
+                if (!encodeSrgbCodes(sourceView, req.width, req.height, coded, error))
+                    return failCodec(error);
+                sourceImage = coded.image.image;
+                sourceView = coded.view;
             }
 
             auto finish = [&] (const auto& codec) -> CompressResult

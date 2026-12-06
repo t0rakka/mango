@@ -58,34 +58,23 @@ namespace
         return view;
     }
 
-    // sRGB block formats store codes and decode to linear in the sampler.
-    // Every other supported format stores the sampled numbers as-is.
+    // Colour blocks start on the sRGB format. Stored codes are sampled directly
+    // when the image has them; otherwise sourceLinear asks the compressor to
+    // write the sRGB OETF. UNORM blocks stay one step away in the format list.
     VkFormat chooseFormat(const std::string& name, const TextureInfo& info)
     {
-        // Codes are available when the stored format differs from the view the
-        // decoder samples. That view already returns linear light.
-        const bool codes = !info.linear && info.image_format != info.format;
-        auto family = [&] (VkFormat unorm, VkFormat srgb)
-        {
-            return codes ? srgb : unorm;
-        };
-
         if (name.empty() || name == "auto")
         {
             if (info.needs_tonemap || info.linear)
                 return VK_FORMAT_BC6H_UFLOAT_BLOCK;
-            // JPEG stores codes in a UNORM image and decodes them with an sRGB
-            // view, so the encoder can sample the codes and emit an sRGB block.
-            // A PNG is created as an sRGB image: the only sample is already
-            // linear, and an sRGB block would decode it a second time.
-            return codes ? VK_FORMAT_BC7_SRGB_BLOCK : VK_FORMAT_BC7_UNORM_BLOCK;
+            return VK_FORMAT_BC7_SRGB_BLOCK;
         }
         if (name == "bc1")
-            return family(VK_FORMAT_BC1_RGB_UNORM_BLOCK, VK_FORMAT_BC1_RGB_SRGB_BLOCK);
+            return VK_FORMAT_BC1_RGB_SRGB_BLOCK;
         if (name == "bc1a")
-            return family(VK_FORMAT_BC1_RGBA_UNORM_BLOCK, VK_FORMAT_BC1_RGBA_SRGB_BLOCK);
+            return VK_FORMAT_BC1_RGBA_SRGB_BLOCK;
         if (name == "bc3")
-            return family(VK_FORMAT_BC3_UNORM_BLOCK, VK_FORMAT_BC3_SRGB_BLOCK);
+            return VK_FORMAT_BC3_SRGB_BLOCK;
         if (name == "bc4")
             return VK_FORMAT_BC4_UNORM_BLOCK;
         if (name == "bc5")
@@ -93,27 +82,27 @@ namespace
         if (name == "bc6h")
             return VK_FORMAT_BC6H_UFLOAT_BLOCK;
         if (name == "bc7")
-            return family(VK_FORMAT_BC7_UNORM_BLOCK, VK_FORMAT_BC7_SRGB_BLOCK);
+            return VK_FORMAT_BC7_SRGB_BLOCK;
         if (name == "etc2")
-            return family(VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK, VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK);
+            return VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK;
         if (name == "etc2a")
-            return family(VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK, VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK);
+            return VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK;
         if (name == "eac")
             return VK_FORMAT_EAC_R11_UNORM_BLOCK;
         if (name == "eacrg")
             return VK_FORMAT_EAC_R11G11_UNORM_BLOCK;
         if (name == "astc" || name == "astc8")
-            return family(VK_FORMAT_ASTC_8x8_UNORM_BLOCK, VK_FORMAT_ASTC_8x8_SRGB_BLOCK);
+            return VK_FORMAT_ASTC_8x8_SRGB_BLOCK;
         if (name == "astc4")
-            return family(VK_FORMAT_ASTC_4x4_UNORM_BLOCK, VK_FORMAT_ASTC_4x4_SRGB_BLOCK);
+            return VK_FORMAT_ASTC_4x4_SRGB_BLOCK;
         if (name == "astc5")
-            return family(VK_FORMAT_ASTC_5x5_UNORM_BLOCK, VK_FORMAT_ASTC_5x5_SRGB_BLOCK);
+            return VK_FORMAT_ASTC_5x5_SRGB_BLOCK;
         if (name == "astc6")
-            return family(VK_FORMAT_ASTC_6x6_UNORM_BLOCK, VK_FORMAT_ASTC_6x6_SRGB_BLOCK);
+            return VK_FORMAT_ASTC_6x6_SRGB_BLOCK;
         if (name == "astc10")
-            return family(VK_FORMAT_ASTC_10x10_UNORM_BLOCK, VK_FORMAT_ASTC_10x10_SRGB_BLOCK);
+            return VK_FORMAT_ASTC_10x10_SRGB_BLOCK;
         if (name == "astc12")
-            return family(VK_FORMAT_ASTC_12x12_UNORM_BLOCK, VK_FORMAT_ASTC_12x12_SRGB_BLOCK);
+            return VK_FORMAT_ASTC_12x12_SRGB_BLOCK;
         return VK_FORMAT_UNDEFINED;
     }
 
@@ -232,9 +221,6 @@ protected:
         ImageAllocation image;
         VkImageView decoderView = VK_NULL_HANDLE;
         VkImageView codeView = VK_NULL_HANDLE;
-        // Linear light written as sRGB codes, for an sRGB block of an HDR source.
-        ImageAllocation bakedImage;
-        VkImageView bakedView = VK_NULL_HANDLE;
         TextureInfo info;
         std::string name;
         bool tonemap = false;
@@ -253,12 +239,6 @@ protected:
     VkPipeline m_pipeline = VK_NULL_HANDLE;
     VkSampler m_samplers[2] {};
     int m_filter = 1;
-
-    VkDescriptorSetLayout m_bakeSetLayout = VK_NULL_HANDLE;
-    VkDescriptorPool m_bakePool = VK_NULL_HANDLE;
-    VkPipelineLayout m_bakeLayout = VK_NULL_HANDLE;
-    VkPipeline m_bakePipeline = VK_NULL_HANDLE;
-    VkSampler m_bakeSampler = VK_NULL_HANDLE;
 
     Shown m_current;
     std::deque<Shown> m_retired;
@@ -462,10 +442,6 @@ protected:
 
     void releaseSource(SourceHold& hold)
     {
-        if (hold.bakedView)
-            vkDestroyImageView(device(), hold.bakedView, nullptr);
-        if (hold.bakedImage)
-            m_allocator->destroyImage(hold.bakedImage);
         if (hold.codeView)
             vkDestroyImageView(device(), hold.codeView, nullptr);
         if (hold.decoderView)
@@ -475,235 +451,6 @@ protected:
         hold = SourceHold();
     }
 
-    bool ensureBakePipeline()
-    {
-        if (m_bakePipeline)
-            return true;
-
-        static const char* source = R"(#version 450
-            layout(local_size_x = 8, local_size_y = 8) in;
-            layout(binding = 0) uniform sampler2D src;
-            layout(binding = 1, rgba8) uniform writeonly image2D dst;
-
-            vec3 linearToSrgb(vec3 c)
-            {
-                c = clamp(c, vec3(0.0), vec3(1.0));
-                vec3 lo = c * 12.92;
-                vec3 hi = 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055;
-                return mix(lo, hi, step(vec3(0.0031308), c));
-            }
-
-            void main()
-            {
-                ivec2 p = ivec2(gl_GlobalInvocationID.xy);
-                ivec2 size = textureSize(src, 0);
-                if (p.x >= size.x || p.y >= size.y)
-                    return;
-                vec4 c = texelFetch(src, p, 0);
-                imageStore(dst, p, vec4(linearToSrgb(c.rgb), clamp(c.a, 0.0, 1.0)));
-            }
-        )";
-
-        Compiler compiler;
-        Shader shader = compiler.compile(source, ShaderStage::Compute);
-        if (!shader)
-        {
-            printLine(Print::Error, "sRGB bake compile failed:\n{}", shader.log);
-            return false;
-        }
-        VkShaderModule module = Compiler::createShaderModule(device(), shader);
-
-        VkDescriptorSetLayoutBinding bindings[2] =
-        {
-            { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
-            { 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
-        };
-        VkDescriptorSetLayoutCreateInfo setInfo =
-        {
-            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-            .bindingCount = 2,
-            .pBindings = bindings,
-        };
-        vkCreateDescriptorSetLayout(device(), &setInfo, nullptr, &m_bakeSetLayout);
-
-        VkPipelineLayoutCreateInfo layoutInfo =
-        {
-            .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-            .setLayoutCount = 1,
-            .pSetLayouts = &m_bakeSetLayout,
-        };
-        vkCreatePipelineLayout(device(), &layoutInfo, nullptr, &m_bakeLayout);
-
-        VkComputePipelineCreateInfo pipeInfo =
-        {
-            .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
-            .stage = { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = module, .pName = "main" },
-            .layout = m_bakeLayout,
-        };
-        vkCreateComputePipelines(device(), VK_NULL_HANDLE, 1, &pipeInfo, nullptr, &m_bakePipeline);
-        vkDestroyShaderModule(device(), module, nullptr);
-
-        VkDescriptorPoolSize sizes[2] =
-        {
-            { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1 },
-            { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1 },
-        };
-        VkDescriptorPoolCreateInfo poolInfo =
-        {
-            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-            .flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
-            .maxSets = 1,
-            .poolSizeCount = 2,
-            .pPoolSizes = sizes,
-        };
-        vkCreateDescriptorPool(device(), &poolInfo, nullptr, &m_bakePool);
-
-        VkSamplerCreateInfo samplerInfo =
-        {
-            .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
-            .magFilter = VK_FILTER_NEAREST,
-            .minFilter = VK_FILTER_NEAREST,
-            .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
-            .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-            .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-            .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-        };
-        vkCreateSampler(device(), &samplerInfo, nullptr, &m_bakeSampler);
-        return m_bakePipeline != VK_NULL_HANDLE;
-    }
-
-    // An sRGB block stores codes. HDR and other linear sources have no codes
-    // of their own, so write the linear sample through the sRGB OETF first.
-    bool ensureBakedCodes()
-    {
-        if (m_source.bakedView)
-            return true;
-        if (!m_source.decoderView || !ensureBakePipeline())
-            return false;
-
-        const u32 width = m_source.info.width;
-        const u32 height = m_source.info.height;
-        VkImageCreateInfo imageInfo =
-        {
-            .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-            .imageType = VK_IMAGE_TYPE_2D,
-            .format = VK_FORMAT_R8G8B8A8_UNORM,
-            .extent = { width, height, 1 },
-            .mipLevels = 1,
-            .arrayLayers = 1,
-            .samples = VK_SAMPLE_COUNT_1_BIT,
-            .tiling = VK_IMAGE_TILING_OPTIMAL,
-            .usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-            .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
-            .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-        };
-        m_source.bakedImage = m_allocator->createImage(imageInfo, MemoryUsage::GpuOnly);
-        if (!m_source.bakedImage)
-            return false;
-
-        VkImageViewCreateInfo viewInfo =
-        {
-            .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-            .image = m_source.bakedImage.image,
-            .viewType = VK_IMAGE_VIEW_TYPE_2D,
-            .format = VK_FORMAT_R8G8B8A8_UNORM,
-            .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
-        };
-        if (vkCreateImageView(device(), &viewInfo, nullptr, &m_source.bakedView) != VK_SUCCESS)
-            return false;
-
-        VkDescriptorSet set = VK_NULL_HANDLE;
-        VkDescriptorSetAllocateInfo allocInfo =
-        {
-            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-            .descriptorPool = m_bakePool,
-            .descriptorSetCount = 1,
-            .pSetLayouts = &m_bakeSetLayout,
-        };
-        vkAllocateDescriptorSets(device(), &allocInfo, &set);
-
-        VkDescriptorImageInfo srcInfo =
-        {
-            .sampler = m_bakeSampler,
-            .imageView = m_source.decoderView,
-            .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-        };
-        VkDescriptorImageInfo dstInfo =
-        {
-            .imageView = m_source.bakedView,
-            .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
-        };
-        VkWriteDescriptorSet writes[2] =
-        {
-            {
-                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                .dstSet = set,
-                .dstBinding = 0,
-                .descriptorCount = 1,
-                .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                .pImageInfo = &srcInfo,
-            },
-            {
-                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                .dstSet = set,
-                .dstBinding = 1,
-                .descriptorCount = 1,
-                .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-                .pImageInfo = &dstInfo,
-            },
-        };
-        vkUpdateDescriptorSets(device(), 2, writes, 0, nullptr);
-
-        VkCommandBufferAllocateInfo cmdInfo =
-        {
-            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-            .commandPool = commandPool(),
-            .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-            .commandBufferCount = 1,
-        };
-        VkCommandBuffer cmd = VK_NULL_HANDLE;
-        vkAllocateCommandBuffers(device(), &cmdInfo, &cmd);
-        VkCommandBufferBeginInfo beginInfo =
-        {
-            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-            .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-        };
-        vkBeginCommandBuffer(cmd, &beginInfo);
-
-        auto barrier = [&] (VkImageLayout from, VkImageLayout to, VkAccessFlags src, VkAccessFlags dst)
-        {
-            VkImageMemoryBarrier imageBarrier =
-            {
-                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-                .srcAccessMask = src,
-                .dstAccessMask = dst,
-                .oldLayout = from,
-                .newLayout = to,
-                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .image = m_source.bakedImage.image,
-                .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
-            };
-            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                0, 0, nullptr, 0, nullptr, 1, &imageBarrier);
-        };
-        barrier(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, 0, VK_ACCESS_SHADER_WRITE_BIT);
-
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_bakePipeline);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_bakeLayout, 0, 1, &set, 0, nullptr);
-        vkCmdDispatch(cmd, (width + 7) / 8, (height + 7) / 8, 1);
-
-        barrier(VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
-        vkEndCommandBuffer(cmd);
-
-        VkSubmitInfo submit = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cmd };
-        vkQueueSubmit(graphicsQueue(), 1, &submit, VK_NULL_HANDLE);
-        vkQueueWaitIdle(graphicsQueue());
-        vkFreeDescriptorSets(device(), m_bakePool, 1, &set);
-        vkFreeCommandBuffers(device(), commandPool(), 1, &cmd);
-        return true;
-    }
 
     void request(size_t index)
     {
@@ -770,24 +517,13 @@ protected:
             return;
 
         const VkFormat format = m_formats[m_formatIndex];
-        // sRGB blocks store codes. Use the file's codes when it has them, and
-        // encode linear light (HDR) to codes otherwise. Anything else stores
-        // the linear sample directly.
+        // Stored codes, when the image has them, encode without a round trip.
+        // Otherwise the decoder view is linear light and sourceLinear asks the
+        // compressor to write sRGB codes for an sRGB block.
         VkImageView sample = m_source.decoderView;
-        bool codes = false;
-        if (isSrgbFormat(format))
-        {
-            if (m_source.codeView)
-            {
-                sample = m_source.codeView;
-                codes = true;
-            }
-            else if (ensureBakedCodes())
-            {
-                sample = m_source.bakedView;
-                codes = true;
-            }
-        }
+        const bool codes = isSrgbFormat(format) && m_source.codeView;
+        if (codes)
+            sample = m_source.codeView;
         const u64 generation = ++m_generation;
         if (m_compressHandle)
             m_compressor->cancel(m_compressHandle);
@@ -797,7 +533,7 @@ protected:
         request.effort = m_fast ? CompressEffort::Fast : CompressEffort::High;
         request.width = m_source.info.width;
         request.height = m_source.info.height;
-        request.source = codes && m_source.bakedView == sample ? m_source.bakedImage.image : m_source.image.image;
+        request.source = m_source.image.image;
         request.sourceView = sample;
         request.sourceLinear = !codes;
 
@@ -1046,16 +782,6 @@ public:
         for (VkSampler sampler : m_samplers)
             if (sampler)
                 vkDestroySampler(device(), sampler, nullptr);
-        if (m_bakeSampler)
-            vkDestroySampler(device(), m_bakeSampler, nullptr);
-        if (m_bakePipeline)
-            vkDestroyPipeline(device(), m_bakePipeline, nullptr);
-        if (m_bakeLayout)
-            vkDestroyPipelineLayout(device(), m_bakeLayout, nullptr);
-        if (m_bakePool)
-            vkDestroyDescriptorPool(device(), m_bakePool, nullptr);
-        if (m_bakeSetLayout)
-            vkDestroyDescriptorSetLayout(device(), m_bakeSetLayout, nullptr);
         if (m_pipeline)
             vkDestroyPipeline(device(), m_pipeline, nullptr);
         if (m_pipelineLayout)
