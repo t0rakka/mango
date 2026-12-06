@@ -100,6 +100,10 @@ namespace mango::vulkan
     {
         // Called when a queued encode is waiting for process().
         std::function<void()> wake;
+
+        // Every submit to the queue goes through this when set; vkQueueSubmit otherwise.
+        // An encode waits on a fence of its own submit, not on the whole queue.
+        QueueSubmit submit;
     };
 
     class TextureCompressor : public NonCopyable

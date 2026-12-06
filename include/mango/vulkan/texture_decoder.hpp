@@ -145,6 +145,13 @@ namespace mango::vulkan
         std::string error;
     };
 
+    // Submits to the queue a decoder or compressor was given, in place of
+    // vkQueueSubmit and with its arguments, for example under the application's
+    // queue lock. Called on the thread that runs process() or the blocking call.
+    // The hook must have called vkQueueSubmit with the given fence before it returns:
+    // mango waits on that fence next, and a deferred submit hangs that wait.
+    using QueueSubmit = std::function<VkResult(VkQueue queue, u32 submitCount, const VkSubmitInfo* submits, VkFence fence)>;
+
     struct TextureDecoderConfig
     {
         // JPEGs below this pixel count decode on the CPU, where they are already fast.
@@ -183,6 +190,9 @@ namespace mango::vulkan
         // Called from any thread when process() has new work. Must be thread-safe
         // and cheap (post an event, signal a condition variable).
         std::function<void()> wake;
+
+        // Every submit to the queue goes through this when set; vkQueueSubmit otherwise.
+        QueueSubmit submit;
     };
 
     class TextureDecoder : private NonCopyable

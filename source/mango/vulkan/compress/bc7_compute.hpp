@@ -10,6 +10,7 @@
 #include <mango/core/configure.hpp>
 #include <mango/vulkan/vulkan_api.hpp>
 #include <mango/vulkan/allocator.hpp>
+#include "../queue_submitter.hpp"
 
 namespace mango::vulkan
 {
@@ -43,7 +44,7 @@ namespace mango::vulkan
         Bc7Compute& operator=(const Bc7Compute&) = delete;
 
         bool create(VkPhysicalDevice physical, VkDevice device,
-                    VkQueue queue, VkCommandPool pool, Allocator& allocator, std::string& error);
+                    QueueSubmitter& submitter, VkCommandPool pool, Allocator& allocator, std::string& error);
         void destroy();
         bool ready() const { return m_pipeline != VK_NULL_HANDLE; }
 
@@ -58,7 +59,7 @@ namespace mango::vulkan
     private:
         VkPhysicalDevice m_physical = VK_NULL_HANDLE;
         VkDevice m_device = VK_NULL_HANDLE;
-        VkQueue m_queue = VK_NULL_HANDLE;
+        QueueSubmitter* m_submitter = nullptr;
         VkCommandPool m_pool = VK_NULL_HANDLE;
         Allocator* m_allocator = nullptr;
 
@@ -73,7 +74,7 @@ namespace mango::vulkan
         void createBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
                           VkMemoryPropertyFlags props,
                           VkBuffer& buffer, VkDeviceMemory& memory) const;
-        void submitOneTime(const std::function<void(VkCommandBuffer)>& record) const;
+        VkResult submitOneTime(const std::function<void(VkCommandBuffer)>& record) const;
     };
 
 } // namespace mango::vulkan

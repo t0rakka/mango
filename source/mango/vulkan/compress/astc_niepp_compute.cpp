@@ -1000,7 +1000,7 @@ void main()
         m_shader = VK_NULL_HANDLE;
         m_device = VK_NULL_HANDLE;
         m_physical = VK_NULL_HANDLE;
-        m_queue = VK_NULL_HANDLE;
+        m_submitter = nullptr;
         m_pool = VK_NULL_HANDLE;
     }
 
@@ -1027,7 +1027,7 @@ void main()
         vkBindBufferMemory(m_device, buffer, memory, 0);
     }
 
-    void AstcNieppCompute::submitOneTime(const std::function<void(VkCommandBuffer)>& record) const
+    VkResult AstcNieppCompute::submitOneTime(const std::function<void(VkCommandBuffer)>& record) const
     {
         VkCommandBufferAllocateInfo alloc { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = m_pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1 };
         VkCommandBuffer cmd = VK_NULL_HANDLE;
@@ -1036,19 +1036,18 @@ void main()
         vkBeginCommandBuffer(cmd, &begin);
         record(cmd);
         vkEndCommandBuffer(cmd);
-        VkSubmitInfo submit { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cmd };
-        vkQueueSubmit(m_queue, 1, &submit, VK_NULL_HANDLE);
-        vkQueueWaitIdle(m_queue);
+        const VkResult submitted = m_submitter->submitAndWait(cmd);
         vkFreeCommandBuffers(m_device, m_pool, 1, &cmd);
+        return submitted;
     }
 
     bool AstcNieppCompute::create(VkPhysicalDevice physical, VkDevice device,
-                             VkQueue queue, VkCommandPool pool, Allocator& allocator, std::string& error)
+                             QueueSubmitter& submitter, VkCommandPool pool, Allocator& allocator, std::string& error)
     {
         destroy();
         m_physical = physical;
         m_device = device;
-        m_queue = queue;
+        m_submitter = &submitter;
         m_pool = pool;
         m_allocator = &allocator;
 
@@ -1209,7 +1208,7 @@ void main()
         PushConstants push { .width = width, .height = height, .blocksX = blocksX };
 
         const u64 t0 = Time::us();
-        submitOneTime([&](VkCommandBuffer cmd)
+        VkResult submitted = submitOneTime([&](VkCommandBuffer cmd)
         {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeline);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeline_layout, 0, 1, &descSet, 0, nullptr);
@@ -1257,14 +1256,14 @@ void main()
         });
         result.encode_ms = double(Time::us() - t0) / 1000.0;
 
-        if (out_blocks)
+        if (out_blocks && submitted == VK_SUCCESS)
         {
             VkBuffer blockRead = VK_NULL_HANDLE;
             VkDeviceMemory blockReadMem = VK_NULL_HANDLE;
             createBuffer(blockSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                 blockRead, blockReadMem);
-            submitOneTime([&](VkCommandBuffer cmd)
+            submitted = submitOneTime([&](VkCommandBuffer cmd)
             {
                 VkBufferCopy bc { .size = blockSize };
                 vkCmdCopyBuffer(cmd, blockBuf, blockRead, 1, &bc);
@@ -1281,7 +1280,8 @@ void main()
             });
             void* mapped = nullptr;
             vkMapMemory(m_device, blockReadMem, 0, blockSize, 0, &mapped);
-            std::memcpy(out_blocks, mapped, size_t(blockSize));
+            if (submitted == VK_SUCCESS)
+                std::memcpy(out_blocks, mapped, size_t(blockSize));
             vkUnmapMemory(m_device, blockReadMem);
             vkDestroyBuffer(m_device, blockRead, nullptr);
             vkFreeMemory(m_device, blockReadMem, nullptr);
@@ -1290,6 +1290,15 @@ void main()
         vkFreeDescriptorSets(m_device, m_desc_pool, 1, &descSet);
         vkDestroyBuffer(m_device, blockBuf, nullptr);
         vkFreeMemory(m_device, blockMem, nullptr);
+
+        if (submitted != VK_SUCCESS)
+        {
+            if (bcView)
+                vkDestroyImageView(m_device, bcView, nullptr);
+            m_allocator->destroyImage(bcAlloc);
+            result.error = "submit failed: VkResult " + std::to_string(int(submitted));
+            return result;
+        }
 
         if (out_view)
             *out_view = bcView;

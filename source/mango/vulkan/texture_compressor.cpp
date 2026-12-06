@@ -25,6 +25,7 @@
 #include "compress/block_image.hpp"
 #include "compress/etc2_compute.hpp"
 #include "compress/etc2_rgba_compute.hpp"
+#include "queue_submitter.hpp"
 
 namespace mango::vulkan
 {
@@ -252,7 +253,9 @@ namespace mango::vulkan
         u32 family = 0;
         Allocator& allocator;
         TextureCompressorConfig config;
+        QueueSubmitter submitter;
         VkCommandPool pool = VK_NULL_HANDLE;
+        std::string initError; // set when construction failed; every compress then fails
 
         Bc1Compute bc1;
         Bc4Compute bc4;
@@ -299,6 +302,7 @@ namespace mango::vulkan
             , family(family)
             , allocator(allocator)
             , config(config)
+            , submitter(device, queue, config.submit)
         {
             VkCommandPoolCreateInfo info
             {
@@ -306,7 +310,15 @@ namespace mango::vulkan
                 .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
                 .queueFamilyIndex = family,
             };
-            vkCreateCommandPool(device, &info, nullptr, &pool);
+            if (vkCreateCommandPool(device, &info, nullptr, &pool) != VK_SUCCESS)
+            {
+                pool = VK_NULL_HANDLE;
+                initError = "compress: command pool creation failed";
+            }
+            else if (submitter.createFence() != VK_SUCCESS)
+            {
+                initError = "compress: fence creation failed";
+            }
         }
 
         ~Impl()
@@ -331,7 +343,7 @@ namespace mango::vulkan
         {
             if (ready)
                 return true;
-            if (!codec.create(physical, device, queue, pool, allocator, error))
+            if (!codec.create(physical, device, submitter, pool, allocator, error))
             {
                 if (error.empty())
                     error = std::string(name) + " pipeline failed";
@@ -384,15 +396,7 @@ namespace mango::vulkan
             record(cmd);
             vkEndCommandBuffer(cmd);
 
-            VkSubmitInfo submit
-            {
-                .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-                .commandBufferCount = 1,
-                .pCommandBuffers = &cmd,
-            };
-            const VkResult submitted = vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE);
-            if (submitted == VK_SUCCESS)
-                vkQueueWaitIdle(queue);
+            const VkResult submitted = submitter.submitAndWait(cmd);
             vkFreeCommandBuffers(device, pool, 1, &cmd);
             if (submitted != VK_SUCCESS)
             {
@@ -530,6 +534,12 @@ namespace mango::vulkan
             failed.width = req.width;
             failed.height = req.height;
             failed.status = TextureStatus::Failed;
+
+            if (!initError.empty())
+            {
+                failed.error = initError;
+                return failed;
+            }
 
             const bool deviceSource = req.source && req.sourceView;
             const bool hostSource = req.pixels != nullptr;

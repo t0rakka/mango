@@ -27,6 +27,7 @@
 #include <mango/vulkan/vulkan_api.hpp>
 
 #include "jpeg_compute.hpp"
+#include "queue_submitter.hpp"
 
 namespace mango::vulkan
 {
@@ -553,6 +554,7 @@ struct TextureDecoder::Impl
     u32 m_queue_family;
     Allocator& m_allocator;
     TextureDecoderConfig m_config;
+    QueueSubmitter m_submitter;
 
     u32 m_max_dimension = 0;
     bool m_storage_supported = false;
@@ -592,6 +594,7 @@ struct TextureDecoder::Impl
         , m_queue_family(family)
         , m_allocator(allocator)
         , m_config(config)
+        , m_submitter(device, queue, config.submit)
     {
         m_config.max_inflight_compute = std::max(m_config.max_inflight_compute, 1);
         m_config.max_concurrent_cpu = std::max(m_config.max_concurrent_cpu, 1);
@@ -1519,7 +1522,7 @@ struct TextureDecoder::Impl
                 .commandBufferCount = u32(batch_cmds.size()),
                 .pCommandBuffers = batch_cmds.data(),
             };
-            VkResult result = vkQueueSubmit(m_queue, 1, &submit_info, fence);
+            VkResult result = m_submitter.submit(submit_info, fence);
             const u64 submit_us = Time::us();
             if (result != VK_SUCCESS)
             {
