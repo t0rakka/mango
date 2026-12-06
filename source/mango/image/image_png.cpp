@@ -7,7 +7,9 @@
 #include <mango/image/image.hpp>
 #include <mango/math/math.hpp>
 
-#include <zlib.h>
+#if defined(MANGO_ENABLE_ZLIB)
+    #include <zlib.h>
+#endif
 
 #ifdef MANGO_ENABLE_ISAL
 
@@ -25,6 +27,15 @@
         #endif
     #endif
 
+#endif
+
+// Incremental inflate (progressive decode) and segmented deflate (parallel encode)
+// need ISA-L or zlib; without them PNG uses the whole-buffer libdeflate/inflatelib path.
+#if defined(USE_ISAL_DECODE) || defined(MANGO_ENABLE_ZLIB)
+    #define PNG_STREAM_DECODE
+#endif
+#if defined(USE_ISAL_ENCODE) || defined(MANGO_ENABLE_ZLIB)
+    #define PNG_STREAM_ENCODE
 #endif
 
 // https://www.w3.org/TR/2003/REC-PNG-20031110/
@@ -3636,6 +3647,7 @@ namespace
 
         // ----------------------------------------------------------------------
 
+#if defined(PNG_STREAM_DECODE)
         if (m_interface->callback)
         {
 #if defined(USE_ISAL_DECODE)
@@ -3840,6 +3852,7 @@ namespace
 #endif
         }
         else
+#endif // defined(PNG_STREAM_DECODE)
         {
             Buffer compressed;
 
@@ -4302,7 +4315,7 @@ namespace
     }
 
     static
-    void write_iCCP(Stream& stream, const ImageEncodeOptions& options)
+    void write_iCCP(Stream& stream, ImageEncodeStatus& status, const ImageEncodeOptions& options)
     {
         if (options.icc.size == 0)
         {
@@ -4320,11 +4333,14 @@ namespace
         size_t bound = deflate_zlib::bound(options.icc.size);
         Buffer compressed(bound);
         CompressionStatus result = deflate_zlib::compress(compressed, options.icc, options.compression);
-        if (result)
+        if (!result)
         {
-            buffer.write(compressed, result.size); // rest of chunk is compressed profile
-            write_chunk(stream, u32_mask_rev('i', 'C', 'C', 'P'), buffer);
+            status.setError(result.info);
+            return;
         }
+
+        buffer.write(compressed, result.size); // rest of chunk is compressed profile
+        write_chunk(stream, u32_mask_rev('i', 'C', 'C', 'P'), buffer);
     }
 
     static
@@ -4458,10 +4474,15 @@ namespace
             // compress
             size_t bound = deflate_zlib::bound(buffer.size());
             Buffer compressed(bound);
-            size_t bytes_out = deflate_zlib::compress(compressed, buffer, options.compression);
+            CompressionStatus result = deflate_zlib::compress(compressed, buffer, options.compression);
+            if (!result)
+            {
+                status.setError(result.info);
+                return;
+            }
 
             // write chunkdID + compressed data
-            write_chunk(stream, u32_mask_rev('I', 'D', 'A', 'T'), ConstMemory(compressed, bytes_out));
+            write_chunk(stream, u32_mask_rev('I', 'D', 'A', 'T'), ConstMemory(compressed, result.size));
         }
     }
 
@@ -4474,7 +4495,11 @@ namespace
         Buffer buffer(bytes_per_scan * surface.height);
 
         const int N = div_ceil(surface.height, segment_height);
+#if defined(PNG_STREAM_ENCODE)
         const int level = math::clamp(options.compression, 0, 9);
+#else
+        MANGO_UNREFERENCED(options);
+#endif
 
         // fpng: 4-byte symbols → 32-bit pixels (factor 1) or 64-bit as two symbols (factor 2)
         // Luminance I/IA at 8/16 bpp fall through to the zlib/isal path below.
@@ -4667,7 +4692,7 @@ namespace
                 segment_memory = compressed.acquire();
                 segment_adler = adler32(1, source);
 
-#else
+#elif defined(MANGO_ENABLE_ZLIB)
 
                 constexpr size_t TEMP_SIZE = 128 * 1024;
                 Buffer temp(TEMP_SIZE);
@@ -4721,12 +4746,18 @@ namespace
                 segment_memory = compressed.acquire();
                 segment_adler = strm.adler;
 
+#else
+
+                // not reached: write_png() selects the serial encoder (no PNG_STREAM_ENCODE)
+                encoding_failure = true;
+                return;
+
 #endif
                 }
 
                 ticket.consume([=, &cumulative_adler, &stream]
                 {
-                    cumulative_adler = ::adler32_combine(cumulative_adler, segment_adler, segment_length);
+                    cumulative_adler = mango::adler32_combine(cumulative_adler, segment_adler, segment_length);
 
                     Memory c = segment_memory;
 
@@ -4757,13 +4788,13 @@ namespace
 
         if (encoding_failure)
         {
-            status.setError(fpng_factor ? "fpng encoding failure." :
 #if defined(USE_ISAL_ENCODE)
-                "ISAL encoding failure."
+            status.setError(fpng_factor ? "fpng encoding failure." : "ISAL encoding failure.");
+#elif defined(MANGO_ENABLE_ZLIB)
+            status.setError(fpng_factor ? "fpng encoding failure." : "ZLib encoding failure.");
 #else
-                "ZLib encoding failure."
+            status.setError("fpng encoding failure.");
 #endif
-            );
         }
     }
 
@@ -4805,7 +4836,11 @@ namespace
         s.write64(PNG_HEADER_MAGIC);
 
         write_IHDR(stream, surface, color_bits, color_type);
-        write_iCCP(stream, options);
+        write_iCCP(stream, status, options);
+        if (!status)
+        {
+            return;
+        }
 
         int segment_height = configure_segment(surface, options);
 
@@ -4814,6 +4849,13 @@ namespace
             write_PLTE(stream, *surface.palette);
             segment_height = 0; // parallel encoder only supports 24 and 32 bit color
         }
+
+#if !defined(PNG_STREAM_ENCODE)
+        if (surface.format.bits != 32 && surface.format.bits != 64)
+        {
+            segment_height = 0; // only the fpng formats encode in segments without zlib / ISA-L
+        }
+#endif
 
 #if !defined(MANGO_PLATFORM_EMSCRIPTEN)
         if (segment_height)

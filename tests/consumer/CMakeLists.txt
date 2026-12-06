@@ -74,6 +74,16 @@ CPMAddPackage(
 )
 set(MANGO_VMA_IMPLEMENTATION OFF)
 
+# The application provides fmt; mango links this fmt::fmt target instead of
+# searching for an installed fmt, so the binary carries only one fmt.
+CPMAddPackage(
+    NAME              fmt
+    GIT_TAG           12.1.0
+    VERSION           12.1.0
+    GIT_SHALLOW       TRUE
+    GITHUB_REPOSITORY fmtlib/fmt
+)
+
 add_subdirectory("${MANGO_ROOT_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/mango")
 
 add_executable(mango_consumer main.cpp vma.cpp)

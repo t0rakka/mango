@@ -1294,6 +1294,7 @@ namespace
 
         u32 m_supercompression = 0;
         Buffer m_buffer;
+        std::string m_decompress_error; // set when supercompression decode failed
 
         // Cached GPU block transcode for memory(..., options.compression).
         u32 m_cached_compression = TextureCompression::NONE;
@@ -1879,7 +1880,10 @@ namespace
                 return ConstMemory();
             }
 
-            decompress();
+            if (!decompress())
+            {
+                return ConstMemory();
+            }
 
             const bool basis_transcode = m_is_etc1s || isBasisUastcHdr();
 
@@ -2054,7 +2058,10 @@ namespace
                 return ConstMemory();
             }
 
-            decompress();
+            if (!decompress())
+            {
+                return ConstMemory();
+            }
 
             ConstMemory memory = m_levels[level].memory;
 
@@ -2081,13 +2088,17 @@ namespace
         {
             MANGO_UNREFERENCED(options);
 
-            decompress();
-
             ImageDecodeStatus status;
 
             if (!header.success)
             {
                 status.setError(header.info);
+                return status;
+            }
+
+            if (!decompress())
+            {
+                status.setError("[ImageDecoder.KTX2] {}", m_decompress_error);
                 return status;
             }
 
@@ -2271,8 +2282,14 @@ namespace
             return status;
         }
 
-        void decompress()
+        // Returns false when the supercompressed level data could not be decoded.
+        bool decompress()
         {
+            if (!m_decompress_error.empty())
+            {
+                return false;
+            }
+
             if (m_supercompression == SUPERCOMPRESSION_ZSTANDARD ||
                 m_supercompression == SUPERCOMPRESSION_ZLIB)
             {
@@ -2286,14 +2303,14 @@ namespace
                         uncompressed_size += level.uncompressed_length;
                         if (uncompressed_size < level.uncompressed_length)
                         {
-                            printLine(Print::Debug, "* decompress status: uncompressed size overflow");
-                            return;
+                            m_decompress_error = "uncompressed size overflow";
+                            return false;
                         }
                     }
 
                     if (!uncompressed_size)
                     {
-                        return;
+                        return true;
                     }
 
                     // allocate storage
@@ -2318,20 +2335,21 @@ namespace
                                 break;
                         }
 
-                        if (status)
+                        if (!status || status.size != bytes)
                         {
-                            printLine(Print::Debug, "* decompressed: {} bytes", status.size);
+                            m_decompress_error = status ? std::string("supercompressed level size mismatch") : status.info;
+                            return false;
                         }
-                        else
-                        {
-                            printLine(Print::Debug, "* decompress status: {}", status.info);
-                        }
+
+                        printLine(Print::Debug, "* decompressed: {} bytes", status.size);
 
                         level.memory = dest;
                         data += level.uncompressed_length;
                     }
                 }
             }
+
+            return true;
         }
     };
 

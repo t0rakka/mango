@@ -86,6 +86,10 @@ OPTION(ENABLE_WAYLAND       "Build the Wayland window backend (Linux)"   ON)
 # remains available for X11 regardless.
 OPTION(ENABLE_EGL           "Use EGL for OpenGL context management"      ON)
 
+OPTION(LIBRARY_ZLIB         "Enable ZLIB compression support"            ON)
+OPTION(LIBRARY_ZSTD         "Enable ZSTD compression support"            ON)
+OPTION(LIBRARY_DEFLATE      "Enable libdeflate (OFF = inflatelib)"       ON)
+OPTION(LIBRARY_LCMS2        "Enable LCMS2 color management support"      ON)
 OPTION(LIBRARY_BZIP2        "Enable BZIP2 compression support"           ON)
 OPTION(LIBRARY_LZ4          "Enable LZ4 compression support"             ON)
 OPTION(LIBRARY_LZMA         "Enable LZMA compression support"            ON)
@@ -952,7 +956,6 @@ set(IMAGE_SOURCES
     ${MANGO_SOURCE_DIR}/image/image_raw.cpp
     ${MANGO_SOURCE_DIR}/image/image_sgi.cpp
     ${MANGO_SOURCE_DIR}/image/image_tga.cpp
-    ${MANGO_SOURCE_DIR}/image/image_zpng.cpp
     ${MANGO_SOURCE_DIR}/image/inspect.cpp
     ${MANGO_SOURCE_DIR}/image/quantize.cpp
     ${MANGO_SOURCE_DIR}/image/surface.cpp
@@ -1172,10 +1175,14 @@ set(EXTERNAL_INFLATELIB
     ${EXTERNAL_SOURCE_DIR}/inflatelib/window.c
 )
 
-set(EXTERNAL_ZPNG
-    ${EXTERNAL_SOURCE_DIR}/zpng/zpng.h
-    ${EXTERNAL_SOURCE_DIR}/zpng/zpng.cpp
-)
+if (LIBRARY_ZSTD)
+    set(EXTERNAL_ZPNG
+        ${EXTERNAL_SOURCE_DIR}/zpng/zpng.h
+        ${EXTERNAL_SOURCE_DIR}/zpng/zpng.cpp
+    )
+else ()
+    set(EXTERNAL_ZPNG "")
+endif ()
 
 if (IMAGE_FORMAT_KTX2)
     set(EXTERNAL_BASISU
@@ -1227,7 +1234,9 @@ if (LIBRARY_LZFSE)
 endif ()
 SOURCE_GROUP("external/unrar"       FILES ${EXTERNAL_UNRAR})
 SOURCE_GROUP("external/inflatelib"  FILES ${EXTERNAL_INFLATELIB})
-SOURCE_GROUP("external/zpng"        FILES ${EXTERNAL_ZPNG})
+if (LIBRARY_ZSTD)
+    SOURCE_GROUP("external/zpng"    FILES ${EXTERNAL_ZPNG})
+endif ()
 if (IMAGE_FORMAT_KTX2)
     SOURCE_GROUP("external/basisu"      FILES ${EXTERNAL_BASISU})
 endif ()
@@ -1257,6 +1266,10 @@ endif ()
 
 if (LIBRARY_ASTC)
     list(APPEND IMAGE_SOURCES ${MANGO_SOURCE_DIR}/image/block_astc.cpp)
+endif ()
+
+if (LIBRARY_ZSTD)
+    list(APPEND IMAGE_SOURCES ${MANGO_SOURCE_DIR}/image/image_zpng.cpp)
 endif ()
 
 if (IMAGE_FORMAT_KTX2)

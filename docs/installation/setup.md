@@ -54,6 +54,17 @@ Mango no longer vendors every third-party library. At **configure** time CMake u
 
 You tune the **mango** side with `CMakeLists.txt` options (`BUILD_VULKAN`, `IMAGE_FORMAT_JXL`, `BUILD_MINIMAL`, `LIBRARY_DISABLE`, …). Optional libraries you do not install simply stay off.
 
+### Turning off required libraries
+
+zlib, zstd, libdeflate and lcms2 are required by default. Each one has an option, ON by default; set it OFF to build without that library (it is then not searched for). `LIBRARY_DISABLE` does not change these four.
+
+| Option | Library | With the option OFF |
+|--------|---------|---------------------|
+| `LIBRARY_ZLIB` | zlib | `zlib::` uses the `deflate_zlib::` code (libdeflate, or inflatelib when `LIBRARY_DEFLATE` is OFF too). Progressive PNG decode (decode with a callback) needs zlib or ISA-L; without them PNG decodes the whole image at once. Parallel PNG encode runs only for 32/64 bit RGBA. `zlib::decompress` then rejects corrupt or truncated streams (bad adler32, missing end) that it accepts with zlib. |
+| `LIBRARY_ZSTD` | zstd | The `zstd` compressor is not listed (`getCompressor` throws), `zstd::` calls return an error, the ZPNG codec is not built, KTX2 zstd supercompression and zstd entries in zip/7z/HBS fail with an error. |
+| `LIBRARY_DEFLATE` | libdeflate | Deflate, zlib-format and Deflate64 data decode with the bundled inflatelib, which is slower than libdeflate. `deflate_zlib::compress` uses zlib when `LIBRARY_ZLIB` is ON; raw Deflate and gzip compression and gzip decode report an error. PNG encode of luminance and indexed images needs zlib or libdeflate. |
+| `LIBRARY_LCMS2` | lcms2 | No ICC color management: `ColorManager` profiles are null and `transform()` leaves pixels unchanged; CMYK JPEG/TIFF use the plain CMYK conversion. |
+
 **Building a dependency yourself** is fine: install to `/usr/local`, a custom prefix, or point CMake at it with `CMAKE_PREFIX_PATH` (and ensure pkg-config can see it if the dependency provides `.pc` files). Re-run configure; if mango’s probe succeeds, the feature turns on.
 
 If you are unsure what was detected, read the configure summary printed to the console (library names and disabled formats).

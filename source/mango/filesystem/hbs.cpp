@@ -102,6 +102,10 @@ namespace mango::filesystem::hbs
         Buffer compressed(bound);
 
         CompressionStatus status = zstd::compress(compressed, temp, 10);
+        if (!status)
+        {
+            MANGO_EXCEPTION("[hbs] {}", status.info);
+        }
 
         // write compressed buffer
 

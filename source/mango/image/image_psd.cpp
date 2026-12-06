@@ -8,7 +8,10 @@
 #include <mango/core/compress.hpp>
 #include <mango/image/image.hpp>
 #include <mango/math/math.hpp>
-#include <zlib.h>
+
+#if defined(MANGO_ENABLE_ZLIB)
+    #include <zlib.h>
+#endif
 
 #include <cstring>
 #include <map>
@@ -63,6 +66,7 @@ namespace
             return result;
         }
 
+#if defined(MANGO_ENABLE_ZLIB)
         z_stream stream {};
         stream.next_in = const_cast<Bytef*>(src);
         stream.avail_in = uInt(end - src);
@@ -99,6 +103,18 @@ namespace
 
         result.success = true;
         result.next = src + (stream.next_in - const_cast<Bytef*>(src));
+#else
+        size_t bytes_in = 0;
+        CompressionStatus status = deflate_zlib::decompress_ex(Memory(dest, dest_size), ConstMemory(src, size_t(end - src)), bytes_in);
+        if (!status || status.size != dest_size)
+        {
+            return result;
+        }
+
+        result.success = true;
+        result.next = src + bytes_in;
+#endif
+
         return result;
     }
 

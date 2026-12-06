@@ -130,7 +130,9 @@ namespace mango::image
 #endif
     void registerImageCodecPVR();
     void registerImageCodecASTC();
+#if defined(MANGO_ENABLE_ZSTD)
     void registerImageCodecZPNG();
+#endif
     void registerImageCodecSGI();
     void registerImageCodecPNM();
 #if defined(IMAGE_FORMAT_RETRO)
@@ -206,7 +208,9 @@ namespace mango::image
 #endif
             registerImageCodecPVR();
             registerImageCodecASTC();
+#if defined(MANGO_ENABLE_ZSTD)
             registerImageCodecZPNG();
+#endif
             registerImageCodecSGI();
             registerImageCodecPNM();
 #if defined(IMAGE_FORMAT_RETRO)
