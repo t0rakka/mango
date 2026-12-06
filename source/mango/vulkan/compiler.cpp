@@ -5,7 +5,7 @@
 #include <mango/core/configure.hpp>
 #include <mango/core/print.hpp>
 #include <mango/vulkan/compiler.hpp>
-#include <vulkan/vulkan.h>
+#include <mango/vulkan/vulkan_api.hpp>
 
 #include <glslang/Public/ShaderLang.h>
 #include <glslang/Public/ResourceLimits.h>

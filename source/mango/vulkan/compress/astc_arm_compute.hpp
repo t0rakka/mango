@@ -8,7 +8,7 @@
 #include <string>
 
 #include <mango/core/configure.hpp>
-#include <vulkan/vulkan.h>
+#include <mango/vulkan/vulkan_api.hpp>
 #include <mango/vulkan/allocator.hpp>
 
 namespace mango::vulkan

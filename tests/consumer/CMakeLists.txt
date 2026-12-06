@@ -46,10 +46,24 @@ CPMAddPackage(
                      "ENABLE_OPT OFF"
 )
 
+# The application loads Vulkan with volk: no Vulkan prototypes anywhere, and no
+# link to the Vulkan loader. mango includes volk.h and takes the volk include
+# directory (and through it the Vulkan headers) from the volk target.
+CPMAddPackage(
+    NAME              volk
+    GIT_TAG           1.4.350
+    GITHUB_REPOSITORY zeux/volk
+)
+add_compile_definitions(VK_NO_PROTOTYPES)
+
 # mango with its defaults as a subproject: examples, tools, tests, install rules,
 # OpenGL, Import3D and the windowed Vulkan library are off. The window-free Vulkan
-# codec library is on; it uses the glslang targets above.
+# codec library is on; it uses the glslang targets above and includes volk.h.
 set(MANGO_BUILD_VULKAN_CODEC ON CACHE BOOL "" FORCE)
+set(MANGO_VULKAN_HEADER "<volk.h>")
+if (NOT DEFINED MANGO_VULKAN_TARGET)
+    set(MANGO_VULKAN_TARGET volk)
+endif ()
 add_subdirectory("${MANGO_ROOT_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/mango")
 
 add_executable(mango_consumer main.cpp)

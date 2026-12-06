@@ -50,6 +50,16 @@ OPTION(MANGO_BUILD_TOOLS    "Build tools"                                ${MANGO
 OPTION(MANGO_BUILD_TESTS    "Build tests"                                ${MANGO_IS_TOP_LEVEL})
 OPTION(MANGO_INSTALL        "Generate install and export rules"          ${MANGO_IS_TOP_LEVEL})
 
+# The Vulkan header the codec library includes and the target it takes the include path
+# and link from, for example <volk.h> and volk in an application that loads Vulkan itself
+# (VK_NO_PROTOTYPES). A parent's normal variables win.
+if (NOT DEFINED MANGO_VULKAN_HEADER)
+    set(MANGO_VULKAN_HEADER "<vulkan/vulkan.h>" CACHE STRING "Vulkan header included by mango-vulkan-codec")
+endif ()
+if (NOT DEFINED MANGO_VULKAN_TARGET)
+    set(MANGO_VULKAN_TARGET "Vulkan::Vulkan" CACHE STRING "Vulkan target linked by mango-vulkan-codec")
+endif ()
+
 # Window-free Vulkan codecs: on when asked for, and with MANGO_BUILD_VULKAN (mango-vulkan links them).
 set(BUILD_VULKAN_CODEC ${MANGO_BUILD_VULKAN_CODEC})
 
@@ -289,12 +299,27 @@ endif ()
 
 if (BUILD_VULKAN)
     set(BUILD_VULKAN_CODEC ON)
+    # mango-vulkan creates its own instance and calls the Vulkan prototypes.
+    if (NOT MANGO_VULKAN_HEADER STREQUAL "<vulkan/vulkan.h>")
+        message(FATAL_ERROR "MANGO_VULKAN_HEADER ${MANGO_VULKAN_HEADER} needs MANGO_BUILD_VULKAN OFF: only mango-vulkan-codec supports another Vulkan header")
+    endif ()
 endif ()
 
 if (BUILD_VULKAN OR BUILD_VULKAN_CODEC)
-    if (NOT TARGET Vulkan::Vulkan)
+    # A Vulkan header or target chosen by the parent is a requirement, not a preference.
+    if (NOT MANGO_VULKAN_TARGET STREQUAL "Vulkan::Vulkan")
+        if (NOT TARGET ${MANGO_VULKAN_TARGET})
+            message(FATAL_ERROR "MANGO_VULKAN_TARGET ${MANGO_VULKAN_TARGET} is not a target")
+        endif ()
+        if (MANGO_INSTALL)
+            message(FATAL_ERROR "MANGO_VULKAN_TARGET ${MANGO_VULKAN_TARGET} needs MANGO_INSTALL OFF: the install export names only Vulkan::Vulkan")
+        endif ()
+    elseif (NOT TARGET Vulkan::Vulkan)
         find_package(Vulkan QUIET)
         if (NOT VULKAN_FOUND)
+            if (NOT MANGO_VULKAN_HEADER STREQUAL "<vulkan/vulkan.h>")
+                message(FATAL_ERROR "Vulkan not found (MANGO_VULKAN_HEADER ${MANGO_VULKAN_HEADER})")
+            endif ()
             message("    Vulkan: not found, disabling Vulkan support")
             set(BUILD_VULKAN OFF)
             set(BUILD_VULKAN_CODEC OFF)
@@ -615,6 +640,7 @@ if (BUILD_VULKAN_CODEC)
         ${MANGO_INCLUDE_DIR}/vulkan/staging_arena.hpp
         ${MANGO_INCLUDE_DIR}/vulkan/texture_compressor.hpp
         ${MANGO_INCLUDE_DIR}/vulkan/texture_decoder.hpp
+        ${MANGO_INCLUDE_DIR}/vulkan/vulkan_api.hpp
     )
 
     set(VULKAN_CODEC_SOURCES
@@ -1399,6 +1425,10 @@ message("[Build Options]")
 message("    BUILD_OPENGL:    " ${BUILD_OPENGL})
 message("    BUILD_VULKAN:    " ${BUILD_VULKAN})
 message("    BUILD_VULKAN_CODEC: " ${BUILD_VULKAN_CODEC})
+if (BUILD_VULKAN_CODEC)
+    message("    MANGO_VULKAN_HEADER: " ${MANGO_VULKAN_HEADER})
+    message("    MANGO_VULKAN_TARGET: " ${MANGO_VULKAN_TARGET})
+endif ()
 message("    BUILD_IMPORT3D:  " ${BUILD_IMPORT3D})
 message("    BUILD_EXAMPLES:  " ${BUILD_EXAMPLES})
 message("    BUILD_TOOLS:     " ${BUILD_TOOLS})

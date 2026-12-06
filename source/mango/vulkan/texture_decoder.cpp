@@ -24,7 +24,7 @@
 #include <mango/image/jpeg.hpp>
 #include <mango/image/surface.hpp>
 #include <mango/vulkan/texture_decoder.hpp>
-#include <vulkan/vulkan.h>
+#include <mango/vulkan/vulkan_api.hpp>
 
 #include "jpeg_compute.hpp"
 
