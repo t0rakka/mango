@@ -248,6 +248,11 @@ if (BUILD_VULKAN_CODEC)
 
     target_link_libraries(mango-vulkan-codec PUBLIC mango-core mango-image)
 
+    # Public: the codec headers include the same Vulkan header as its sources.
+    if (NOT MANGO_VULKAN_HEADER STREQUAL "<vulkan/vulkan.h>")
+        target_compile_definitions(mango-vulkan-codec PUBLIC "MANGO_VULKAN_HEADER=${MANGO_VULKAN_HEADER}")
+    endif ()
+
     if (NOT TARGET glslang::glslang)
         find_package(glslang CONFIG REQUIRED)
     endif ()
@@ -271,8 +276,8 @@ if (BUILD_VULKAN_CODEC)
     # Prefer the imported target so include/link usage requirements stay portable.
     # Never put absolute vcpkg-manifest paths (under the build tree) into the
     # install interface — CMake rejects that for exported targets.
-    if (TARGET Vulkan::Vulkan)
-        target_link_libraries(mango-vulkan-codec PUBLIC Vulkan::Vulkan)
+    if (TARGET ${MANGO_VULKAN_TARGET})
+        target_link_libraries(mango-vulkan-codec PUBLIC ${MANGO_VULKAN_TARGET})
     elseif (Vulkan_LIBRARIES OR Vulkan_INCLUDE_DIRS)
         foreach (_vk_inc IN LISTS Vulkan_INCLUDE_DIRS)
             target_include_directories(mango-vulkan-codec PUBLIC "$<BUILD_INTERFACE:${_vk_inc}>")

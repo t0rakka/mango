@@ -8,6 +8,7 @@
 #include <mutex>
 #include <vector>
 
+#include <mango/vulkan/vulkan_api.hpp>
 #include <vk_mem_alloc.h>
 
 #include <mango/vulkan/staging_arena.hpp>

@@ -13,11 +13,20 @@
     #endif
 #endif
 
-// This is the single translation unit that compiles the VMA implementation. We
-// bind to the Vulkan entry points mango already links against (the default static
-// binding), so no volk / dynamic function fetch is needed. The implementation is a
-// vendored third-party header; silence its (benign) warnings so a -Wall build of
-// mango stays clean.
+#include <mango/vulkan/vulkan_api.hpp>
+
+// This is the single translation unit that compiles the VMA implementation. With
+// the Vulkan prototypes (the default) VMA binds to the entry points mango links
+// against. Under VK_NO_PROTOTYPES (MANGO_VULKAN_HEADER naming volk.h or a similar
+// loader header) VMA fetches its functions through the vkGetInstanceProcAddr and
+// vkGetDeviceProcAddr that header declares; see the Allocator constructor.
+#if defined(VK_NO_PROTOTYPES)
+    #define VMA_STATIC_VULKAN_FUNCTIONS 0
+    #define VMA_DYNAMIC_VULKAN_FUNCTIONS 1
+#endif
+
+// The implementation is a vendored third-party header; silence its (benign)
+// warnings so a -Wall build of mango stays clean.
 #if defined(__clang__)
     #pragma clang diagnostic push
     #pragma clang diagnostic ignored "-Wnullability-completeness"
@@ -99,6 +108,14 @@ namespace mango::vulkan
         createInfo.device = device;
         createInfo.instance = instance;
         createInfo.vulkanApiVersion = apiVersion;
+
+#if defined(VK_NO_PROTOTYPES)
+        // VMA loads the rest of its functions from these two.
+        VmaVulkanFunctions functions = {};
+        functions.vkGetInstanceProcAddr = vkGetInstanceProcAddr;
+        functions.vkGetDeviceProcAddr = vkGetDeviceProcAddr;
+        createInfo.pVulkanFunctions = &functions;
+#endif
 
         VkResult result = vmaCreateAllocator(&createInfo, &m_allocator);
         if (result != VK_SUCCESS)

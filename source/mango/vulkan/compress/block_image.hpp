@@ -4,7 +4,7 @@
 */
 #pragma once
 
-#include <vulkan/vulkan.h>
+#include <mango/vulkan/vulkan_api.hpp>
 
 namespace mango::vulkan
 {

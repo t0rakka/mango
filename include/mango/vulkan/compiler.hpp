@@ -8,7 +8,7 @@
 #include <string_view>
 #include <vector>
 #include <mango/core/configure.hpp>
-#include <vulkan/vulkan.h>
+#include <mango/vulkan/vulkan_api.hpp>
 
 namespace mango::vulkan
 {
