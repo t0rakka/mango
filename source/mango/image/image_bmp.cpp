@@ -1691,13 +1691,24 @@ namespace
                 return;
             }
 
-            if (m_file_header.offset < 14 || m_file_header.offset > m_memory.size)
+            // bfOffBits and bfSize belong to BITMAPFILEHEADER. ICO/CUR and the
+            // nested PNG/JPEG/GIF cases share this decoder and do not have them;
+            // reading those bytes as an offset rejects valid icons.
+            const bool bitmapFile =
+                m_file_header.magic == 0x4d42 || // BM
+                m_file_header.magic == 0x4142 || // BA
+                m_file_header.magic == 0x4943 || // CI
+                m_file_header.magic == 0x5043 || // CP
+                m_file_header.magic == 0x4349 || // IC
+                m_file_header.magic == 0x5450;   // PT
+
+            if (bitmapFile && (m_file_header.offset < 14 || m_file_header.offset > m_memory.size))
             {
                 header.setError("[ImageDecoder.BMP] Invalid bitmap data offset ({}).", m_file_header.offset);
                 return;
             }
 
-            if (m_file_header.filesize && m_file_header.filesize > m_memory.size)
+            if (bitmapFile && m_file_header.filesize && m_file_header.filesize > m_memory.size)
             {
                 printLine(Print::Warning, "[ImageDecoder.BMP] bfSize ({}) exceeds file size ({}).",
                     m_file_header.filesize, m_memory.size);
