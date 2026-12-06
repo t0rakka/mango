@@ -53,9 +53,11 @@ int main()
         { "lzma2.7z",         "logo-archlinux.png", 0x02b0f3ea, "" },
         { "lzma2.7z",         "logo-linux.png",     0x4a42e206, "" },
 
-        // hbs tests
+#if defined(MANGO_ENABLE_ZSTD)
+        // hbs tests (HBS archives are zstd compressed)
         { "test.hbs",         "lorem-1.txt",        0xe65308f5, "" },
         { "test.hbs",         "lorem-2.txt",        0xe65308f5, "" },
+#endif
 
         // rar tests
         { "normal.rar",       "lorem-1.txt",        0xe65308f5, "" },

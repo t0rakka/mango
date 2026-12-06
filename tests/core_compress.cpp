@@ -14,6 +14,11 @@ using mango::test::run_cases;
 
 #define CHECK CORE_CHECK
 
+// zlib:: encodes with zlib, or with libdeflate through deflate_zlib when zlib is off
+#if defined(MANGO_ENABLE_ZLIB) || defined(MANGO_ENABLE_LIBDEFLATE)
+    #define TEST_ZLIB_ENCODE
+#endif
+
 namespace
 {
 
@@ -76,25 +81,113 @@ namespace
         return roundtrip_block(nocompress::bound, nocompress::compress, nocompress::decompress, source);
     }
 
+    // zlib stream of "mango mango mango inflate test 0123456789 mango mango"
+    const u8 g_zlib_stream [] =
+    {
+        0x78, 0xda, 0xcb, 0x4d, 0xcc, 0x4b, 0xcf, 0x57, 0xc8, 0x45, 0x22, 0x33, 0xf3, 0xd2,
+        0x72, 0x12, 0x4b, 0x52, 0x15, 0x4a, 0x52, 0x8b, 0x4b, 0x14, 0x0c, 0x0c, 0x8d, 0x8c,
+        0x4d, 0x4c, 0xcd, 0xcc, 0x2d, 0x2c, 0x91, 0xd5, 0x00, 0x00, 0xf5, 0x57, 0x11, 0xeb,
+    };
+
+    const char g_zlib_text [] = "mango mango mango inflate test 0123456789 mango mango";
+
+    bool test_zlib_decode_stream()
+    {
+        const size_t text_size = sizeof(g_zlib_text) - 1;
+        ConstMemory stream(g_zlib_stream, sizeof(g_zlib_stream));
+
+        Buffer output(text_size);
+        CompressionStatus a = zlib::decompress(output, stream);
+        CHECK(a);
+        CHECK(a.size == text_size);
+        CHECK(std::memcmp(output.data(), g_zlib_text, text_size) == 0);
+
+        Buffer output2(text_size);
+        CompressionStatus b = deflate_zlib::decompress(output2, stream);
+        CHECK(b);
+        CHECK(b.size == text_size);
+        CHECK(std::memcmp(output2.data(), g_zlib_text, text_size) == 0);
+
+        // raw deflate data between the 2 byte header and the 4 byte adler32
+        Buffer output3(text_size);
+        CompressionStatus c = deflate::decompress(output3, ConstMemory(g_zlib_stream + 2, sizeof(g_zlib_stream) - 6));
+        CHECK(c);
+        CHECK(c.size == text_size);
+        CHECK(std::memcmp(output3.data(), g_zlib_text, text_size) == 0);
+
+        // the stream followed by other data
+        Buffer padded(sizeof(g_zlib_stream) + 16, 0x55);
+        std::memcpy(padded.data(), g_zlib_stream, sizeof(g_zlib_stream));
+        Buffer output4(text_size);
+        size_t bytes_in = 0;
+        CompressionStatus d = deflate_zlib::decompress_ex(output4, padded, bytes_in);
+        CHECK(d);
+        CHECK(d.size == text_size);
+        CHECK(bytes_in == sizeof(g_zlib_stream));
+
+        // truncated stream
+        Buffer output5(text_size);
+        CompressionStatus e = deflate_zlib::decompress(output5, ConstMemory(g_zlib_stream, sizeof(g_zlib_stream) / 2));
+        CHECK(!e);
+
+        return true;
+    }
+
+#if defined(TEST_ZLIB_ENCODE)
+
     bool test_zlib_roundtrip()
     {
         return roundtrip_buffer(zlib::bound, zlib::compress, zlib::decompress, 4096);
     }
+
+#endif
+
+#if defined(MANGO_ENABLE_ZSTD)
 
     bool test_zstd_roundtrip()
     {
         return roundtrip_buffer(zstd::bound, zstd::compress, zstd::decompress, 8192);
     }
 
+#else
+
+    bool test_zstd_disabled()
+    {
+        bool thrown = false;
+        try
+        {
+            getCompressor(Compressor::ZSTD);
+        }
+        catch (const Exception&)
+        {
+            thrown = true;
+        }
+        CHECK(thrown);
+
+        Buffer source(64);
+        Buffer compressed(zstd::bound(source.size()));
+        CHECK(!zstd::compress(compressed, source, 6));
+
+        return true;
+    }
+
+#endif
+
+#if defined(MANGO_ENABLE_LIBDEFLATE)
+
     bool test_deflate_roundtrip()
     {
         return roundtrip_buffer(deflate::bound, deflate::compress, deflate::decompress, 2048);
     }
 
+#endif
+
     bool test_lzav_roundtrip()
     {
         return roundtrip_buffer(lzav::bound, lzav::compress, lzav::decompress, 16384);
     }
+
+#if defined(MANGO_ENABLE_ZSTD)
 
     bool test_get_compressor_by_name()
     {
@@ -118,6 +211,10 @@ namespace
 
         return true;
     }
+
+#endif
+
+#if defined(MANGO_ENABLE_ZSTD) || defined(MANGO_ENABLE_LZ4)
 
     bool stream_roundtrip_chunks(
         const std::function<std::shared_ptr<StreamEncoder>(int)>& create_encoder,
@@ -253,6 +350,8 @@ namespace
         return true;
     }
 
+#endif
+
     bool test_get_compressors_registry()
     {
         const std::vector<Compressor> compressors = getCompressors();
@@ -272,6 +371,8 @@ namespace
 
         return true;
     }
+
+#if defined(MANGO_ENABLE_ZSTD)
 
     bool test_zstd_stream_chunks()
     {
@@ -345,6 +446,8 @@ namespace
         return stream_stateful_encoding(zstd::createStreamEncoder, 1024);
     }
 
+#endif
+
     bool test_packbits_literal_run()
     {
         const u8 packed[] = { 0x02, 'A', 'B', 'C' };
@@ -417,22 +520,34 @@ namespace
         ConstMemory source;
 
         CHECK(roundtrip_block(nocompress::bound, nocompress::compress, nocompress::decompress, source));
+#if defined(TEST_ZLIB_ENCODE)
         CHECK(roundtrip_block(zlib::bound, zlib::compress, zlib::decompress, source));
+#endif
+#if defined(MANGO_ENABLE_ZSTD)
         CHECK(roundtrip_block(zstd::bound, zstd::compress, zstd::decompress, source));
+#endif
+#if defined(MANGO_ENABLE_LIBDEFLATE)
         CHECK(roundtrip_block(deflate::bound, deflate::compress, deflate::decompress, source));
+#endif
 
         return true;
     }
+
+#if defined(TEST_ZLIB_ENCODE) || defined(MANGO_ENABLE_ZSTD)
 
     bool test_tiny_roundtrip()
     {
         const u8 one[] = { 0x61 };
         const u8 three[] = { 0x61, 0x62, 0x63 };
 
+#if defined(TEST_ZLIB_ENCODE)
         CHECK(roundtrip_block(zlib::bound, zlib::compress, zlib::decompress, ConstMemory(one, 1)));
         CHECK(roundtrip_block(zlib::bound, zlib::compress, zlib::decompress, ConstMemory(three, 3)));
+#endif
+#if defined(MANGO_ENABLE_ZSTD)
         CHECK(roundtrip_block(zstd::bound, zstd::compress, zstd::decompress, ConstMemory(one, 1)));
         CHECK(roundtrip_block(zstd::bound, zstd::compress, zstd::decompress, ConstMemory(three, 3)));
+#endif
 
         return true;
     }
@@ -442,13 +557,21 @@ namespace
         Buffer source(1024);
         fill_pattern(source);
 
+#if defined(MANGO_ENABLE_ZSTD)
         CHECK(roundtrip_block(zstd::bound, zstd::compress, zstd::decompress, source, 0));
         CHECK(roundtrip_block(zstd::bound, zstd::compress, zstd::decompress, source, 10));
+#endif
+#if defined(TEST_ZLIB_ENCODE)
         CHECK(roundtrip_block(zlib::bound, zlib::compress, zlib::decompress, source, 0));
         CHECK(roundtrip_block(zlib::bound, zlib::compress, zlib::decompress, source, 10));
+#endif
 
         return true;
     }
+
+#endif
+
+#if defined(MANGO_ENABLE_ZSTD)
 
     bool test_corrupt_input_fails()
     {
@@ -472,6 +595,8 @@ namespace
 
         return true;
     }
+
+#endif
 
 #if defined(MANGO_ENABLE_LZ4)
 
@@ -502,25 +627,42 @@ namespace
     const Case g_cases [] =
     {
         { "nocompress roundtrip", test_nocompress_roundtrip },
+        { "zlib decode stream", test_zlib_decode_stream },
+#if defined(TEST_ZLIB_ENCODE)
         { "zlib roundtrip", test_zlib_roundtrip },
+#endif
+#if defined(MANGO_ENABLE_ZSTD)
         { "zstd roundtrip", test_zstd_roundtrip },
+#else
+        { "zstd disabled", test_zstd_disabled },
+#endif
+#if defined(MANGO_ENABLE_LIBDEFLATE)
         { "deflate roundtrip", test_deflate_roundtrip },
+#endif
         { "lzav roundtrip", test_lzav_roundtrip },
+#if defined(MANGO_ENABLE_ZSTD)
         { "get compressor by name", test_get_compressor_by_name },
+#endif
         { "get compressors registry", test_get_compressors_registry },
+#if defined(MANGO_ENABLE_ZSTD)
         { "zstd stream chunks", test_zstd_stream_chunks },
         { "zstd stream variable chunks", test_zstd_stream_variable_chunks },
         { "zstd stream incremental decode", test_zstd_stream_incremental_decode },
         { "zstd stream stateful encoding", test_zstd_stream_stateful_encoding },
+#endif
         { "packbits literal run", test_packbits_literal_run },
         { "packbits repeat run", test_packbits_repeat_run },
         { "packbits mixed", test_packbits_mixed },
         { "packbits noop", test_packbits_noop },
         { "packbits overflow", test_packbits_overflow },
         { "empty roundtrip", test_empty_roundtrip },
+#if defined(TEST_ZLIB_ENCODE) || defined(MANGO_ENABLE_ZSTD)
         { "tiny roundtrip", test_tiny_roundtrip },
         { "compression levels", test_compression_levels },
+#endif
+#if defined(MANGO_ENABLE_ZSTD)
         { "corrupt input fails", test_corrupt_input_fails },
+#endif
 #if defined(MANGO_ENABLE_LZ4)
         { "lz4 roundtrip", test_lz4_roundtrip },
         { "lz4 stream chunks", test_lz4_stream_chunks },

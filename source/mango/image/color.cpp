@@ -6,7 +6,10 @@
 #include <mango/core/exception.hpp>
 #include <mango/image/image.hpp>
 #include <mango/core/print.hpp>
-#include <lcms2.h>
+
+#if defined(MANGO_ENABLE_LCMS2)
+    #include <lcms2.h>
+#endif
 
 namespace mango::image
 {
@@ -434,6 +437,8 @@ namespace mango::image
     // ColorManager
     // ------------------------------------------------------------------
 
+#if defined(MANGO_ENABLE_LCMS2)
+
     ColorProfile::ColorProfile(void* profile)
         : m_profile(profile)
     {
@@ -557,5 +562,53 @@ namespace mango::image
 
         cmsDeleteTransform(transform);
     }
+
+#else
+
+    // LIBRARY_LCMS2=OFF: profiles are null handles and transform() leaves the pixels unchanged.
+
+    ColorProfile::ColorProfile(void* profile)
+        : m_profile(profile)
+    {
+    }
+
+    ColorProfile::~ColorProfile()
+    {
+    }
+
+    ColorProfile::operator void* () const
+    {
+        return m_profile;
+    }
+
+    ColorManager::ColorManager()
+        : m_context(nullptr)
+    {
+    }
+
+    ColorManager::~ColorManager()
+    {
+        MANGO_UNREFERENCED(m_context);
+    }
+
+    ColorProfile ColorManager::create(ConstMemory icc)
+    {
+        MANGO_UNREFERENCED(icc);
+        return ColorProfile(nullptr);
+    }
+
+    ColorProfile ColorManager::createSRGB()
+    {
+        return ColorProfile(nullptr);
+    }
+
+    void ColorManager::transform(const Surface& target, const ColorProfile& output, const ColorProfile& input)
+    {
+        MANGO_UNREFERENCED(target);
+        MANGO_UNREFERENCED(output);
+        MANGO_UNREFERENCED(input);
+    }
+
+#endif // defined(MANGO_ENABLE_LCMS2)
 
 } // namespace mango::image

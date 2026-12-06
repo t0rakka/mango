@@ -163,6 +163,10 @@ namespace mango
         size_t bound(size_t size);
         CompressionStatus compress(Memory dest, ConstMemory source, int level = 6);
         CompressionStatus decompress(Memory dest, ConstMemory source);
+
+        // decompress() for a zlib stream followed by other data: bytes_in receives
+        // the size of the zlib stream (header and adler32 included).
+        CompressionStatus decompress_ex(Memory dest, ConstMemory source, size_t& bytes_in);
     }
 
     namespace deflate_gzip

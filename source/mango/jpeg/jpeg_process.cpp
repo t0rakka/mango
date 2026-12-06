@@ -3,7 +3,10 @@
     Copyright (C) 2012-2024 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
 #include "jpeg.hpp"
-#include <lcms2.h>
+
+#if defined(MANGO_ENABLE_LCMS2)
+    #include <lcms2.h>
+#endif
 #include <mango/core/print.hpp>
 
 namespace mango::image::jpeg
@@ -380,6 +383,8 @@ bool transform_cmyk_surface_to_srgb(Surface& surface, ConstMemory icc, bool inve
         return false;
     }
 
+#if defined(MANGO_ENABLE_LCMS2)
+
     cmsHPROFILE input = cmsOpenProfileFromMem(icc.address, icc.size);
     if (!input)
     {
@@ -446,6 +451,14 @@ bool transform_cmyk_surface_to_srgb(Surface& surface, ConstMemory icc, bool inve
     }
 
     return true;
+
+#else
+
+    // LIBRARY_LCMS2=OFF: the caller falls back to the plain CMYK conversion.
+    MANGO_UNREFERENCED(invert_adobe);
+    return false;
+
+#endif // defined(MANGO_ENABLE_LCMS2)
 }
 
 void simple_cmyk_surface_to_rgba(Surface& surface)

@@ -13,15 +13,24 @@
 #include <mango/core/pointer.hpp>
 #include <mango/math/math.hpp>
 
-#include <zlib.h>
-#include <libdeflate.h>
+#include <mango/core/adler32.hpp>
+
+#if defined(MANGO_ENABLE_ZLIB)
+    #include <zlib.h>
+#endif
+
+#if defined(MANGO_ENABLE_LIBDEFLATE)
+    #include <libdeflate.h>
+#endif
 
 #include <inflatelib.h>
 
 #include "../../external/lzav/lzav.h"
 
-#define ZSTD_DISABLE_DEPRECATE_WARNINGS
-#include <zstd.h>
+#if defined(MANGO_ENABLE_ZSTD)
+    #define ZSTD_DISABLE_DEPRECATE_WARNINGS
+    #include <zstd.h>
+#endif
 
 #if defined(MANGO_ENABLE_LZ4)
     #include <lz4.h>
@@ -286,6 +295,8 @@ namespace lz4
 namespace zstd
 {
 
+#if defined(MANGO_ENABLE_ZSTD)
+
     size_t bound(size_t size)
     {
         // compression is faster when it has more temporary buffer
@@ -437,6 +448,47 @@ namespace zstd
         return std::make_shared<StreamDecoderZSTD>();
     }
 
+#else
+
+    // LIBRARY_ZSTD=OFF: the API stays, every call reports that ZSTD is not available.
+
+    size_t bound(size_t size)
+    {
+        return size;
+    }
+
+    CompressionStatus compress(Memory dest, ConstMemory source, int level)
+    {
+        MANGO_UNREFERENCED(dest);
+        MANGO_UNREFERENCED(source);
+        MANGO_UNREFERENCED(level);
+        CompressionStatus status;
+        status.setError("[zstd] support is not enabled.");
+        return status;
+    }
+
+    CompressionStatus decompress(Memory dest, ConstMemory source)
+    {
+        MANGO_UNREFERENCED(dest);
+        MANGO_UNREFERENCED(source);
+        CompressionStatus status;
+        status.setError("[zstd] support is not enabled.");
+        return status;
+    }
+
+    std::shared_ptr<StreamEncoder> createStreamEncoder(int level)
+    {
+        MANGO_UNREFERENCED(level);
+        MANGO_EXCEPTION("[zstd] support is not enabled.");
+    }
+
+    std::shared_ptr<StreamDecoder> createStreamDecoder()
+    {
+        MANGO_EXCEPTION("[zstd] support is not enabled.");
+    }
+
+#endif // defined(MANGO_ENABLE_ZSTD)
+
 } // namespace zstd
 
 // ----------------------------------------------------------------------------
@@ -556,6 +608,8 @@ namespace bzip2
 namespace zlib
 {
 
+#if defined(MANGO_ENABLE_ZLIB)
+
     static
     const char* get_error_string(int result)
     {
@@ -627,6 +681,27 @@ namespace zlib
 
         return status;
     }
+
+#else
+
+    // LIBRARY_ZLIB=OFF: the zlib stream format is handled by deflate_zlib.
+
+    size_t bound(size_t size)
+    {
+        return deflate_zlib::bound(size);
+    }
+
+    CompressionStatus compress(Memory dest, ConstMemory source, int level)
+    {
+        return deflate_zlib::compress(dest, source, level);
+    }
+
+    CompressionStatus decompress(Memory dest, ConstMemory source)
+    {
+        return deflate_zlib::decompress(dest, source);
+    }
+
+#endif // defined(MANGO_ENABLE_ZLIB)
 
 } // namespace zlib
 
@@ -1025,11 +1100,91 @@ namespace ppmd8
 #endif
 
 // ----------------------------------------------------------------------------
+// inflatelib
+// ----------------------------------------------------------------------------
+
+namespace
+{
+
+    using InflateFunc = int (INFLATELIB_CALLCONV *)(inflatelib_stream*);
+
+    // Decodes a raw Deflate or Deflate64 stream; consumed input bytes go to *bytes_in.
+    CompressionStatus inflatelib_decompress(Memory dest, ConstMemory source, InflateFunc inflate_func, const char* name, size_t* bytes_in = nullptr)
+    {
+        inflatelib_stream stream = {};
+
+        CompressionStatus status;
+
+        if (inflatelib_init(&stream) < INFLATELIB_OK)
+        {
+            status.setError("[{}] initialization failed.", name);
+            return status;
+        }
+
+        stream.next_in = source.address;
+        stream.avail_in = source.size;
+        stream.next_out = dest.address;
+        stream.avail_out = dest.size;
+
+        int result = INFLATELIB_OK;
+        while (result != INFLATELIB_EOF)
+        {
+            const uintmax_t total_in = stream.total_in;
+            const uintmax_t total_out = stream.total_out;
+
+            result = inflate_func(&stream);
+            if (result < INFLATELIB_OK)
+            {
+                const char* error = stream.error_msg ? stream.error_msg : "decompression failed";
+                status.setError("[{}] {}.", name, error);
+                break;
+            }
+
+            if (result != INFLATELIB_EOF && stream.total_in == total_in && stream.total_out == total_out)
+            {
+                if (stream.avail_out == 0)
+                {
+                    status.setError("[{}] insufficient output space.", name);
+                }
+                else
+                {
+                    status.setError("[{}] unexpected end of input.", name);
+                }
+                break;
+            }
+        }
+
+        inflatelib_destroy(&stream);
+
+        status.size = size_t(stream.total_out);
+        if (bytes_in)
+        {
+            *bytes_in = size_t(stream.total_in);
+        }
+
+        return status;
+    }
+
+#if !defined(MANGO_ENABLE_LIBDEFLATE)
+
+    // Worst case for stored blocks: 5 header bytes per 65535 byte block, plus slack.
+    size_t stored_deflate_bound(size_t size)
+    {
+        return size + ((size + 65534) / 65535) * 5 + 64;
+    }
+
+#endif
+
+} // namespace
+
+// ----------------------------------------------------------------------------
 // deflate
 // ----------------------------------------------------------------------------
 
 namespace deflate
 {
+
+#if defined(MANGO_ENABLE_LIBDEFLATE)
 
     static
     const char* get_error_string(libdeflate_result result)
@@ -1068,6 +1223,11 @@ namespace deflate
         libdeflate_free_compressor(compressor);
 
         CompressionStatus status;
+        if (!bytes_out)
+        {
+            // libdeflate returns 0 when the output buffer is too small
+            status.setError("[deflate] Insufficient space.");
+        }
         status.size = bytes_out;
         return status;
     }
@@ -1092,6 +1252,32 @@ namespace deflate
         return status;
     }
 
+#else
+
+    // LIBRARY_DEFLATE=OFF: decode with inflatelib, no encoder.
+
+    size_t bound(size_t size)
+    {
+        return stored_deflate_bound(size);
+    }
+
+    CompressionStatus compress(Memory dest, ConstMemory source, int level)
+    {
+        MANGO_UNREFERENCED(dest);
+        MANGO_UNREFERENCED(source);
+        MANGO_UNREFERENCED(level);
+        CompressionStatus status;
+        status.setError("[deflate] compression is not enabled.");
+        return status;
+    }
+
+    CompressionStatus decompress(Memory dest, ConstMemory source)
+    {
+        return inflatelib_decompress(dest, source, inflatelib_inflate, "deflate");
+    }
+
+#endif // defined(MANGO_ENABLE_LIBDEFLATE)
+
 } // namespace deflate
 
 // ----------------------------------------------------------------------------
@@ -1100,6 +1286,8 @@ namespace deflate
 
 namespace deflate_zlib
 {
+
+#if defined(MANGO_ENABLE_LIBDEFLATE)
 
     size_t bound(size_t size)
     {
@@ -1116,6 +1304,11 @@ namespace deflate_zlib
         libdeflate_free_compressor(compressor);
 
         CompressionStatus status;
+        if (!bytes_out)
+        {
+            // libdeflate returns 0 when the output buffer is too small
+            status.setError("[deflate.zlib] Insufficient space.");
+        }
         status.size = bytes_out;
         return status;
     }
@@ -1140,6 +1333,108 @@ namespace deflate_zlib
         return status;
     }
 
+    CompressionStatus decompress_ex(Memory dest, ConstMemory source, size_t& bytes_in)
+    {
+        libdeflate_decompressor* decompressor = libdeflate_alloc_decompressor();
+
+        size_t bytes_out = 0;
+        bytes_in = 0;
+        libdeflate_result result = libdeflate_zlib_decompress_ex(decompressor, source, source.size, dest, dest.size, &bytes_in, &bytes_out);
+        libdeflate_free_decompressor(decompressor);
+
+        CompressionStatus status;
+
+        const char* error = deflate::get_error_string(result);
+        if (error)
+        {
+            status.setError("[deflate.zlib] {}.", error);
+        }
+
+        status.size = bytes_out;
+        return status;
+    }
+
+#else
+
+    // LIBRARY_DEFLATE=OFF: encode with zlib when it is enabled; decode with inflatelib.
+
+    size_t bound(size_t size)
+    {
+#if defined(MANGO_ENABLE_ZLIB)
+        return zlib::bound(size);
+#else
+        return stored_deflate_bound(size) + 6; // zlib header and adler32
+#endif
+    }
+
+    CompressionStatus compress(Memory dest, ConstMemory source, int level)
+    {
+#if defined(MANGO_ENABLE_ZLIB)
+        return zlib::compress(dest, source, level);
+#else
+        MANGO_UNREFERENCED(dest);
+        MANGO_UNREFERENCED(source);
+        MANGO_UNREFERENCED(level);
+        CompressionStatus status;
+        status.setError("[deflate.zlib] compression is not enabled.");
+        return status;
+#endif
+    }
+
+    CompressionStatus decompress_ex(Memory dest, ConstMemory source, size_t& bytes_in)
+    {
+        CompressionStatus status;
+        bytes_in = 0;
+
+        // zlib header (RFC 1950): CM = 8, CINFO <= 7, no preset dictionary, header check
+        if (source.size < 6)
+        {
+            status.setError("[deflate.zlib] Bad data.");
+            return status;
+        }
+
+        const u32 cmf = source.address[0];
+        const u32 flg = source.address[1];
+
+        if ((cmf & 0x0f) != 8 || (cmf >> 4) > 7 || (flg & 0x20) != 0 || ((cmf << 8) | flg) % 31 != 0)
+        {
+            status.setError("[deflate.zlib] Bad data.");
+            return status;
+        }
+
+        size_t deflate_bytes = 0;
+        ConstMemory deflate_data = source.slice(2);
+        status = inflatelib_decompress(dest, deflate_data, inflatelib_inflate, "deflate.zlib", &deflate_bytes);
+        if (!status)
+        {
+            return status;
+        }
+
+        if (deflate_data.size - deflate_bytes < 4)
+        {
+            status.setError("[deflate.zlib] Bad data.");
+            return status;
+        }
+
+        const u32 expected = bigEndian::uload32(deflate_data.address + deflate_bytes);
+        if (adler32(1, ConstMemory(dest.address, status.size)) != expected)
+        {
+            status.setError("[deflate.zlib] Bad data.");
+            return status;
+        }
+
+        bytes_in = 2 + deflate_bytes + 4;
+        return status;
+    }
+
+    CompressionStatus decompress(Memory dest, ConstMemory source)
+    {
+        size_t bytes_in = 0;
+        return decompress_ex(dest, source, bytes_in);
+    }
+
+#endif // defined(MANGO_ENABLE_LIBDEFLATE)
+
 } // namespace deflate_zlib
 
 // ----------------------------------------------------------------------------
@@ -1148,6 +1443,8 @@ namespace deflate_zlib
 
 namespace deflate_gzip
 {
+
+#if defined(MANGO_ENABLE_LIBDEFLATE)
 
     size_t bound(size_t size)
     {
@@ -1164,6 +1461,11 @@ namespace deflate_gzip
         libdeflate_free_compressor(compressor);
 
         CompressionStatus status;
+        if (!bytes_out)
+        {
+            // libdeflate returns 0 when the output buffer is too small
+            status.setError("[deflate.gzip] Insufficient space.");
+        }
         status.size = bytes_out;
         return status;
     }
@@ -1188,6 +1490,36 @@ namespace deflate_gzip
         return status;
     }
 
+#else
+
+    // LIBRARY_DEFLATE=OFF: gzip is not supported.
+
+    size_t bound(size_t size)
+    {
+        return stored_deflate_bound(size) + 18; // gzip header and trailer
+    }
+
+    CompressionStatus compress(Memory dest, ConstMemory source, int level)
+    {
+        MANGO_UNREFERENCED(dest);
+        MANGO_UNREFERENCED(source);
+        MANGO_UNREFERENCED(level);
+        CompressionStatus status;
+        status.setError("[deflate.gzip] support is not enabled.");
+        return status;
+    }
+
+    CompressionStatus decompress(Memory dest, ConstMemory source)
+    {
+        MANGO_UNREFERENCED(dest);
+        MANGO_UNREFERENCED(source);
+        CompressionStatus status;
+        status.setError("[deflate.gzip] support is not enabled.");
+        return status;
+    }
+
+#endif // defined(MANGO_ENABLE_LIBDEFLATE)
+
 } // namespace deflate_gzip
 
 // ----------------------------------------------------------------------------
@@ -1199,44 +1531,7 @@ namespace deflate64
 
     CompressionStatus decompress(Memory dest, ConstMemory source)
     {
-        inflatelib_stream stream = {};
-
-        CompressionStatus status;
-
-        if (inflatelib_init(&stream) < INFLATELIB_OK)
-        {
-            status.setError("[deflate64] initialization failed.");
-            return status;
-        }
-
-        stream.next_in = source.address;
-        stream.avail_in = source.size;
-        stream.next_out = dest.address;
-        stream.avail_out = dest.size;
-
-        int result = INFLATELIB_OK;
-        while (result != INFLATELIB_EOF)
-        {
-            result = inflatelib_inflate64(&stream);
-            if (result < INFLATELIB_OK)
-            {
-                const char* error = stream.error_msg ? stream.error_msg : "decompression failed";
-                status.setError("[deflate64] {}.", error);
-                inflatelib_destroy(&stream);
-                return status;
-            }
-
-            if (stream.avail_out == 0 && stream.avail_in > 0)
-            {
-                status.setError("[deflate64] insufficient output space.");
-                inflatelib_destroy(&stream);
-                return status;
-            }
-        }
-
-        inflatelib_destroy(&stream);
-        status.size = stream.total_out;
-        return status;
+        return inflatelib_decompress(dest, source, inflatelib_inflate64, "deflate64");
     }
 
 } // namespace deflate64
@@ -1298,7 +1593,7 @@ namespace isal
         // ISAL has no bound API; stateless docs say max expansion is input + stored
         // block header(s). Raw DEFLATE worst-case bound matches libdeflate.
         const size_t safety_margin = 2048;
-        return libdeflate_deflate_compress_bound(nullptr, size) + safety_margin;
+        return deflate::bound(size) + safety_margin;
     }
 
     CompressionStatus compress(Memory dest, ConstMemory source, int level)
@@ -1455,7 +1750,9 @@ namespace isal
     {
         { Compressor::NONE,         "none",         nocompress::bound,   nocompress::compress,   nocompress::decompress },
         // required
+#if defined(MANGO_ENABLE_ZSTD)
         { Compressor::ZSTD,         "zstd",         zstd::bound,         zstd::compress,         zstd::decompress },
+#endif
         { Compressor::ZLIB,         "zlib",         zlib::bound,         zlib::compress,         zlib::decompress },
         { Compressor::DEFLATE,      "deflate",      deflate::bound,      deflate::compress,      deflate::decompress },
         /* These are not listed on purpose; they exist for zlib compatibility but not for public API usage
