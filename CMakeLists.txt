@@ -42,12 +42,16 @@ if (MANGO_IS_TOP_LEVEL)
 endif ()
 
 OPTION(MANGO_BUILD_OPENGL   "Build OpenGL support"                       ${MANGO_IS_TOP_LEVEL})
-OPTION(MANGO_BUILD_VULKAN   "Build Vulkan support"                       ${MANGO_IS_TOP_LEVEL})
+OPTION(MANGO_BUILD_VULKAN   "Build Vulkan support (windowing, swapchain, fonts; includes the codec)" ${MANGO_IS_TOP_LEVEL})
+OPTION(MANGO_BUILD_VULKAN_CODEC "Build the window-free Vulkan codec library (mango-vulkan-codec); MANGO_BUILD_VULKAN builds it too" OFF)
 OPTION(MANGO_BUILD_IMPORT3D "Build Import3D support"                     ${MANGO_IS_TOP_LEVEL})
 OPTION(MANGO_BUILD_EXAMPLES "Build examples"                             ${MANGO_IS_TOP_LEVEL})
 OPTION(MANGO_BUILD_TOOLS    "Build tools"                                ${MANGO_IS_TOP_LEVEL})
 OPTION(MANGO_BUILD_TESTS    "Build tests"                                ${MANGO_IS_TOP_LEVEL})
 OPTION(MANGO_INSTALL        "Generate install and export rules"          ${MANGO_IS_TOP_LEVEL})
+
+# Window-free Vulkan codecs: on when asked for, and with MANGO_BUILD_VULKAN (mango-vulkan links them).
+set(BUILD_VULKAN_CODEC ${MANGO_BUILD_VULKAN_CODEC})
 
 # The rest of this file reads BUILD_<name> as plain variables set from the MANGO_ options,
 # so a parent's own BUILD_TESTS does not leak in.
@@ -148,6 +152,7 @@ endif ()
 if (MANGO_IS_TOP_LEVEL AND BUILD_ALL)
     set(BUILD_OPENGL      ON)
     set(BUILD_VULKAN      ON)
+    set(BUILD_VULKAN_CODEC ON)
     set(BUILD_IMPORT3D    ON)
     set(BUILD_EXAMPLES    ON)
     set(BUILD_TOOLS       ON)
@@ -161,6 +166,7 @@ endif ()
 if (MANGO_IS_TOP_LEVEL AND BUILD_MINIMAL)
     set(BUILD_OPENGL     OFF)
     set(BUILD_VULKAN     OFF)
+    set(BUILD_VULKAN_CODEC OFF)
     set(BUILD_IMPORT3D   OFF)
     set(BUILD_EXAMPLES   OFF)
     set(BUILD_TOOLS      OFF)
@@ -207,6 +213,9 @@ if (EMSCRIPTEN)
     endif ()
     if (BUILD_VULKAN)
         set(BUILD_VULKAN OFF)
+    endif ()
+    if (BUILD_VULKAN_CODEC)
+        set(BUILD_VULKAN_CODEC OFF)
     endif ()
     if (BUILD_IMPORT3D)
         set(BUILD_IMPORT3D OFF)
@@ -279,11 +288,16 @@ if (BUILD_OPENGL)
 endif ()
 
 if (BUILD_VULKAN)
+    set(BUILD_VULKAN_CODEC ON)
+endif ()
+
+if (BUILD_VULKAN OR BUILD_VULKAN_CODEC)
     if (NOT TARGET Vulkan::Vulkan)
         find_package(Vulkan QUIET)
         if (NOT VULKAN_FOUND)
             message("    Vulkan: not found, disabling Vulkan support")
             set(BUILD_VULKAN OFF)
+            set(BUILD_VULKAN_CODEC OFF)
         endif ()
     endif ()
 endif ()
@@ -593,38 +607,61 @@ if (BUILD_OPENGL)
 
 endif ()
 
+if (BUILD_VULKAN_CODEC)
+
+    set(VULKAN_CODEC_HEADERS
+        ${MANGO_INCLUDE_DIR}/vulkan/allocator.hpp
+        ${MANGO_INCLUDE_DIR}/vulkan/compiler.hpp
+        ${MANGO_INCLUDE_DIR}/vulkan/staging_arena.hpp
+        ${MANGO_INCLUDE_DIR}/vulkan/texture_compressor.hpp
+        ${MANGO_INCLUDE_DIR}/vulkan/texture_decoder.hpp
+    )
+
+    set(VULKAN_CODEC_SOURCES
+        ${MANGO_SOURCE_DIR}/vulkan/allocator.cpp
+        ${MANGO_SOURCE_DIR}/vulkan/compiler.cpp
+        ${MANGO_SOURCE_DIR}/vulkan/jpeg_compute.cpp
+        ${MANGO_SOURCE_DIR}/vulkan/staging_arena.cpp
+        ${MANGO_SOURCE_DIR}/vulkan/texture_compressor.cpp
+        ${MANGO_SOURCE_DIR}/vulkan/texture_decoder.cpp
+
+        ${MANGO_SOURCE_DIR}/vulkan/compress/astc_arm_compute.cpp
+        ${MANGO_SOURCE_DIR}/vulkan/compress/astc_niepp_compute.cpp
+        ${MANGO_SOURCE_DIR}/vulkan/compress/bc1_compute.cpp
+        ${MANGO_SOURCE_DIR}/vulkan/compress/bc4_compute.cpp
+        ${MANGO_SOURCE_DIR}/vulkan/compress/bc6h_compute.cpp
+        ${MANGO_SOURCE_DIR}/vulkan/compress/bc7_compute.cpp
+        ${MANGO_SOURCE_DIR}/vulkan/compress/eac_compute.cpp
+        ${MANGO_SOURCE_DIR}/vulkan/compress/eac_rg_compute.cpp
+        ${MANGO_SOURCE_DIR}/vulkan/compress/etc1_compute.cpp
+        ${MANGO_SOURCE_DIR}/vulkan/compress/etc2_a1_compute.cpp
+        ${MANGO_SOURCE_DIR}/vulkan/compress/etc2_compute.cpp
+        ${MANGO_SOURCE_DIR}/vulkan/compress/etc2_rgba_compute.cpp
+    )
+
+endif ()
+
 if (BUILD_VULKAN)
 
     set(VULKAN_HEADERS
-        ${MANGO_INCLUDE_DIR}/vulkan/allocator.hpp
         ${MANGO_INCLUDE_DIR}/vulkan/colorspace.hpp
-        ${MANGO_INCLUDE_DIR}/vulkan/compiler.hpp
         ${MANGO_INCLUDE_DIR}/vulkan/context.hpp
         ${MANGO_INCLUDE_DIR}/vulkan/font.hpp
         ${MANGO_INCLUDE_DIR}/vulkan/framebuffer.hpp
         ${MANGO_INCLUDE_DIR}/vulkan/render_target.hpp
-        ${MANGO_INCLUDE_DIR}/vulkan/staging_arena.hpp
         ${MANGO_INCLUDE_DIR}/vulkan/swapchain.hpp
-        ${MANGO_INCLUDE_DIR}/vulkan/texture_compressor.hpp
-        ${MANGO_INCLUDE_DIR}/vulkan/texture_decoder.hpp
         ${MANGO_INCLUDE_DIR}/vulkan/vulkan.hpp
     )
 
     if (NOT EMSCRIPTEN)
 
         set(VULKAN_SOURCES
-            ${MANGO_SOURCE_DIR}/vulkan/allocator.cpp
             ${MANGO_SOURCE_DIR}/vulkan/colorspace.cpp
-            ${MANGO_SOURCE_DIR}/vulkan/compiler.cpp
             ${MANGO_SOURCE_DIR}/vulkan/context.cpp
             ${MANGO_SOURCE_DIR}/vulkan/framebuffer.cpp
-            ${MANGO_SOURCE_DIR}/vulkan/jpeg_compute.cpp
             ${MANGO_SOURCE_DIR}/vulkan/render_target.cpp
-            ${MANGO_SOURCE_DIR}/vulkan/staging_arena.cpp
             ${MANGO_SOURCE_DIR}/vulkan/surface.cpp
             ${MANGO_SOURCE_DIR}/vulkan/swapchain.cpp
-            ${MANGO_SOURCE_DIR}/vulkan/texture_compressor.cpp
-            ${MANGO_SOURCE_DIR}/vulkan/texture_decoder.cpp
             ${MANGO_SOURCE_DIR}/vulkan/vulkan.cpp
             ${MANGO_SOURCE_DIR}/vulkan/vulkan_window.cpp
             ${MANGO_SOURCE_DIR}/vulkan/window_surface.cpp
@@ -638,19 +675,6 @@ if (BUILD_VULKAN)
             ${MANGO_SOURCE_DIR}/vulkan/font/layout.cpp
             ${MANGO_SOURCE_DIR}/vulkan/font/shaders.cpp
             ${MANGO_SOURCE_DIR}/vulkan/font/shape.cpp
-
-            ${MANGO_SOURCE_DIR}/vulkan/compress/astc_arm_compute.cpp
-            ${MANGO_SOURCE_DIR}/vulkan/compress/astc_niepp_compute.cpp
-            ${MANGO_SOURCE_DIR}/vulkan/compress/bc1_compute.cpp
-            ${MANGO_SOURCE_DIR}/vulkan/compress/bc4_compute.cpp
-            ${MANGO_SOURCE_DIR}/vulkan/compress/bc6h_compute.cpp
-            ${MANGO_SOURCE_DIR}/vulkan/compress/bc7_compute.cpp
-            ${MANGO_SOURCE_DIR}/vulkan/compress/eac_compute.cpp
-            ${MANGO_SOURCE_DIR}/vulkan/compress/eac_rg_compute.cpp
-            ${MANGO_SOURCE_DIR}/vulkan/compress/etc1_compute.cpp
-            ${MANGO_SOURCE_DIR}/vulkan/compress/etc2_a1_compute.cpp
-            ${MANGO_SOURCE_DIR}/vulkan/compress/etc2_compute.cpp
-            ${MANGO_SOURCE_DIR}/vulkan/compress/etc2_rgba_compute.cpp
         )
 
     endif ()
@@ -1268,7 +1292,7 @@ SOURCE_GROUP("include/math"         FILES ${MATH_HEADERS})
 SOURCE_GROUP("include/simd"         FILES ${SIMD_HEADERS})
 SOURCE_GROUP("include/window"       FILES ${WINDOW_HEADERS})
 SOURCE_GROUP("include/opengl"       FILES ${OPENGL_HEADERS})
-SOURCE_GROUP("include/vulkan"       FILES ${VULKAN_HEADERS})
+SOURCE_GROUP("include/vulkan"       FILES ${VULKAN_HEADERS} ${VULKAN_CODEC_HEADERS})
 SOURCE_GROUP("include/import3d"     FILES ${IMPORT3D_HEADERS})
 
 SOURCE_GROUP("source/core"          FILES ${CORE_SOURCES})
@@ -1278,7 +1302,7 @@ SOURCE_GROUP("source/jpeg"          FILES ${JPEG_SOURCES})
 SOURCE_GROUP("source/math"          FILES ${MATH_SOURCES})
 SOURCE_GROUP("source/window"        FILES ${WINDOW_SOURCES})
 SOURCE_GROUP("source/opengl"        FILES ${OPENGL_SOURCES})
-SOURCE_GROUP("source/vulkan"        FILES ${VULKAN_SOURCES})
+SOURCE_GROUP("source/vulkan"        FILES ${VULKAN_SOURCES} ${VULKAN_CODEC_SOURCES})
 SOURCE_GROUP("source/import3d"      FILES ${IMPORT3D_SOURCES})
 
 # ------------------------------------------------------------------------------
@@ -1374,6 +1398,7 @@ list(POP_BACK CMAKE_MESSAGE_INDENT)
 message("[Build Options]")
 message("    BUILD_OPENGL:    " ${BUILD_OPENGL})
 message("    BUILD_VULKAN:    " ${BUILD_VULKAN})
+message("    BUILD_VULKAN_CODEC: " ${BUILD_VULKAN_CODEC})
 message("    BUILD_IMPORT3D:  " ${BUILD_IMPORT3D})
 message("    BUILD_EXAMPLES:  " ${BUILD_EXAMPLES})
 message("    BUILD_TOOLS:     " ${BUILD_TOOLS})
@@ -1420,6 +1445,11 @@ if (MANGO_INSTALL)
     )
 
     # configure and install config file
+    if (BUILD_VULKAN_CODEC AND NOT BUILD_SHARED_LIBS)
+        set(MANGO_EXPORT_GLSLANG ON)
+    else ()
+        set(MANGO_EXPORT_GLSLANG OFF)
+    endif ()
     include(CMakePackageConfigHelpers)
     configure_package_config_file(
         "${CMAKE_CURRENT_SOURCE_DIR}/mango-config.cmake.in"

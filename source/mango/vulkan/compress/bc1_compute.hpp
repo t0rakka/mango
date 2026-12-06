@@ -9,7 +9,7 @@
 
 #include <mango/core/configure.hpp>
 #include <mango/image/image.hpp>
-#include <mango/vulkan/vulkan.hpp>
+#include <vulkan/vulkan.h>
 #include <mango/vulkan/allocator.hpp>
 
 namespace mango::vulkan

@@ -108,6 +108,7 @@ namespace mango::vulkan
         using Handle = u64;
         using Callback = std::function<void(const CompressResult&)>;
 
+        // Defined in mango-vulkan (context.cpp); the codec library does not need VulkanContext
         TextureCompressor(VulkanContext& context, Allocator& allocator, const TextureCompressorConfig& config = {});
         TextureCompressor(VkPhysicalDevice physicalDevice, VkDevice device,
                           VkQueue queue, u32 queueFamilyIndex, Allocator& allocator,
