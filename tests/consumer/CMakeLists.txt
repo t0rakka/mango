@@ -64,7 +64,17 @@ set(MANGO_VULKAN_HEADER "<volk.h>")
 if (NOT DEFINED MANGO_VULKAN_TARGET)
     set(MANGO_VULKAN_TARGET volk)
 endif ()
+
+# The application owns VMA: it compiles VMA_IMPLEMENTATION (vma.cpp), here the
+# version mango vendors, and mango's codec uses that VMA's header instead of its own.
+CPMAddPackage(
+    NAME              VulkanMemoryAllocator
+    GIT_TAG           v3.4.0
+    GITHUB_REPOSITORY GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator
+)
+set(MANGO_VMA_IMPLEMENTATION OFF)
+
 add_subdirectory("${MANGO_ROOT_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/mango")
 
-add_executable(mango_consumer main.cpp)
-target_link_libraries(mango_consumer PRIVATE mango-vulkan-codec)
+add_executable(mango_consumer main.cpp vma.cpp)
+target_link_libraries(mango_consumer PRIVATE mango-vulkan-codec GPUOpen::VulkanMemoryAllocator)
