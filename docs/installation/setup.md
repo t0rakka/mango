@@ -30,6 +30,12 @@ Presets are described on [setup-windows.md](setup-windows.md#building) and [setu
 
 ---
 
+## Using mango from another CMake project
+
+Add mango with `add_subdirectory(mango)` (or FetchContent) and link `mango-core`, `mango-image` or another library target. When mango is not the top-level project, `MANGO_BUILD_OPENGL`, `MANGO_BUILD_VULKAN`, `MANGO_BUILD_IMPORT3D`, `MANGO_BUILD_EXAMPLES`, `MANGO_BUILD_TOOLS`, `MANGO_BUILD_TESTS` and `MANGO_INSTALL` default to OFF; set the ones you need before `add_subdirectory`. At top level they default to ON. The old `BUILD_<name>` names still work at top level: a cached value is moved into the `MANGO_` option and a deprecation message is printed. `BUILD_SHARED_LIBS` is not set by mango when it is a subproject. If the parent already provides the `glslang::glslang` or `Vulkan::Vulkan` target, mango uses it instead of calling `find_package`. See `tests/consumer` for a complete project.
+
+---
+
 ## How dependencies work
 
 Mango no longer vendors every third-party library. At **configure** time CMake uses `find_package`, pkg-config, and similar probes. What you get falls into three buckets:
