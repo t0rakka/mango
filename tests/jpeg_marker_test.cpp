@@ -1,5 +1,7 @@
-// Copyright 2026 Distance Technologies Oy. For internal use only.
-//
+/*
+    MANGO Multimedia Development Platform
+    Copyright (C) 2012-2026 Twilight Finland 3D Oy Ltd. All rights reserved.
+*/
 #include "core_test.hpp"
 
 #include <cstdint>
@@ -8,6 +10,7 @@
 
 using namespace mango;
 using namespace mango::image;
+
 using mango::test::Case;
 using mango::test::run_cases;
 
