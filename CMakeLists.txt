@@ -1440,18 +1440,20 @@ list(POP_BACK CMAKE_MESSAGE_INDENT)
 # ------------------------------------------------------------------------------
 
 message("[Build Options]")
-message("    BUILD_OPENGL:    " ${BUILD_OPENGL})
-message("    BUILD_VULKAN:    " ${BUILD_VULKAN})
+message("    BUILD_OPENGL:       " ${BUILD_OPENGL})
+message("    BUILD_VULKAN:       " ${BUILD_VULKAN})
 message("    BUILD_VULKAN_CODEC: " ${BUILD_VULKAN_CODEC})
+message("    BUILD_IMPORT3D:     " ${BUILD_IMPORT3D})
+message("    BUILD_EXAMPLES:     " ${BUILD_EXAMPLES})
+message("    BUILD_TOOLS:        " ${BUILD_TOOLS})
+message("    BUILD_TESTS:        " ${BUILD_TESTS})
+
 if (BUILD_VULKAN_CODEC)
-    message("    MANGO_VULKAN_HEADER: " ${MANGO_VULKAN_HEADER})
-    message("    MANGO_VULKAN_TARGET: " ${MANGO_VULKAN_TARGET})
+    message("[Vulkan Codec]")
+    message("    MANGO_VULKAN_HEADER:      " ${MANGO_VULKAN_HEADER})
+    message("    MANGO_VULKAN_TARGET:      " ${MANGO_VULKAN_TARGET})
     message("    MANGO_VMA_IMPLEMENTATION: " ${MANGO_VMA_IMPLEMENTATION})
 endif ()
-message("    BUILD_IMPORT3D:  " ${BUILD_IMPORT3D})
-message("    BUILD_EXAMPLES:  " ${BUILD_EXAMPLES})
-message("    BUILD_TOOLS:     " ${BUILD_TOOLS})
-message("    BUILD_TESTS:     " ${BUILD_TESTS})
 
 # ------------------------------------------------------------------------------
 # install
