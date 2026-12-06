@@ -272,7 +272,9 @@ if (BUILD_VULKAN)
         target_link_libraries(mango-vulkan PUBLIC mango-core mango-image)
     endif ()
 
-    find_package(glslang CONFIG REQUIRED)
+    if (NOT TARGET glslang::glslang)
+        find_package(glslang CONFIG REQUIRED)
+    endif ()
     target_link_libraries(mango-vulkan PRIVATE
         glslang::glslang
         glslang::SPIRV

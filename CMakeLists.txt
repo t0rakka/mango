@@ -10,14 +10,50 @@ project(mango
 
 include(CMakeDependentOption)
 
-OPTION(BUILD_SHARED_LIBS    "Build shared libraries"                     ON)
+# Top-level detection (PROJECT_IS_TOP_LEVEL needs CMake 3.21). Examples, tools, tests,
+# OpenGL, Import3D, Vulkan and the install rules are on by default only at top level;
+# a parent project turns on what it needs. BUILD_SHARED_LIBS is the consumer's choice.
+if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    set(MANGO_IS_TOP_LEVEL ON)
+else ()
+    set(MANGO_IS_TOP_LEVEL OFF)
+endif ()
 
-OPTION(BUILD_OPENGL         "Build OpenGL support"                       ON)
-OPTION(BUILD_VULKAN         "Build Vulkan support"                       ON)
-OPTION(BUILD_IMPORT3D       "Build Import3D support"                     ON)
-OPTION(BUILD_EXAMPLES       "Build examples"                             ON)
-OPTION(BUILD_TOOLS          "Build tools"                                ON)
-OPTION(BUILD_TESTS          "Build tests"                                ON)
+if (MANGO_IS_TOP_LEVEL)
+    OPTION(BUILD_SHARED_LIBS    "Build shared libraries"                 ON)
+endif ()
+
+# The options were called BUILD_<name> before the MANGO_ prefix. At top level a cached
+# BUILD_<name> (an old build tree, or -DBUILD_<name> on the command line) moves into
+# MANGO_BUILD_<name> once, unless that is already set (a fresh -DMANGO_BUILD_<name> wins),
+# and the old cache entry is removed.
+if (MANGO_IS_TOP_LEVEL)
+    foreach (_name IN ITEMS OPENGL VULKAN IMPORT3D EXAMPLES TOOLS TESTS)
+        if (DEFINED CACHE{BUILD_${_name}})
+            if (NOT DEFINED CACHE{MANGO_BUILD_${_name}})
+                set(MANGO_BUILD_${_name} "${BUILD_${_name}}" CACHE BOOL "Build ${_name} support")
+                message(DEPRECATION "BUILD_${_name} is deprecated, use MANGO_BUILD_${_name}")
+            else ()
+                message(WARNING "BUILD_${_name} ignored, MANGO_BUILD_${_name} is already set")
+            endif ()
+            unset(BUILD_${_name} CACHE)
+        endif ()
+    endforeach ()
+endif ()
+
+OPTION(MANGO_BUILD_OPENGL   "Build OpenGL support"                       ${MANGO_IS_TOP_LEVEL})
+OPTION(MANGO_BUILD_VULKAN   "Build Vulkan support"                       ${MANGO_IS_TOP_LEVEL})
+OPTION(MANGO_BUILD_IMPORT3D "Build Import3D support"                     ${MANGO_IS_TOP_LEVEL})
+OPTION(MANGO_BUILD_EXAMPLES "Build examples"                             ${MANGO_IS_TOP_LEVEL})
+OPTION(MANGO_BUILD_TOOLS    "Build tools"                                ${MANGO_IS_TOP_LEVEL})
+OPTION(MANGO_BUILD_TESTS    "Build tests"                                ${MANGO_IS_TOP_LEVEL})
+OPTION(MANGO_INSTALL        "Generate install and export rules"          ${MANGO_IS_TOP_LEVEL})
+
+# The rest of this file reads BUILD_<name> as plain variables set from the MANGO_ options,
+# so a parent's own BUILD_TESTS does not leak in.
+foreach (_name IN ITEMS OPENGL VULKAN IMPORT3D EXAMPLES TOOLS TESTS)
+    set(BUILD_${_name} ${MANGO_BUILD_${_name}})
+endforeach ()
 
 # Window system backends (Linux). All compiled and linked together so the active
 # backend is chosen at runtime via the WindowSystem enum; toggle one off to drop
@@ -76,8 +112,12 @@ OPTION(ENABLE_FMA           "Enable FMA"                                OFF)
 OPTION(ENABLE_SHA           "Enable SHA"                                OFF)
 
 # Option to disable every optional library
-option(LIBRARY_DISABLE,     "Disable ALL optional libraries"            OFF)
-if (LIBRARY_DISABLE)
+# (BUILD_ALL, BUILD_MINIMAL, LIBRARY_DISABLE, INTEL_DELUXE and LINKER are read only at
+# top level, so a parent's variables of the same name do not leak in.)
+if (MANGO_IS_TOP_LEVEL)
+    option(LIBRARY_DISABLE      "Disable ALL optional libraries"            OFF)
+endif ()
+if (MANGO_IS_TOP_LEVEL AND LIBRARY_DISABLE)
     set(IMAGE_FORMAT_IFF      OFF)
     set(IMAGE_FORMAT_EXR      OFF)
     set(IMAGE_FORMAT_TIFF     OFF)
@@ -102,8 +142,10 @@ if (LIBRARY_DISABLE)
 endif ()
 
 # Option to build everything
-option(BUILD_ALL,           "Build everything"                          OFF)
-if (BUILD_ALL)
+if (MANGO_IS_TOP_LEVEL)
+    option(BUILD_ALL            "Build everything"                          OFF)
+endif ()
+if (MANGO_IS_TOP_LEVEL AND BUILD_ALL)
     set(BUILD_OPENGL      ON)
     set(BUILD_VULKAN      ON)
     set(BUILD_IMPORT3D    ON)
@@ -113,8 +155,10 @@ if (BUILD_ALL)
 endif ()
 
 # Option to build only essentials
-option(BUILD_MINIMAL,       "Minimal build"                             OFF)
-if (BUILD_MINIMAL)
+if (MANGO_IS_TOP_LEVEL)
+    option(BUILD_MINIMAL        "Minimal build"                             OFF)
+endif ()
+if (MANGO_IS_TOP_LEVEL AND BUILD_MINIMAL)
     set(BUILD_OPENGL     OFF)
     set(BUILD_VULKAN     OFF)
     set(BUILD_IMPORT3D   OFF)
@@ -130,8 +174,10 @@ else ()
 endif ()
 
 # Option to enable every Intel ISA extension
-option(INTEL_DELUXE         "Enable ALL Intel ISA extensions"           OFF)
-if (INTEL_DELUXE)
+if (MANGO_IS_TOP_LEVEL)
+    option(INTEL_DELUXE         "Enable ALL Intel ISA extensions"           OFF)
+endif ()
+if (MANGO_IS_TOP_LEVEL AND INTEL_DELUXE)
     set(ENABLE_PCLMUL     ON)
     set(ENABLE_POPCNT     ON)
     set(ENABLE_AES        ON)
@@ -144,8 +190,10 @@ if (INTEL_DELUXE)
 endif ()
 
 # Linker selection
-set(LINKER "default" CACHE STRING "Linker to use (default, mold)")
-set_property(CACHE LINKER PROPERTY STRINGS default mold)
+if (MANGO_IS_TOP_LEVEL)
+    set(LINKER "default" CACHE STRING "Linker to use (default, mold)")
+    set_property(CACHE LINKER PROPERTY STRINGS default mold)
+endif ()
 
 # Emscripten
 if (EMSCRIPTEN)
@@ -231,9 +279,12 @@ if (BUILD_OPENGL)
 endif ()
 
 if (BUILD_VULKAN)
-    find_package(Vulkan QUIET)
-    if (NOT VULKAN_FOUND)
-        set(BUILD_VULKAN OFF)
+    if (NOT TARGET Vulkan::Vulkan)
+        find_package(Vulkan QUIET)
+        if (NOT VULKAN_FOUND)
+            message("    Vulkan: not found, disabling Vulkan support")
+            set(BUILD_VULKAN OFF)
+        endif ()
     endif ()
 endif ()
 
@@ -267,7 +318,7 @@ elseif (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Intel")
 endif ()
 
 # Configure linker
-if (LINKER STREQUAL "mold")
+if (MANGO_IS_TOP_LEVEL AND LINKER STREQUAL "mold")
     if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -fuse-ld=mold")
         set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -fuse-ld=mold")
@@ -294,7 +345,7 @@ include_directories(BEFORE ${PROJECT_SOURCE_DIR}/include)
 # ------------------------------------------------------------------------------
 
 # vcpkg
-if (DEFINED ENV{VCPKG_ROOT})
+if (MANGO_IS_TOP_LEVEL AND DEFINED ENV{VCPKG_ROOT})
 
     if (DEFINED VCPKG_TARGET_TRIPLET AND NOT VCPKG_TARGET_TRIPLET STREQUAL "")
         # Prefer cache variable (from preset or CLI)
@@ -954,58 +1005,62 @@ message("    BUILD_TESTS:     " ${BUILD_TESTS})
 
 include(GNUInstallDirs)
 
-# install mango headers
-install(
-    DIRECTORY ${PROJECT_SOURCE_DIR}/include/
-    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
-    FILES_MATCHING PATTERN "*.h*"
-)
+if (MANGO_INSTALL)
 
-set(MANGO_INSTALL_BINDIR "$<IF:$<CONFIG:Debug>,debug/${CMAKE_INSTALL_BINDIR},${CMAKE_INSTALL_BINDIR}>")
-set(MANGO_INSTALL_LIBDIR "$<IF:$<CONFIG:Debug>,debug/${CMAKE_INSTALL_LIBDIR},${CMAKE_INSTALL_LIBDIR}>")
-
-install(TARGETS ${MANGO_LIBRARY_TARGETS}
-    EXPORT mango-config
-    RUNTIME DESTINATION ${MANGO_INSTALL_BINDIR}
-    LIBRARY DESTINATION ${MANGO_INSTALL_LIBDIR}
-    ARCHIVE DESTINATION ${MANGO_INSTALL_LIBDIR}
-)
-
-# install mango pdb files (only for windows)
-if (WIN32 AND TARGET_PDB_FILE)
-    install(FILES $<TARGET_PDB_FILE:mango>
-        DESTINATION $<IF:$<CONFIG:Debug>,debug/bin,bin> OPTIONAL
+    # install mango headers
+    install(
+        DIRECTORY ${PROJECT_SOURCE_DIR}/include/
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+        FILES_MATCHING PATTERN "*.h*"
     )
-endif ()
 
-# install mango cmake config
-install(
-    EXPORT "mango-config"
-    NAMESPACE mango::
-    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/mango
-    FILE "mango-targets.cmake"
-)
+    set(MANGO_INSTALL_BINDIR "$<IF:$<CONFIG:Debug>,debug/${CMAKE_INSTALL_BINDIR},${CMAKE_INSTALL_BINDIR}>")
+    set(MANGO_INSTALL_LIBDIR "$<IF:$<CONFIG:Debug>,debug/${CMAKE_INSTALL_LIBDIR},${CMAKE_INSTALL_LIBDIR}>")
 
-# configure and install config file
-include(CMakePackageConfigHelpers)
-configure_package_config_file(
-    "${CMAKE_CURRENT_SOURCE_DIR}/mango-config.cmake.in"
-    "${CMAKE_CURRENT_BINARY_DIR}/mango-config.cmake"
-    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/mango
-)
+    install(TARGETS ${MANGO_LIBRARY_TARGETS}
+        EXPORT mango-config
+        RUNTIME DESTINATION ${MANGO_INSTALL_BINDIR}
+        LIBRARY DESTINATION ${MANGO_INSTALL_LIBDIR}
+        ARCHIVE DESTINATION ${MANGO_INSTALL_LIBDIR}
+    )
 
-write_basic_package_version_file(
-    "${CMAKE_CURRENT_BINARY_DIR}/mango-config-version.cmake"
-    VERSION ${PROJECT_VERSION}
-    COMPATIBILITY SameMajorVersion
-)
+    # install mango pdb files (only for windows)
+    if (WIN32 AND TARGET_PDB_FILE)
+        install(FILES $<TARGET_PDB_FILE:mango>
+            DESTINATION $<IF:$<CONFIG:Debug>,debug/bin,bin> OPTIONAL
+        )
+    endif ()
 
-install(
-    FILES
+    # install mango cmake config
+    install(
+        EXPORT "mango-config"
+        NAMESPACE mango::
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/mango
+        FILE "mango-targets.cmake"
+    )
+
+    # configure and install config file
+    include(CMakePackageConfigHelpers)
+    configure_package_config_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/mango-config.cmake.in"
         "${CMAKE_CURRENT_BINARY_DIR}/mango-config.cmake"
+        INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/mango
+    )
+
+    write_basic_package_version_file(
         "${CMAKE_CURRENT_BINARY_DIR}/mango-config-version.cmake"
-    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/mango
-)
+        VERSION ${PROJECT_VERSION}
+        COMPATIBILITY SameMajorVersion
+    )
+
+    install(
+        FILES
+            "${CMAKE_CURRENT_BINARY_DIR}/mango-config.cmake"
+            "${CMAKE_CURRENT_BINARY_DIR}/mango-config-version.cmake"
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/mango
+    )
+
+endif ()
 
 # ------------------------------------------------------------------------------
 # examples

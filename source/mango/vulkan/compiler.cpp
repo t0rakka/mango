@@ -9,7 +9,12 @@
 
 #include <glslang/Public/ShaderLang.h>
 #include <glslang/Public/ResourceLimits.h>
+// Installed glslang has glslang/SPIRV/, a glslang source tree (build-tree targets) has SPIRV/
+#if __has_include(<glslang/SPIRV/GlslangToSpv.h>)
 #include <glslang/SPIRV/GlslangToSpv.h>
+#else
+#include <SPIRV/GlslangToSpv.h>
+#endif
 
 namespace mango::vulkan
 {

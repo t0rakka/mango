@@ -82,7 +82,7 @@ jobs:
           cmake --preset vcpkg-manifest -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl ^
             -DVCPKG_MANIFEST_NO_DEFAULT_FEATURES=ON ^
             -DVCPKG_MANIFEST_FEATURES=base;image-ci;vulkan ^
-            -DBUILD_EXAMPLES=OFF ^
+            -DMANGO_BUILD_EXAMPLES=OFF ^
             -DIMAGE_FORMAT_HEIF=OFF ^
             -DIMAGE_FORMAT_AVIF=OFF ^
             -DIMAGE_FORMAT_JXL=OFF ^
@@ -207,6 +207,12 @@ jobs:
 
       - name: Test
         run: ctest --test-dir build --output-on-failure -j"$(nproc)"
+
+      # A parent project that embeds mango with add_subdirectory (fetches glslang itself).
+      - name: Consumer project
+        run: |
+          cmake -S tests/consumer -B build-consumer -G Ninja
+          cmake --build build-consumer
 
   macos:
     name: macOS (brew)
