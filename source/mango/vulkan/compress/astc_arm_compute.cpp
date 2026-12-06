@@ -5126,7 +5126,7 @@ static const u16 kModePercentile[28672] =
         m_set_layout = VK_NULL_HANDLE;
         m_device = VK_NULL_HANDLE;
         m_physical = VK_NULL_HANDLE;
-        m_queue = VK_NULL_HANDLE;
+        m_submitter = nullptr;
         m_pool = VK_NULL_HANDLE;
         m_ready = false;
     }
@@ -5154,7 +5154,7 @@ static const u16 kModePercentile[28672] =
         vkBindBufferMemory(m_device, buffer, memory, 0);
     }
 
-    void AstcArmCompute::submitOneTime(const std::function<void(VkCommandBuffer)>& record) const
+    VkResult AstcArmCompute::submitOneTime(const std::function<void(VkCommandBuffer)>& record) const
     {
         VkCommandBufferAllocateInfo alloc { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = m_pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1 };
         VkCommandBuffer cmd = VK_NULL_HANDLE;
@@ -5163,19 +5163,18 @@ static const u16 kModePercentile[28672] =
         vkBeginCommandBuffer(cmd, &begin);
         record(cmd);
         vkEndCommandBuffer(cmd);
-        VkSubmitInfo submit { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cmd };
-        vkQueueSubmit(m_queue, 1, &submit, VK_NULL_HANDLE);
-        vkQueueWaitIdle(m_queue);
+        const VkResult submitted = m_submitter->submitAndWait(cmd);
         vkFreeCommandBuffers(m_device, m_pool, 1, &cmd);
+        return submitted;
     }
 
     bool AstcArmCompute::create(VkPhysicalDevice physical, VkDevice device,
-                             VkQueue queue, VkCommandPool pool, Allocator& allocator, std::string& error)
+                             QueueSubmitter& submitter, VkCommandPool pool, Allocator& allocator, std::string& error)
     {
         destroy();
         m_physical = physical;
         m_device = device;
-        m_queue = queue;
+        m_submitter = &submitter;
         m_pool = pool;
         m_allocator = &allocator;
 
@@ -5491,7 +5490,7 @@ static const u16 kModePercentile[28672] =
         }
 
         const u64 t0 = Time::us();
-        submitOneTime([&](VkCommandBuffer cmd)
+        VkResult submitted = submitOneTime([&](VkCommandBuffer cmd)
         {
             // ntop==1 uses TUNE_DIRECT_REFINE and never reads the sort bins.
             const bool directRefine = (ntop == 1);
@@ -5574,14 +5573,14 @@ static const u16 kModePercentile[28672] =
         vkDestroyBuffer(m_device, debugBuf, nullptr);
         vkFreeMemory(m_device, debugMem, nullptr);
 
-        if (out_blocks)
+        if (out_blocks && submitted == VK_SUCCESS)
         {
             VkBuffer blockRead = VK_NULL_HANDLE;
             VkDeviceMemory blockReadMem = VK_NULL_HANDLE;
             createBuffer(blockSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                 blockRead, blockReadMem);
-            submitOneTime([&](VkCommandBuffer cmd)
+            submitted = submitOneTime([&](VkCommandBuffer cmd)
             {
                 VkBufferCopy bc { .size = blockSize };
                 vkCmdCopyBuffer(cmd, blockBuf, blockRead, 1, &bc);
@@ -5598,7 +5597,8 @@ static const u16 kModePercentile[28672] =
             });
             void* mapped = nullptr;
             vkMapMemory(m_device, blockReadMem, 0, blockSize, 0, &mapped);
-            std::memcpy(out_blocks, mapped, size_t(blockSize));
+            if (submitted == VK_SUCCESS)
+                std::memcpy(out_blocks, mapped, size_t(blockSize));
             vkUnmapMemory(m_device, blockReadMem);
             vkDestroyBuffer(m_device, blockRead, nullptr);
             vkFreeMemory(m_device, blockReadMem, nullptr);
@@ -5619,6 +5619,15 @@ static const u16 kModePercentile[28672] =
         vkFreeMemory(m_device, orderMem, nullptr);
         vkDestroyBuffer(m_device, blockBuf, nullptr);
         vkFreeMemory(m_device, blockMem, nullptr);
+
+        if (submitted != VK_SUCCESS)
+        {
+            if (bcView)
+                vkDestroyImageView(m_device, bcView, nullptr);
+            m_allocator->destroyImage(bcAlloc);
+            result.error = "submit failed: VkResult " + std::to_string(int(submitted));
+            return result;
+        }
 
         if (out_view)
             *out_view = bcView;

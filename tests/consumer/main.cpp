@@ -1,4 +1,5 @@
 #include <cstdio>
+#include <mutex>
 #include <volk.h>
 #include <vk_mem_alloc.h>
 #include <mango/vulkan/texture_compressor.hpp>
@@ -30,8 +31,17 @@ static void encode_with_device(VkPhysicalDevice physical, VkDevice device, VkQue
     }
 
     {
+        // The application's queue lock, held by mango only for each submit.
+        std::mutex queue_mutex;
+        mango::vulkan::TextureCompressorConfig config;
+        config.submit = [&queue_mutex](VkQueue q, uint32_t count, const VkSubmitInfo* submits, VkFence fence)
+        {
+            std::lock_guard<std::mutex> lock(queue_mutex);
+            return vkQueueSubmit(q, count, submits, fence);
+        };
+
         mango::vulkan::Allocator allocator(vma, device);
-        mango::vulkan::TextureCompressor compressor(physical, device, queue, family, allocator);
+        mango::vulkan::TextureCompressor compressor(physical, device, queue, family, allocator, config);
         std::printf("encodable formats: %zu\n", compressor.encodeFormats().size());
     }
     vmaDestroyAllocator(vma);
