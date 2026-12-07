@@ -31,6 +31,11 @@
 #include <xcb/randr.h>
 #undef explicit
 
+// Xlib.h defines Status as int. Drop it before the mango headers.
+#ifdef Status
+#undef Status
+#endif
+
 #include "xcb_window.hpp"
 #include "../window_peers.hpp"
 #include <mango/window/event_loop.hpp>
