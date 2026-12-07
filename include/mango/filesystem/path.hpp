@@ -50,6 +50,14 @@ namespace mango::filesystem
             return m_mapper->isFile(filename);
         }
 
+        // How a file is stored and where its bytes are in the root OS file.
+        // Returns false when the file is missing or its stored bytes cannot be
+        // described (split, solid, encrypted, archive-specific codec).
+        bool getMetadata(FileMetadata& metadata, const std::string& filename) const
+        {
+            return m_mapper->getMetadata(metadata, filename);
+        }
+
         const FileIndex& getIndex() const
         {
             return m_mapper->index();

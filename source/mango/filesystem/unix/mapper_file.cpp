@@ -275,6 +275,23 @@ namespace
             std::string fullname = m_basepath + filename;
             return std::make_unique<FileMemory>(fullname, 0, 0);
         }
+
+        bool getMetadata(FileMetadata& metadata, const std::string& filename) const override
+        {
+            std::string fullname = m_basepath + filename;
+
+            struct stat s;
+            if (::stat(fullname.c_str(), &s) != 0 || (s.st_mode & S_IFDIR) != 0)
+                return false;
+
+            metadata.method = Compressor::NONE;
+            metadata.compressed = u64(s.st_size);
+            metadata.uncompressed = u64(s.st_size);
+            metadata.physical.filename = fullname;
+            metadata.physical.offset = 0;
+            metadata.physical.size = u64(s.st_size);
+            return true;
+        }
     };
 
 } // namespace

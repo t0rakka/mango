@@ -10,6 +10,7 @@
 #include <mango/core/configure.hpp>
 #include <mango/core/memory.hpp>
 #include <mango/core/bits.hpp>
+#include <mango/core/compress.hpp>
 #include <mango/filesystem/hbs.hpp>
 
 namespace mango::filesystem
@@ -99,6 +100,33 @@ namespace mango::filesystem
         std::vector<std::string> matchFilenames(std::string_view pattern, bool case_sensitive = false) const;
     };
 
+    // Byte range in an OS file: enough to mmap it or hand it to DirectStorage.
+    struct FileRange
+    {
+        std::string filename;
+        u64 offset = 0;
+        u64 size = 0;
+    };
+
+    // How a file is stored, without mapping or decompressing it.
+    struct FileMetadata
+    {
+        Compressor::Method method = Compressor::NONE; // NONE: stored as-is
+        u64 compressed = 0;     // stored bytes
+        u64 uncompressed = 0;   // bytes after decompression, same as FileInfo::size
+
+        // The stored bytes in the root OS file. Empty filename when they exist
+        // only in memory, e.g. inside a compressed or encrypted container.
+        FileRange physical;
+
+        // External code (mmap, DirectStorage, ...) can read the stored bytes
+        // straight from the OS file; method tells what decodes them.
+        bool isDirectStorage() const
+        {
+            return !physical.filename.empty();
+        }
+    };
+
     class AbstractMapper : protected NonCopyable
     {
     public:
@@ -110,6 +138,12 @@ namespace mango::filesystem
         virtual bool isFile(const std::string& filename) const = 0;
         virtual void getIndex(FileIndex& index, const std::string& pathname) = 0;
         virtual std::unique_ptr<VirtualMemory> map(const std::string& filename) = 0;
+
+        // Describe a file without mapping it. Returns false when the stored bytes
+        // are not one contiguous range with a method in Compressor::Method
+        // (split, solid, encrypted, archive-specific codec). physical.offset is
+        // relative to the parent memory unless physical.filename is set.
+        virtual bool getMetadata(FileMetadata& metadata, const std::string& filename) const;
     };
 
     using MapperCreateFunc = AbstractMapper* (*)(ConstMemory parent, const std::string& password);
@@ -131,8 +165,14 @@ namespace mango::filesystem
         mutable FileIndex m_index;
         mutable bool m_index_is_dirty = true;
 
+        // OS file and offset of the memory m_current_mapper reads from;
+        // empty filename when that memory is not stored as-is in an OS file
+        std::string m_location_filename;
+        u64 m_location_offset = 0;
+
         AbstractMapper* createFileMapper(const std::string& basepath);
         std::string parse(const std::string& pathname, const std::string& password);
+        bool getEntryMetadata(FileMetadata& metadata, const std::string& name) const;
 
     public:
         Mapper(const std::string& pathname, const std::string& password);
@@ -152,6 +192,7 @@ namespace mango::filesystem
         bool isFile(const std::string& filename) const override;
         void getIndex(FileIndex& index, const std::string& pathname) override;
         std::unique_ptr<VirtualMemory> map(const std::string& filename) override;
+        bool getMetadata(FileMetadata& metadata, const std::string& filename) const override;
     };
 
 } // namespace mango::filesystem

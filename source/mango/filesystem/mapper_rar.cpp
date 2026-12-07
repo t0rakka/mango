@@ -443,6 +443,7 @@ namespace mango::filesystem
     class MapperRAR : public AbstractMapper
     {
     public:
+        ConstMemory m_parent_memory;
         std::string m_password;
         std::vector<RarEntry> m_files;
         Indexer<RarEntry> m_folders;
@@ -450,7 +451,8 @@ namespace mango::filesystem
         bool m_headers_locked { false }; // -hp present but password missing/wrong
 
         MapperRAR(ConstMemory parent, const std::string& password)
-            : m_password(password)
+            : m_parent_memory(parent)
+            , m_password(password)
         {
             if (parent.address)
             {
@@ -1254,6 +1256,32 @@ namespace mango::filesystem
             }
 
             return mapFile(ptrHeader->index);
+        }
+
+        // Only stored, unencrypted files: RAR compression has no Compressor::Method.
+        bool getMetadata(FileMetadata& metadata, const std::string& filename) const override
+        {
+            if (m_headers_locked)
+                return false;
+
+            const RarEntry* header = m_folders.getHeader(filename);
+            if (!header)
+                return false;
+
+            const RarEntry& file = m_files[header->index];
+            if (file.folder || file.encrypted || file.compressed() || file.packed_size != file.unpacked_size)
+                return false;
+
+            if (file.data < m_parent_memory.address ||
+                file.data + file.packed_size > m_parent_memory.address + m_parent_memory.size)
+                return false;
+
+            metadata.method = Compressor::NONE;
+            metadata.compressed = file.packed_size;
+            metadata.uncompressed = file.unpacked_size;
+            metadata.physical.offset = u64(file.data - m_parent_memory.address);
+            metadata.physical.size = file.packed_size;
+            return true;
         }
     };
 

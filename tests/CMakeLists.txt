@@ -20,6 +20,7 @@ set(MANGO_TESTS
     aes
     ziptest
     filesystem_mapper
+    filesystem_metadata
     core_buffer
     core_endian
     core_slice

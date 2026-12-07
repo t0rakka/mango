@@ -420,6 +420,41 @@ namespace mango::filesystem
             ConstMemory memory = *buffer;
             return std::make_unique<VirtualMemoryHBS>(buffer, memory);
         }
+
+        bool getMetadata(FileMetadata& metadata, const std::string& filename) const override
+        {
+            const FileHeader* header = m_index.m_folders.getHeader(filename);
+            if (!header || header->isFolder() || header->isMultiSegment())
+                return false;
+
+            const Segment& segment = header->segments[0];
+            if (segment.block >= m_index.m_blocks.size())
+                return false;
+
+            const Block& block = m_index.m_blocks[segment.block];
+            ConstMemory memory;
+
+            if (block.method == Compressor::NONE)
+            {
+                if (segment.offset + segment.size > block.compressed.size)
+                    return false;
+                memory = block.compressed.slice(size_t(segment.offset), size_t(segment.size));
+            }
+            else
+            {
+                // a compressed block shared with other files cannot be decoded in isolation
+                if (segment.offset != 0 || segment.size != block.uncompressed)
+                    return false;
+                memory = block.compressed;
+            }
+
+            metadata.method = Compressor::Method(block.method);
+            metadata.compressed = memory.size;
+            metadata.uncompressed = segment.size;
+            metadata.physical.offset = u64(memory.address - m_index.m_memory.address);
+            metadata.physical.size = memory.size;
+            return true;
+        }
     };
 
     // -----------------------------------------------------------------

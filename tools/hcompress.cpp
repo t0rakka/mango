@@ -75,6 +75,21 @@ static void replaceLine(fmt::format_string<T...> fmt, T&&... args)
 }
 
 static
+void alignPayload(OutputFileStream& output, u32 alignment)
+{
+    if (alignment <= 1)
+        return;
+
+    const u64 mask = u64(alignment) - 1;
+    const u64 pad = (alignment - (output.offset() & mask)) & mask;
+    if (pad == 0)
+        return;
+
+    std::vector<u8> zeros(size_t(pad), 0);
+    output.write(zeros.data(), zeros.size());
+}
+
+static
 void progress(u64 i, u64 N, int width)
 {
     // fraction done
@@ -622,6 +637,20 @@ void compress(State& state, const std::vector<std::string>& inputs, const std::s
         manager.files.push_back({ node.name, node.size, 0 });
         file_groups.push_back(std::make_unique<FileGroup>());
 
+        if (compressor.singleBlock)
+        {
+            manager.flush(work);
+            if (!isCompressible(node.name, node.size))
+                manager.appendStoreNoCompression(work, node);
+            else
+            {
+                manager.segment(0, node.size);
+                work.append({ node.name, 0, node.size });
+                manager.flush(work);
+            }
+            continue;
+        }
+
         if (!isCompressible(node.name, node.size))
         {
             if (node.size > small_file_max_size)
@@ -787,6 +816,7 @@ void compress(State& state, const std::vector<std::string>& inputs, const std::s
         hbs::Block& desc = manager.blocks[block_index];
         BlockMeta& block = manager.meta[block_index];
 
+        alignPayload(output, compressor.alignment);
         desc.offset = output.offset();
         desc.uncompressed = block.bytes;
         desc.compressed = size;
@@ -805,6 +835,7 @@ void compress(State& state, const std::vector<std::string>& inputs, const std::s
         hbs::Block& desc = manager.blocks[block_index];
         BlockMeta& block = manager.meta[block_index];
 
+        alignPayload(output, compressor.alignment);
         desc.offset = output.offset();
         desc.uncompressed = block.bytes;
         desc.compressed = block.bytes;
@@ -838,6 +869,7 @@ void compress(State& state, const std::vector<std::string>& inputs, const std::s
         {
             std::unique_lock<std::mutex> write_lock(mutex);
 
+            alignPayload(output, compressor.alignment);
             desc.offset = output.offset();
             desc.uncompressed = file_size;
             desc.compressed = file_size;
@@ -877,6 +909,7 @@ void compress(State& state, const std::vector<std::string>& inputs, const std::s
 
                 hbs::Block& desc = manager.blocks[block_index];
 
+                alignPayload(output, compressor.alignment);
                 desc.offset = output.offset();
                 desc.uncompressed = block.bytes;
                 desc.compressed = block.bytes;
@@ -988,6 +1021,7 @@ void compress(State& state, const std::vector<std::string>& inputs, const std::s
 
         hbs::Block& folder_desc = manager.blocks.back();
         folder_desc.method = Compressor::NONE;
+        alignPayload(output, compressor.alignment);
         folder_desc.offset = output.offset();
         folder_desc.compressed = 0;
         folder_desc.uncompressed = 0;

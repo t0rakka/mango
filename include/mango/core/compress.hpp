@@ -221,6 +221,10 @@ namespace mango
         size_t (*bound)(size_t size) = nullptr;
         CompressionStatus (*compress)(Memory dest, ConstMemory source, int level) = nullptr;
         CompressionStatus (*decompress)(Memory dest, ConstMemory source) = nullptr;
+
+        // HBS (Hierarchical Block Storage) layout
+        u32 alignment = 1; // alignment is the alignment of the blocks in the file.
+        bool singleBlock = false; // singleBlock is one file per block: no merge with neighbours and no split of a large file.
     };
 
     std::vector<Compressor> getCompressors();

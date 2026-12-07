@@ -1002,6 +1002,62 @@ namespace mango::filesystem
             const FileHeader& header = *ptrHeader;
             return map(header, m_parent_memory.address, m_password);
         }
+
+        bool getMetadata(FileMetadata& metadata, const std::string& filename) const override
+        {
+            const FileHeader* header = m_folders.getHeader(filename);
+            if (!header || header->is_folder || header->encryption != ENCRYPTION_NONE)
+                return false;
+
+            if (header->localOffset + 30 > m_parent_memory.size)
+                return false;
+
+            LocalFileHeader localHeader(m_parent_memory.address + header->localOffset);
+            if (!localHeader.status())
+                return false;
+
+            u64 offset = header->localOffset + 30 + localHeader.filenameLen + localHeader.extraFieldLen;
+            u64 size = header->compressedSize;
+
+            // the stored bytes as map() hands them to the decompressor
+            switch (header->compression)
+            {
+                case COMPRESSION_NONE:
+                    metadata.method = Compressor::NONE;
+                    break;
+                case COMPRESSION_DEFLATE:
+                    metadata.method = Compressor::DEFLATE;
+                    break;
+                case COMPRESSION_BZIP2:
+                    metadata.method = Compressor::BZIP2;
+                    break;
+                case COMPRESSION_ZSTD:
+                    metadata.method = Compressor::ZSTD;
+                    break;
+                case COMPRESSION_PPMD:
+                    metadata.method = Compressor::PPMD8;
+                    break;
+                case COMPRESSION_LZMA:
+                    // skip the version and properties size fields
+                    if (size < 4)
+                        return false;
+                    offset += 4;
+                    size -= 4;
+                    metadata.method = Compressor::LZMA;
+                    break;
+                default:
+                    return false;
+            }
+
+            if (offset + size > m_parent_memory.size)
+                return false;
+
+            metadata.compressed = size;
+            metadata.uncompressed = header->uncompressedSize;
+            metadata.physical.offset = offset;
+            metadata.physical.size = size;
+            return true;
+        }
     };
 
     // -----------------------------------------------------------------
