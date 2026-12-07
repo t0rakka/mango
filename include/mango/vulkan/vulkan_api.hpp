@@ -8,6 +8,18 @@
 // MANGO_VULKAN_HEADER names a replacement for <vulkan/vulkan.h>, for example <volk.h>
 // in an application that loads Vulkan itself and defines VK_NO_PROTOTYPES; the codec
 // then calls Vulkan through the function pointers that header declares.
+
+// A consumer that defines VK_USE_PLATFORM_WIN32_KHR makes the Vulkan header include
+// windows.h; keep its min / max macros away from std::min / std::max.
+#if defined(_WIN32)
+    #ifndef WIN32_LEAN_AND_MEAN
+        #define WIN32_LEAN_AND_MEAN
+    #endif
+    #ifndef NOMINMAX
+        #define NOMINMAX
+    #endif
+#endif
+
 #if defined(MANGO_VULKAN_HEADER)
     #include MANGO_VULKAN_HEADER
 #else
