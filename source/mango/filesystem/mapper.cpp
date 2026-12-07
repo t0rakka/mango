@@ -133,6 +133,17 @@ namespace mango::filesystem
     }
 
     // -----------------------------------------------------------------
+    // AbstractMapper
+    // -----------------------------------------------------------------
+
+    bool AbstractMapper::getMetadata(FileMetadata& metadata, const std::string& filename) const
+    {
+        MANGO_UNREFERENCED(metadata);
+        MANGO_UNREFERENCED(filename);
+        return false;
+    }
+
+    // -----------------------------------------------------------------
     // FileIndex
     // -----------------------------------------------------------------
 
@@ -233,6 +244,8 @@ namespace mango::filesystem
         // use parent's mapper
         m_parent_mapper = mapper;
         m_current_mapper = mapper->m_current_mapper;
+        m_location_filename = mapper->m_location_filename;
+        m_location_offset = mapper->m_location_offset;
 
         // parse and create mappers
         m_pathname = mapper->m_pathname + pathname;
@@ -286,6 +299,14 @@ namespace mango::filesystem
                     if (m_current_mapper->isFile(container))
                     {
                         std::unique_ptr<VirtualMemory> memory = m_current_mapper->map(container);
+
+                        // The nested container stays addressable in the OS file only
+                        // when it is stored there as-is.
+                        FileMetadata location;
+                        const bool stored = getEntryMetadata(location, container) &&
+                            location.method == Compressor::NONE && location.isDirectStorage();
+                        m_location_filename = stored ? location.physical.filename : std::string();
+                        m_location_offset = stored ? location.physical.offset : 0;
 
                         mapper = node.create(*memory, password);
                         m_parent_memories.push_back(std::move(memory));
@@ -371,6 +392,35 @@ namespace mango::filesystem
             return nullptr;
 
         return m_current_mapper->map(m_basepath + filename);
+    }
+
+    bool Mapper::getEntryMetadata(FileMetadata& metadata, const std::string& name) const
+    {
+        metadata = FileMetadata();
+
+        if (!m_current_mapper || !m_current_mapper->getMetadata(metadata, name))
+            return false;
+
+        if (!metadata.isDirectStorage())
+        {
+            // physical.offset is relative to the container memory
+            if (m_location_filename.empty())
+            {
+                metadata.physical = FileRange();
+            }
+            else
+            {
+                metadata.physical.filename = m_location_filename;
+                metadata.physical.offset += m_location_offset;
+            }
+        }
+
+        return true;
+    }
+
+    bool Mapper::getMetadata(FileMetadata& metadata, const std::string& filename) const
+    {
+        return getEntryMetadata(metadata, m_basepath + filename);
     }
 
 } // namespace mango::filesystem

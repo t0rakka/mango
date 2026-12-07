@@ -818,6 +818,32 @@ namespace
 
             MANGO_EXCEPTION("[mapper.iso] File \"{}\" not found.", filename);
         }
+
+        bool getMetadata(mango::filesystem::FileMetadata& metadata, const std::string& filename) const override
+        {
+            std::string pathname = mango::filesystem::getPath(filename);
+            std::string name = filename.substr(pathname.length());
+
+            auto entries = getDirectoryEntries(pathname);
+            for (const auto& entry : entries)
+            {
+                if (entry.filename != name)
+                    continue;
+
+                const u64 offset = u64(entry.extent_location) * m_logical_block_size;
+                if (entry.is_directory || offset + entry.data_length > m_parent_memory.size)
+                    return false;
+
+                metadata.method = Compressor::NONE;
+                metadata.compressed = entry.data_length;
+                metadata.uncompressed = entry.data_length;
+                metadata.physical.offset = offset;
+                metadata.physical.size = entry.data_length;
+                return true;
+            }
+
+            return false;
+        }
     };
 
 } // namespace
