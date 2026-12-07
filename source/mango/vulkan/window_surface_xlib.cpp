@@ -4,17 +4,13 @@
 */
 #if defined(MANGO_HAS_XLIB_WINDOW)
 
-#define VK_USE_PLATFORM_XLIB_KHR
-
 #include <mango/core/exception.hpp>
-#include "window_surface.hpp"
-
-// vulkan_xlib.h includes Xlib.h, which defines Status as int.
-#ifdef Status
-#undef Status
-#endif
-
 #include "../window/xlib/xlib_window.hpp"
+
+// After the window header, so Xlib.h's Status macro does not reach compress.hpp.
+// xlib_window.hpp includes Xlib.h itself once that header is parsed.
+#define VK_USE_PLATFORM_XLIB_KHR
+#include "window_surface.hpp"
 
 namespace mango::vulkan
 {
