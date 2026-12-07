@@ -9,6 +9,11 @@
 #include <mango/core/exception.hpp>
 #include "window_surface.hpp"
 
+// vulkan_xlib.h includes Xlib.h, which defines Status as int.
+#ifdef Status
+#undef Status
+#endif
+
 #include "../window/xlib/xlib_window.hpp"
 
 namespace mango::vulkan
