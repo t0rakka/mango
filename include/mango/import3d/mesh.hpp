@@ -357,6 +357,11 @@ namespace mango::import3d
         IndexedMesh(const Mesh& mesh, u32 material);
 
         void append(const Mesh& mesh, u32 material);
+
+        // Gram-Schmidt tangent frame. A vertex used by both UV orientations is split
+        // so a mirrored shell does not cancel dP/du. Reconstruction is
+        // bitangent = cross(normal, tangent.xyz) * tangent.w.
+        void computeTangents();
     };
 
     // -----------------------------------------------------------------------

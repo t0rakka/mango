@@ -1239,7 +1239,7 @@ namespace
                 else if (name == "NormalsW")
                 {
                     // Optional 4th normal component / weight in some exporters — not tangent.w.
-                    // Bitangent sign comes from mikktspace (or LayerElementTangent) later.
+                    // Bitangent sign is tangent.w, filled when tangents are generated.
                 }
                 else if (name == "NormalsIndex" || name == "NormalIndex")
                 {

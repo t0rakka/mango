@@ -5,75 +5,96 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstring>
 #include <map>
 #include <unordered_map>
 #include <mango/core/core.hpp>
 #include <mango/import3d/mesh.hpp>
-#include "../../external/mikktspace/mikktspace.h"
 
 namespace
 {
     using namespace mango;
     using namespace mango::import3d;
 
-    int callback_getNumFaces(const SMikkTSpaceContext* pContext)
+    // dP = T du + B dv on a triangle. Cramer's rule is the unique solution.
+    static bool triangleDerivatives(const Vertex& v0, const Vertex& v1, const Vertex& v2,
+        float32x3& sdir, float32x3& tdir, int& side)
     {
-        Mesh& mesh = *reinterpret_cast<Mesh*>(pContext->m_pUserData);
-        return int(mesh.triangles.size());
+        const float32x3 e1 = v1.position - v0.position;
+        const float32x3 e2 = v2.position - v0.position;
+        const float s1 = v1.texcoord.x - v0.texcoord.x;
+        const float t1 = v1.texcoord.y - v0.texcoord.y;
+        const float s2 = v2.texcoord.x - v0.texcoord.x;
+        const float t2 = v2.texcoord.y - v0.texcoord.y;
+        const float denom = s1 * t2 - s2 * t1;
+        if (denom == 0.0f)
+            return false;
+
+        const float r = 1.0f / denom;
+        sdir = (e1 * t2 - e2 * t1) * r;
+        tdir = (e2 * s1 - e1 * s2) * r;
+        side = denom < 0.0f ? 1 : 0;
+        return true;
     }
 
-    int callback_getNumVerticesOfFace(const SMikkTSpaceContext* pContext, const int iFace)
+    // T ⟂ N, and w so that cross(N, T) * w points the same way as dP/dv.
+    static float32x4 orthogonalFrame(const float32x3& normal, const float32x3& sdir, const float32x3& tdir)
     {
-        MANGO_UNREFERENCED(pContext);
-        MANGO_UNREFERENCED(iFace);
-        return 3;
+        float32x3 aligned = sdir - normal * dot(normal, sdir);
+        const float len2 = square(aligned);
+        if (len2 > 1.0e-12f)
+            aligned = aligned * (1.0f / std::sqrt(len2));
+        else
+            aligned = float32x3(1.0f, 0.0f, 0.0f);
+
+        const float w = dot(cross(normal, sdir), tdir) < 0.0f ? -1.0f : 1.0f;
+        return float32x4(aligned.x, aligned.y, aligned.z, w);
     }
 
-    void callback_getPosition(const SMikkTSpaceContext* pContext, float fvPosOut[], const int iFace, const int iVert)
+    struct FrameKey
     {
-        Mesh& mesh = *reinterpret_cast<Mesh*>(pContext->m_pUserData);
-        Vertex& vertex = mesh.triangles[iFace].vertex[iVert];
-        fvPosOut[0] = vertex.position[0];
-        fvPosOut[1] = vertex.position[1];
-        fvPosOut[2] = vertex.position[2];
+        float px, py, pz;
+        float nx, ny, nz;
+        float u, v;
+    };
+
+    static_assert(sizeof(FrameKey) == sizeof(float) * 8);
+
+    struct FrameHash
+    {
+        size_t operator () (const FrameKey& key) const
+        {
+            u32 hash = 2166136261u;
+            const auto* bytes = reinterpret_cast<const u8*>(&key);
+            for (size_t i = 0; i < sizeof(key); ++i)
+            {
+                hash ^= bytes[i];
+                hash *= 16777619u;
+            }
+            return hash;
+        }
+    };
+
+    static bool operator == (const FrameKey& a, const FrameKey& b)
+    {
+        return std::memcmp(&a, &b, sizeof(FrameKey)) == 0;
     }
 
-    void callback_getNormal(const SMikkTSpaceContext* pContext, float fvNormOut[], const int iFace, const int iVert)
+    static FrameKey frameKey(const Vertex& vertex)
     {
-        Mesh& mesh = *reinterpret_cast<Mesh*>(pContext->m_pUserData);
-        Vertex& vertex = mesh.triangles[iFace].vertex[iVert];
-        fvNormOut[0] = vertex.normal[0];
-        fvNormOut[1] = vertex.normal[1];
-        fvNormOut[2] = vertex.normal[2];
+        return
+        {
+            vertex.position.x, vertex.position.y, vertex.position.z,
+            vertex.normal.x, vertex.normal.y, vertex.normal.z,
+            vertex.texcoord.x, vertex.texcoord.y,
+        };
     }
 
-    void callback_getTexCoord(const SMikkTSpaceContext* pContext, float fvTexcOut[], const int iFace, const int iVert)
+    struct FrameAccum
     {
-        Mesh& mesh = *reinterpret_cast<Mesh*>(pContext->m_pUserData);
-        Vertex& vertex = mesh.triangles[iFace].vertex[iVert];
-        fvTexcOut[0] = vertex.texcoord[0];
-        fvTexcOut[1] = vertex.texcoord[1];
-    }
-
-    void callback_setTSpaceBasic(const SMikkTSpaceContext* pContext, const float fvTangent[], const float fSign, const int iFace, const int iVert)
-    {
-        Mesh& mesh = *reinterpret_cast<Mesh*>(pContext->m_pUserData);
-        Vertex& vertex = mesh.triangles[iFace].vertex[iVert];
-        vertex.tangent = float32x4(fvTangent[0], fvTangent[1], fvTangent[2], fSign);
-    }
-
-    void callback_setTSpace(const SMikkTSpaceContext* pContext, const float fvTangent[], const float fvBiTangent[], const float fMagS, const float fMagT,
-                            const tbool bIsOrientationPreserving, const int iFace, const int iVert)
-    {
-        MANGO_UNREFERENCED(pContext);
-        MANGO_UNREFERENCED(fvTangent);
-        MANGO_UNREFERENCED(fvBiTangent);
-        MANGO_UNREFERENCED(fMagS);
-        MANGO_UNREFERENCED(fMagT);
-        MANGO_UNREFERENCED(bIsOrientationPreserving);
-        MANGO_UNREFERENCED(iFace);
-        MANGO_UNREFERENCED(iVert);
-    }
+        float32x3 tangent[2] = { float32x3(0.0f), float32x3(0.0f) };
+        float32x3 bitangent[2] = { float32x3(0.0f), float32x3(0.0f) };
+    };
 
 } // namespace
 
@@ -146,25 +167,43 @@ namespace mango::import3d
             return;
         }
 
-        SMikkTSpaceInterface mik_interface;
+        // Opposite UV orientations stay in separate bins so a mirrored shell
+        // does not cancel the tangent. The later weld keeps those vertices apart.
+        std::unordered_map<FrameKey, FrameAccum, FrameHash> accumulated;
+        accumulated.reserve(triangles.size());
 
-        mik_interface.m_getNumFaces = callback_getNumFaces;
-        mik_interface.m_getNumVerticesOfFace = callback_getNumVerticesOfFace;
-        mik_interface.m_getPosition = callback_getPosition;
-        mik_interface.m_getNormal = callback_getNormal;
-        mik_interface.m_getTexCoord = callback_getTexCoord;
-        mik_interface.m_setTSpaceBasic = callback_setTSpaceBasic;
-        mik_interface.m_setTSpace = callback_setTSpace;
-
-        SMikkTSpaceContext mik_context;
-
-        mik_context.m_pInterface = &mik_interface;
-        mik_context.m_pUserData = this;
-
-        if (!genTangSpaceDefault(&mik_context))
+        for (const Triangle& triangle : triangles)
         {
-            printLine(Print::Warning, "[Mesh] computeTangents: MikkTSpace failed.");
-            return;
+            float32x3 sdir, tdir;
+            int side = 0;
+            if (!triangleDerivatives(triangle.vertex[0], triangle.vertex[1], triangle.vertex[2], sdir, tdir, side))
+                continue;
+
+            for (int i = 0; i < 3; ++i)
+            {
+                FrameAccum& bin = accumulated[frameKey(triangle.vertex[i])];
+                bin.tangent[side] = bin.tangent[side] + sdir;
+                bin.bitangent[side] = bin.bitangent[side] + tdir;
+            }
+        }
+
+        for (Triangle& triangle : triangles)
+        {
+            float32x3 sdir, tdir;
+            int side = 0;
+            const bool valid = triangleDerivatives(triangle.vertex[0], triangle.vertex[1], triangle.vertex[2], sdir, tdir, side);
+
+            for (int i = 0; i < 3; ++i)
+            {
+                if (!valid)
+                {
+                    triangle.vertex[i].tangent = float32x4(1.0f, 0.0f, 0.0f, 1.0f);
+                    continue;
+                }
+
+                const FrameAccum& bin = accumulated[frameKey(triangle.vertex[i])];
+                triangle.vertex[i].tangent = orthogonalFrame(triangle.vertex[i].normal, bin.tangent[side], bin.bitangent[side]);
+            }
         }
 
         flags |= Vertex::Tangent;
@@ -172,6 +211,84 @@ namespace mango::import3d
 
     IndexedMesh::IndexedMesh()
     {
+    }
+
+    void IndexedMesh::computeTangents()
+    {
+        if (flags & Vertex::Tangent)
+        {
+            return;
+        }
+
+        if (!(flags & Vertex::Normal) || !(flags & Vertex::Texcoord) || indices.size() < 3)
+        {
+            return;
+        }
+
+        const size_t vertexCount = vertices.size();
+        std::vector<FrameAccum> accumulated(vertexCount);
+        std::vector<int> sideOfTriangle(indices.size() / 3, -1);
+
+        for (size_t tri = 0, i = 0; i + 2 < indices.size(); i += 3, ++tri)
+        {
+            const u32 i0 = indices[i + 0];
+            const u32 i1 = indices[i + 1];
+            const u32 i2 = indices[i + 2];
+            if (i0 >= vertexCount || i1 >= vertexCount || i2 >= vertexCount)
+                continue;
+
+            float32x3 sdir, tdir;
+            int side = 0;
+            if (!triangleDerivatives(vertices[i0], vertices[i1], vertices[i2], sdir, tdir, side))
+                continue;
+
+            sideOfTriangle[tri] = side;
+            const u32 corner[3] = { i0, i1, i2 };
+            for (u32 index : corner)
+            {
+                accumulated[index].tangent[side] = accumulated[index].tangent[side] + sdir;
+                accumulated[index].bitangent[side] = accumulated[index].bitangent[side] + tdir;
+            }
+        }
+
+        std::vector<u32> opposite(vertexCount, ~0u);
+        for (size_t i = 0; i < vertexCount; ++i)
+        {
+            const bool positive = square(accumulated[i].tangent[0]) > 1.0e-20f;
+            const bool negative = square(accumulated[i].tangent[1]) > 1.0e-20f;
+            if (!positive && !negative)
+            {
+                vertices[i].tangent = float32x4(1.0f, 0.0f, 0.0f, 1.0f);
+                continue;
+            }
+
+            const int primary = positive ? 0 : 1;
+            vertices[i].tangent = orthogonalFrame(vertices[i].normal,
+                accumulated[i].tangent[primary], accumulated[i].bitangent[primary]);
+
+            if (positive && negative)
+            {
+                opposite[i] = u32(vertices.size());
+                vertices.push_back(vertices[i]);
+                vertices.back().tangent = orthogonalFrame(vertices[i].normal,
+                    accumulated[i].tangent[1], accumulated[i].bitangent[1]);
+            }
+        }
+
+        for (size_t tri = 0, i = 0; i + 2 < indices.size(); i += 3, ++tri)
+        {
+            if (sideOfTriangle[tri] != 1)
+                continue;
+
+            for (int c = 0; c < 3; ++c)
+            {
+                const u32 index = indices[i + c];
+                if (index < vertexCount && opposite[index] != ~0u)
+                    indices[i + c] = opposite[index];
+            }
+        }
+
+        flags |= Vertex::Tangent;
     }
 
     IndexedMesh::IndexedMesh(const Mesh& mesh, u32 material)
@@ -258,7 +375,7 @@ namespace mango::import3d
             float32x3( 0.0f, 0.0f,-1.0f),
         };
 
-        // .w = +1 so B = cross(N, T) points along +V (mikktspace convention).
+        // .w = +1 so B = cross(N, T) points along +V.
         const float32x4 tangents [] =
         {
             float32x4( 0.0f, 0.0f, 1.0f, 1.0f),

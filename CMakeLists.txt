@@ -1202,9 +1202,6 @@ if (IMAGE_FORMAT_KTX2)
 endif ()
 
 set(EXTERNAL_IMPORT3D
-    ${EXTERNAL_SOURCE_DIR}/mikktspace/mikktspace.h
-    ${EXTERNAL_SOURCE_DIR}/mikktspace/mikktspace.c
-
     ${EXTERNAL_SOURCE_DIR}/fastgltf/include/fastgltf/base64.hpp
     ${EXTERNAL_SOURCE_DIR}/fastgltf/include/fastgltf/core.hpp
     ${EXTERNAL_SOURCE_DIR}/fastgltf/include/fastgltf/math.hpp

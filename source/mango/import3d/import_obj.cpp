@@ -41,43 +41,6 @@ namespace
         return value;
     }
 
-    // Parse "pos", "pos/tex", "pos//nrm", "pos/tex/nrm" within view bounds.
-    static inline
-    void parseFaceCorner(std::string_view s, int value[3])
-    {
-        value[0] = 0;
-        value[1] = 0;
-        value[2] = 0;
-
-        size_t pos = 0;
-
-        for (size_t index = 0; index < 3; ++index)
-        {
-            if (pos >= s.size())
-                break;
-
-            if (s[pos] == '/')
-            {
-                ++pos;
-                continue;
-            }
-
-            int v = 0;
-            const char* begin = s.data() + pos;
-            const char* end = s.data() + s.size();
-            const auto result = std::from_chars(begin, end, v);
-
-            if (result.ptr == begin)
-                break;
-
-            value[index] = v;
-            pos = size_t(result.ptr - s.data());
-
-            if (pos < s.size() && s[pos] == '/')
-                ++pos;
-        }
-    }
-
     static float polygonArea2D(const float* x, const float* y, size_t count)
     {
         float area = 0.0f;
@@ -173,51 +136,131 @@ namespace
 namespace mango::import3d
 {
 
-    struct VertexOBJ
+    // Open-addressed map from a face corner to a welded vertex index.
+    struct WeldMap
     {
-        u32 position;
-        u32 texcoord;
-        u32 normal;
-    };
-
-    static inline
-    bool operator == (const VertexOBJ& a, const VertexOBJ& b)
-    {
-        return std::memcmp(&a, &b, sizeof(VertexOBJ)) == 0;
-    }
-
-    struct CornerKey
-    {
-        VertexOBJ vertex;
-        u32 smoothing_group = 0;
-    };
-
-    static inline
-    bool operator == (const CornerKey& a, const CornerKey& b)
-    {
-        return a.smoothing_group == b.smoothing_group && a.vertex == b.vertex;
-    }
-
-    struct CornerHash
-    {
-        std::size_t operator () (const CornerKey& k) const
+        struct Slot
         {
-            const VertexOBJ& v = k.vertex;
-            return v.position ^ (v.texcoord << 10) ^ (v.normal << 20) ^ (k.smoothing_group << 30);
-        }
-    };
+            u32 position = 0;
+            u32 texcoord = 0;
+            u32 normal = 0;
+            u32 smoothing = 0;
+            u32 index = 0;
+        };
 
-    struct FaceOBJ
-    {
-        VertexOBJ vertex[3];
-        u32 smoothing_group = 0;
-        u32 material = 0;
+        struct Bind
+        {
+            u32 texcoord = 0;
+            u32 normal = 0;
+            u32 smoothing = 0;
+            u32 index = ~0u;
+        };
+
+        std::vector<Bind> primary;
+        std::vector<Slot> slots;
+        std::vector<u8> occupied;
+        size_t mask = 0;
+        size_t count = 0;
+
+        void clear()
+        {
+            primary.clear();
+            slots.clear();
+            occupied.clear();
+            mask = 0;
+            count = 0;
+        }
+
+        static u32 mix(u32 position, u32 texcoord, u32 normal, u32 smoothing)
+        {
+            u32 h = position * 0x9E3779B1u;
+            h ^= texcoord + 0x7F4A7C15u + (h << 6) + (h >> 2);
+            h ^= normal + 0x85EBCA6Bu + (h << 6) + (h >> 2);
+            h ^= smoothing + 0xC2B2AE35u + (h << 6) + (h >> 2);
+            return h;
+        }
+
+        void insertNew(const Slot& slot)
+        {
+            size_t i = mix(slot.position, slot.texcoord, slot.normal, slot.smoothing) & mask;
+            while (occupied[i])
+                i = (i + 1) & mask;
+            occupied[i] = 1;
+            slots[i] = slot;
+            ++count;
+        }
+
+        void grow()
+        {
+            const size_t capacity = slots.empty() ? 1024 : slots.size() * 2;
+            std::vector<Slot> oldSlots = std::move(slots);
+            std::vector<u8> oldOccupied = std::move(occupied);
+            slots.assign(capacity, {});
+            occupied.assign(capacity, 0);
+            mask = capacity - 1;
+            count = 0;
+            for (size_t i = 0; i < oldOccupied.size(); ++i)
+            {
+                if (oldOccupied[i])
+                    insertNew(oldSlots[i]);
+            }
+        }
+
+        u32 findOrInsert(u32 position, u32 texcoord, u32 normal, u32 smoothing, u32 newIndex, bool& created)
+        {
+            if (position >= primary.size())
+                primary.resize(position + 1);
+
+            Bind& bind = primary[position];
+            if (bind.index == ~0u)
+            {
+                bind = { texcoord, normal, smoothing, newIndex };
+                created = true;
+                return newIndex;
+            }
+
+            if (bind.texcoord == texcoord && bind.normal == normal && bind.smoothing == smoothing)
+            {
+                created = false;
+                return bind.index;
+            }
+
+            if (slots.empty() || (count + 1) * 2 > slots.size())
+                grow();
+
+            size_t i = mix(position, texcoord, normal, smoothing) & mask;
+            for (;;)
+            {
+                if (!occupied[i])
+                {
+                    occupied[i] = 1;
+                    slots[i] = { position, texcoord, normal, smoothing, newIndex };
+                    ++count;
+                    created = true;
+                    return newIndex;
+                }
+
+                const Slot& slot = slots[i];
+                if (slot.position == position && slot.texcoord == texcoord &&
+                    slot.normal == normal && slot.smoothing == smoothing)
+                {
+                    created = false;
+                    return slot.index;
+                }
+
+                i = (i + 1) & mask;
+            }
+        }
     };
 
     struct GroupOBJ
     {
         std::string name;
-        std::vector<FaceOBJ> faces;
+        IndexedMesh mesh;
+        std::vector<u32> srcPosition;
+        u32 runStart = 0;
+        u32 runMaterial = 0;
+        bool openRun = false;
     };
 
     struct MaterialOBJ
@@ -294,44 +337,83 @@ namespace mango::import3d
         MaterialOBJ* m_current_material = nullptr;
         u32 m_face_material = 0;
         u32 m_smoothing_group = 0;
+        u32 m_object = ~0u;
+        u32 m_group = ~0u;
+        WeldMap m_weld;
 
         ReaderOBJ(const filesystem::Path& path, const std::string& filename);
 
         void parse_mtl(const std::string_view& s);
 
-        void parse_v(const std::string_view* tokens, size_t count);
-        void parse_vn(const std::string_view* tokens, size_t count);
-        void parse_vt(const std::string_view* tokens, size_t count);
         void parse_mtllib(const std::string_view* tokens, size_t count);
         void parse_usemtl(const std::string_view* tokens, size_t count);
         void parse_o(const std::string_view* tokens, size_t count);
         void parse_g(const std::string_view* tokens, size_t count);
         void parse_s(const std::string_view* tokens, size_t count);
-        void parse_f(const std::string_view* tokens, size_t count);
+        void parseFaceLine(const char* p, const char* end);
+        void parseCommand(std::string_view line);
 
-        ObjectOBJ& getCurrentObject()
+        ObjectOBJ& currentObject()
         {
-            if (m_objects.empty())
+            if (m_object == ~0u || m_object >= m_objects.size())
             {
                 ObjectOBJ object;
                 object.name = "default";
-                m_objects.push_back(object);
+                m_objects.push_back(std::move(object));
+                m_object = u32(m_objects.size() - 1);
+                m_group = ~0u;
             }
 
-            return m_objects.back();
+            return m_objects[m_object];
         }
 
-        GroupOBJ& getCurrentGroup()
+        GroupOBJ& currentGroup()
         {
-            ObjectOBJ& object = getCurrentObject();
-            if (object.groups.empty())
+            ObjectOBJ& object = currentObject();
+            if (m_group == ~0u || object.groups.empty())
             {
                 GroupOBJ group;
                 group.name = "default";
-                object.groups.push_back(group);
+                group.mesh.flags = Vertex::Position | Vertex::Normal | Vertex::Texcoord;
+                object.groups.push_back(std::move(group));
+                m_group = u32(object.groups.size() - 1);
+                m_weld.clear();
             }
 
-            return object.groups.back();
+            return object.groups[m_group];
+        }
+
+        void closeRun(GroupOBJ& group)
+        {
+            if (!group.openRun)
+                return;
+
+            IndexedMesh& mesh = group.mesh;
+            if (mesh.indices.size() > group.runStart)
+            {
+                Primitive primitive;
+                primitive.type = Primitive::Type::TriangleList;
+                primitive.start = group.runStart;
+                primitive.count = u32(mesh.indices.size() - group.runStart);
+                primitive.base = 0;
+                primitive.material = group.runMaterial;
+                mesh.primitives.push_back(primitive);
+            }
+
+            group.openRun = false;
+        }
+
+        void beginRun(GroupOBJ& group)
+        {
+            if (group.openRun && group.runMaterial != m_face_material)
+                closeRun(group);
+
+            if (!group.openRun)
+            {
+                group.openRun = true;
+                group.runMaterial = m_face_material;
+                group.runStart = u32(group.mesh.indices.size());
+            }
         }
 
         std::string map_filename(const std::string_view* tokens, size_t count) const
@@ -373,92 +455,405 @@ namespace mango::import3d
         }
     };
 
+    static const char* skipSpace(const char* p, const char* end)
+    {
+        while (p < end && (*p == ' ' || *p == '\t'))
+            ++p;
+        return p;
+    }
+
+    static constexpr double kPow10[] =
+    {
+        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9,
+        1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18
+    };
+
+    // OBJ coordinates are almost always plain decimals. Those are scanned directly.
+    // Anything with an exponent, a leading dot, or a long integer falls back to fast_float.
+    static bool readFloat(const char*& p, const char* end, float& out)
+    {
+        while (p < end && (*p == ' ' || *p == '\t'))
+            ++p;
+        if (p >= end)
+            return false;
+
+        const char* start = p;
+        bool neg = false;
+        if (*p == '-')
+        {
+            neg = true;
+            ++p;
+        }
+        else if (*p == '+')
+        {
+            ++p;
+        }
+
+        if (p >= end || *p < '0' || *p > '9')
+        {
+            p = start;
+            const auto result = fast_float::from_chars(p, end, out);
+            if (result.ptr == p)
+                return false;
+            p = result.ptr;
+            return true;
+        }
+
+        u64 ip = 0;
+        int digits = 0;
+        while (p < end && *p >= '0' && *p <= '9')
+        {
+            if (digits >= 15)
+            {
+                p = start;
+                const auto result = fast_float::from_chars(p, end, out);
+                if (result.ptr == p)
+                    return false;
+                p = result.ptr;
+                return true;
+            }
+            ip = ip * 10 + u64(*p - '0');
+            ++p;
+            ++digits;
+        }
+
+        u64 fp = 0;
+        int frac = 0;
+        if (p < end && *p == '.')
+        {
+            ++p;
+            while (p < end && *p >= '0' && *p <= '9')
+            {
+                if (frac < 18)
+                {
+                    fp = fp * 10 + u64(*p - '0');
+                    ++frac;
+                }
+                ++p;
+            }
+        }
+
+        if (p < end && (*p == 'e' || *p == 'E'))
+        {
+            p = start;
+            const auto result = fast_float::from_chars(p, end, out);
+            if (result.ptr == p)
+                return false;
+            p = result.ptr;
+            return true;
+        }
+
+        double value = double(ip);
+        if (frac)
+            value += double(fp) / kPow10[frac];
+        out = neg ? float(-value) : float(value);
+        return true;
+    }
+
+    // OBJ indices are short decimals. A direct scan beats from_chars on this path.
+    static int readIndex(const char*& p, const char* end)
+    {
+        int sign = 1;
+        if (p < end && *p == '-')
+        {
+            sign = -1;
+            ++p;
+        }
+
+        int value = 0;
+        const char* start = p;
+        while (p < end && *p >= '0' && *p <= '9')
+        {
+            value = value * 10 + (*p - '0');
+            ++p;
+        }
+
+        return p == start ? 0 : sign * value;
+    }
+
+    // "pos", "pos/tex", "pos//nrm", "pos/tex/nrm". Returns false when the line is exhausted.
+    static bool readCorner(const char*& p, const char* end, int value[3])
+    {
+        p = skipSpace(p, end);
+        if (p >= end)
+            return false;
+
+        value[0] = readIndex(p, end);
+        value[1] = 0;
+        value[2] = 0;
+        if (value[0] == 0 && (p >= end || *p != '/'))
+            return false;
+
+        if (p < end && *p == '/')
+        {
+            ++p;
+            if (p < end && *p != '/')
+                value[1] = readIndex(p, end);
+            if (p < end && *p == '/')
+            {
+                ++p;
+                if (p < end && *p != ' ' && *p != '\t')
+                    value[2] = readIndex(p, end);
+            }
+        }
+
+        return value[0] != 0;
+    }
+
     ReaderOBJ::ReaderOBJ(const filesystem::Path& path, const std::string& filename)
         : m_path(path)
     {
         filesystem::File file(path, filename);
-        std::string_view s(reinterpret_cast<const char *>(file.data()), file.size());
+        const char* begin = reinterpret_cast<const char*>(file.data());
+        const char* end = begin + file.size();
 
-        std::vector<std::string_view> tokens;
+        // One slot per ~32 bytes of a typical "v x y z" line. Growth still handles the rest.
+        const size_t guess = file.size() / 48;
+        positions.reserve(guess);
+        normals.reserve(guess);
+        texcoords.reserve(guess);
 
-        size_t first = 0;
-
-        while (first < s.size())
+        const char* p = begin;
+        while (p < end)
         {
-            size_t second = s.find_first_of(" \t\n\r", first);
+            const char* line = p;
+            while (p < end && *p != '\n' && *p != '\r')
+                ++p;
+            const char* line_end = p;
+            if (p < end && *p == '\r')
+                ++p;
+            if (p < end && *p == '\n')
+                ++p;
 
-            if (first < second)
+            line = skipSpace(line, line_end);
+            if (line >= line_end || *line == '#')
+                continue;
+
+            const char* cursor = line;
+            if (line_end - line >= 2 && line[0] == 'v' && line[1] == ' ')
             {
-                tokens.emplace_back(s.data() + first, second - first);
+                cursor = line + 2;
+                float x, y, z;
+                if (!readFloat(cursor, line_end, x) || !readFloat(cursor, line_end, y) || !readFloat(cursor, line_end, z))
+                    continue;
 
-                char s0 = s[second + 0];
-                char s1 = s[second + 1];
+                positions.emplace_back(x, y, -z);
 
-                if (s0 == '\n' || s0 == '\r' || s1 == '\n' || s1 == '\r')
+                float r, g, b;
+                if (readFloat(cursor, line_end, r) && readFloat(cursor, line_end, g) && readFloat(cursor, line_end, b))
                 {
-                    /*
-                    printf("%s", std::string(id).c_str());
-                    for (size_t i = 0; i < tokens.size(); ++i)
+                    if (!has_vertex_colors)
                     {
-                        printf(" %s", std::string(tokens[i]).c_str());
+                        has_vertex_colors = true;
+                        colors.resize(positions.size() - 1, float32x4(1.0f, 1.0f, 1.0f, 1.0f));
                     }
-                    printf("\n");
-                    */
-
-                    const std::string_view& id = tokens[0];
-                    const std::string_view* data = tokens.data() + 1;
-                    size_t count = tokens.size() - 1;
-
-                    if (id == "#")
-                    {
-                        // comment
-                    }
-                    else if (id == "v")
-                    {
-                        parse_v(data, count);
-                    }
-                    else if (id == "vn")
-                    {
-                        parse_vn(data, count);
-                    }
-                    else if (id == "vt")
-                    {
-                        parse_vt(data, count);
-                    }
-                    else if (id == "mtllib")
-                    {
-                        parse_mtllib(data, count);
-                    }
-                    else if (id == "usemtl")
-                    {
-                        parse_usemtl(data, count);
-                    }
-                    else if (id == "o")
-                    {
-                        parse_o(data, count);
-                    }
-                    else if (id == "g")
-                    {
-                        parse_g(data, count);
-                    }
-                    else if (id == "s")
-                    {
-                        parse_s(data, count);
-                    }
-                    else if (id == "f")
-                    {
-                        parse_f(data, count);
-                    }
-
-                    tokens.clear();
+                    colors.emplace_back(r, g, b, 1.0f);
+                }
+                else if (has_vertex_colors)
+                {
+                    colors.emplace_back(1.0f, 1.0f, 1.0f, 1.0f);
                 }
             }
+            else if (line_end - line >= 3 && line[0] == 'v' && line[1] == 'n' && line[2] == ' ')
+            {
+                cursor = line + 3;
+                float x, y, z;
+                if (readFloat(cursor, line_end, x) && readFloat(cursor, line_end, y) && readFloat(cursor, line_end, z))
+                    normals.emplace_back(x, y, -z);
+            }
+            else if (line_end - line >= 3 && line[0] == 'v' && line[1] == 't' && line[2] == ' ')
+            {
+                cursor = line + 3;
+                float u, v;
+                if (readFloat(cursor, line_end, u) && readFloat(cursor, line_end, v))
+                    texcoords.emplace_back(u, v);
+            }
+            else if (line_end - line >= 2 && line[0] == 'f' && line[1] == ' ')
+            {
+                parseFaceLine(line + 2, line_end);
+            }
+            else
+            {
+                parseCommand(std::string_view(line, size_t(line_end - line)));
+            }
+        }
+    }
 
-            if (second == std::string_view::npos)
+    void ReaderOBJ::parseFaceLine(const char* p, const char* end)
+    {
+        constexpr size_t maxVertexPerFace = 128;
+
+        s32 positionIndex[maxVertexPerFace];
+        s32 texcoordIndex[maxVertexPerFace];
+        s32 normalIndex[maxVertexPerFace];
+        size_t count = 0;
+
+        const s32 bias[3] =
+        {
+            s32(positions.size() + 1),
+            s32(texcoords.size() + 1),
+            s32(normals.size() + 1),
+        };
+
+        while (count < maxVertexPerFace)
+        {
+            int value[3];
+            if (!readCorner(p, end, value))
                 break;
 
+            if (value[0] < 0) value[0] += bias[0];
+            if (value[1] < 0) value[1] += bias[1];
+            if (value[2] < 0) value[2] += bias[2];
+
+            positionIndex[count] = value[0];
+            texcoordIndex[count] = value[1];
+            normalIndex[count] = value[2];
+            ++count;
+        }
+
+        if (count < 3)
+            return;
+
+        GroupOBJ& group = currentGroup();
+        IndexedMesh& mesh = group.mesh;
+        beginRun(group);
+
+        auto emit_corner = [&](size_t corner)
+        {
+            u32 position = u32(positionIndex[corner]);
+            u32 texcoord = u32(texcoordIndex[corner]);
+            u32 normal = u32(normalIndex[corner]);
+
+            if (texcoord != 0 && texcoord > texcoords.size())
+                texcoord = 0;
+            if (normal != 0 && normal > normals.size())
+                normal = 0;
+
+            const u32 newIndex = u32(mesh.vertices.size());
+            bool created = false;
+            const u32 index = m_weld.findOrInsert(position, texcoord, normal, m_smoothing_group, newIndex, created);
+            if (created)
+            {
+                mesh.vertices.emplace_back();
+                Vertex& vertex = mesh.vertices.back();
+
+                if (position > 0 && position <= positions.size())
+                {
+                    const float32x3& src = positions[position - 1];
+                    vertex.position = src;
+
+                    float32x3& lo = mesh.boundingBox.corner[0];
+                    float32x3& hi = mesh.boundingBox.corner[1];
+                    if (src.x < lo.x) lo.x = src.x;
+                    if (src.y < lo.y) lo.y = src.y;
+                    if (src.z < lo.z) lo.z = src.z;
+                    if (src.x > hi.x) hi.x = src.x;
+                    if (src.y > hi.y) hi.y = src.y;
+                    if (src.z > hi.z) hi.z = src.z;
+                }
+
+                if (texcoord)
+                {
+                    vertex.texcoord = texcoords[texcoord - 1];
+                    // OBJ UVs are bottom-left origin → Vulkan/glTF top-left (V down).
+                    vertex.texcoord.y = 1.0f - vertex.texcoord.y;
+                }
+
+                if (normal)
+                {
+                    // File vn is outward; winding remap does not flip it.
+                    vertex.normal = normals[normal - 1];
+                }
+
+                group.srcPosition.push_back(position);
+            }
+
+            mesh.indices.push_back(index);
+        };
+
+        auto emit_triangle = [&](size_t i0, size_t i1, size_t i2)
+        {
+            // Z-reflect already yields CW front faces — keep file corner order.
+            emit_corner(i0);
+            emit_corner(i1);
+            emit_corner(i2);
+        };
+
+        if (count == 3)
+        {
+            emit_triangle(0, 1, 2);
+        }
+        else if (count == 4)
+        {
+            const float32x3& p0 = positions[positionIndex[0] - 1];
+            const float32x3& p1 = positions[positionIndex[1] - 1];
+            const float32x3& p2 = positions[positionIndex[2] - 1];
+            const float32x3& p3 = positions[positionIndex[3] - 1];
+
+            const float32x3 e02 = p0 - p2;
+            const float32x3 e13 = p1 - p3;
+
+            if (square(e02) < square(e13))
+            {
+                emit_triangle(0, 1, 2);
+                emit_triangle(0, 2, 3);
+            }
+            else
+            {
+                emit_triangle(0, 1, 3);
+                emit_triangle(1, 2, 3);
+            }
+        }
+        else
+        {
+            const std::vector<uint32_t> indices = triangulatePolygon(positions, positionIndex, count);
+
+            if (indices.empty())
+            {
+                for (size_t i = 0; i < count - 2; ++i)
+                    emit_triangle(0, i + 1, i + 2);
+            }
+            else
+            {
+                for (size_t i = 0; i < indices.size(); i += 3)
+                    emit_triangle(indices[i], indices[i + 1], indices[i + 2]);
+            }
+        }
+    }
+
+    void ReaderOBJ::parseCommand(std::string_view line)
+    {
+        std::vector<std::string_view> tokens;
+        size_t first = 0;
+        while (first < line.size())
+        {
+            size_t second = line.find_first_of(" \t", first);
+            if (second == std::string_view::npos)
+                second = line.size();
+            if (first < second)
+                tokens.emplace_back(line.data() + first, second - first);
+            if (second >= line.size())
+                break;
             first = second + 1;
         }
+
+        if (tokens.empty())
+            return;
+
+        const std::string_view id = tokens[0];
+        const std::string_view* data = tokens.data() + 1;
+        const size_t count = tokens.size() - 1;
+
+        if (id == "mtllib")
+            parse_mtllib(data, count);
+        else if (id == "usemtl")
+            parse_usemtl(data, count);
+        else if (id == "o")
+            parse_o(data, count);
+        else if (id == "g")
+            parse_g(data, count);
+        else if (id == "s")
+            parse_s(data, count);
     }
 
     void ReaderOBJ::parse_mtl(const std::string_view& s)
@@ -650,63 +1045,6 @@ namespace mango::import3d
         }
     }
 
-    void ReaderOBJ::parse_v(const std::string_view* tokens, size_t count)
-    {
-        if (count < 3)
-            return;
-
-        const float x = parseFloat(tokens[0]);
-        const float y = parseFloat(tokens[1]);
-        const float z = parseFloat(tokens[2]);
-
-        positions.emplace_back(x, y, -z);
-
-        if (count >= 6)
-        {
-            const float r = parseFloat(tokens[3]);
-            const float g = parseFloat(tokens[4]);
-            const float b = parseFloat(tokens[5]);
-
-            if (!has_vertex_colors)
-            {
-                has_vertex_colors = true;
-                colors.resize(positions.size() - 1, float32x4(1.0f, 1.0f, 1.0f, 1.0f));
-            }
-
-            colors.emplace_back(r, g, b, 1.0f);
-        }
-        else if (has_vertex_colors)
-        {
-            colors.emplace_back(1.0f, 1.0f, 1.0f, 1.0f);
-        }
-    }
-
-    void ReaderOBJ::parse_vn(const std::string_view* tokens, size_t count)
-    {
-        float32x3 value = parse_float32x3(tokens, count);
-        normals.push_back(float32x3(value.x, value.y, -value.z));
-    }
-
-    void ReaderOBJ::parse_vt(const std::string_view* tokens, size_t count)
-    {
-        if (count < 2 || count > 3)
-        {
-            // error
-        }
-
-        float value[3];
-
-        value[2] = 0.0;
-
-        for (size_t i = 0; i < count; ++i)
-        {
-            value[i] = parseFloat(tokens[i]);
-        }
-
-        //printf("vt %f %f %f\n", value[0], value[1], value[2]);
-        texcoords.emplace_back(value[0], value[1]);
-    }
-
     void ReaderOBJ::parse_mtllib(const std::string_view* tokens, size_t count)
     {
         if (count < 1)
@@ -754,7 +1092,10 @@ namespace mango::import3d
 
         ObjectOBJ object;
         object.name = std::string(tokens[0]);
-        m_objects.push_back(object);
+        m_objects.push_back(std::move(object));
+        m_object = u32(m_objects.size() - 1);
+        m_group = ~0u;
+        m_weld.clear();
     }
 
     void ReaderOBJ::parse_g(const std::string_view* tokens, size_t count)
@@ -765,11 +1106,14 @@ namespace mango::import3d
             return;
         }
 
-        ObjectOBJ& object = getCurrentObject();
+        ObjectOBJ& object = currentObject();
 
         GroupOBJ group;
         group.name = std::string(tokens[0]);
-        object.groups.push_back(group);
+        group.mesh.flags = Vertex::Position | Vertex::Normal | Vertex::Texcoord;
+        object.groups.push_back(std::move(group));
+        m_group = u32(object.groups.size() - 1);
+        m_weld.clear();
     }
 
     void ReaderOBJ::parse_s(const std::string_view* tokens, size_t count)
@@ -786,118 +1130,6 @@ namespace mango::import3d
         else
         {
             m_smoothing_group = u32(parseInt(tokens[0]));
-        }
-    }
-
-    void ReaderOBJ::parse_f(const std::string_view* tokens, size_t count)
-    {
-        constexpr size_t maxVertexPerFace = 128;
-
-        if (count < 3 || count > maxVertexPerFace)
-        {
-            // error
-            return;
-        }
-
-        s32 positionIndex[maxVertexPerFace];
-        s32 texcoordIndex[maxVertexPerFace];
-        s32 normalIndex[maxVertexPerFace];
-
-        const s32 bias[3] =
-        {
-            s32(positions.size() + 1),
-            s32(texcoords.size() + 1),
-            s32(normals.size() + 1),
-        };
-
-        for (size_t i = 0; i < count; ++i)
-        {
-            // "pos"
-            // "pos/tex"
-            // "pos/tex/nrm"
-            // "pos//nrm"
-            std::string_view s = tokens[i];
-
-            int value[3] = { 0, 0, 0 };
-
-            parseFaceCorner(s, value);
-
-            // negative indices start from the last element
-            if (value[0] < 0) value[0] += bias[0];
-            if (value[1] < 0) value[1] += bias[1];
-            if (value[2] < 0) value[2] += bias[2];
-
-            positionIndex[i] = value[0];
-            texcoordIndex[i] = value[1];
-            normalIndex[i] = value[2];
-        }
-
-        GroupOBJ& group = getCurrentGroup();
-
-        auto& faces = group.faces;
-
-        auto emit_triangle = [&](size_t i0, size_t i1, size_t i2)
-        {
-            FaceOBJ face;
-
-            face.smoothing_group = m_smoothing_group;
-            face.material = m_face_material;
-
-            // Z-reflect already yields CW front faces — keep file corner order.
-            face.vertex[0].position = positionIndex[i0];
-            face.vertex[0].texcoord = texcoordIndex[i0];
-            face.vertex[0].normal   = normalIndex[i0];
-
-            face.vertex[1].position = positionIndex[i1];
-            face.vertex[1].texcoord = texcoordIndex[i1];
-            face.vertex[1].normal   = normalIndex[i1];
-
-            face.vertex[2].position = positionIndex[i2];
-            face.vertex[2].texcoord = texcoordIndex[i2];
-            face.vertex[2].normal   = normalIndex[i2];
-
-            faces.push_back(face);
-        };
-
-        if (count == 3)
-        {
-            emit_triangle(0, 1, 2);
-        }
-        else if (count == 4)
-        {
-            const float32x3& p0 = positions[positionIndex[0] - 1];
-            const float32x3& p1 = positions[positionIndex[1] - 1];
-            const float32x3& p2 = positions[positionIndex[2] - 1];
-            const float32x3& p3 = positions[positionIndex[3] - 1];
-
-            const float32x3 e02 = p0 - p2;
-            const float32x3 e13 = p1 - p3;
-
-            if (square(e02) < square(e13))
-            {
-                emit_triangle(0, 1, 2);
-                emit_triangle(0, 2, 3);
-            }
-            else
-            {
-                emit_triangle(0, 1, 3);
-                emit_triangle(1, 2, 3);
-            }
-        }
-        else
-        {
-            const std::vector<uint32_t> indices = triangulatePolygon(positions, positionIndex, count);
-
-            if (indices.empty())
-            {
-                for (size_t i = 0; i < count - 2; ++i)
-                    emit_triangle(0, i + 1, i + 2);
-            }
-            else
-            {
-                for (size_t i = 0; i < indices.size(); i += 3)
-                    emit_triangle(indices[i], indices[i + 1], indices[i + 2]);
-            }
         }
     }
 
@@ -1029,88 +1261,26 @@ namespace mango::import3d
         }
 
         u64 time2 = mango::Time::ms();
+        u64 tangent_us = 0;
 
         printLine("Objects: {}", reader.m_objects.size());
 
-        for (const auto& object : reader.m_objects)
+        for (auto& object : reader.m_objects)
         {
-            for (const auto& group : object.groups)
+            for (auto& group : object.groups)
             {
-                std::unique_ptr<IndexedMesh> ptr = std::make_unique<IndexedMesh>();
-                IndexedMesh& mesh = *ptr;
-
-                mesh.flags = Vertex::Position | Vertex::Normal | Vertex::Texcoord;
+                reader.closeRun(group);
+                IndexedMesh& mesh = group.mesh;
 
                 if (reader.has_vertex_colors)
-                    mesh.flags |= Vertex::Color;
-
-                std::unordered_map<CornerKey, u32, CornerHash> unique;
-
-                for (const FaceOBJ& face : group.faces)
                 {
-                    for (int i = 0; i < 3; ++i)
+                    mesh.flags |= Vertex::Color;
+                    const size_t n = std::min(mesh.vertices.size(), group.srcPosition.size());
+                    for (size_t i = 0; i < n; ++i)
                     {
-                        u32 index;
-
-                        CornerKey key { face.vertex[i], face.smoothing_group };
-
-                        auto it = unique.find(key);
-                        if (it != unique.end())
-                        {
-                            index = it->second;
-                        }
-                        else
-                        {
-                            index = u32(mesh.vertices.size());
-                            unique[key] = index;
-
-                            Vertex vertex;
-
-                            u32 positionIndex = face.vertex[i].position;
-                            u32 texcoordIndex = face.vertex[i].texcoord;
-                            u32 normalIndex = face.vertex[i].normal;
-
-                            if (positionIndex > reader.positions.size())
-                            {
-                                //printLine("positionIndex: {} > {}", positionIndex, reader.positions.size());
-                            }
-
-                            if (texcoordIndex != 0 && texcoordIndex > reader.texcoords.size())
-                            {
-                                //printLine("texcoordIndex: {} > {}", texcoordIndex, reader.texcoords.size());
-                                texcoordIndex = 0;
-                            }
-
-                            if (normalIndex != 0 && normalIndex > reader.normals.size())
-                            {
-                                //printLine("normalIndex: {} > {}", normalIndex, reader.normals.size());
-                                normalIndex = 0;
-                            }
-
-                            vertex.position = reader.positions[positionIndex - 1];
-
-                            mesh.boundingBox.extend(vertex.position);
-
-                            if (reader.has_vertex_colors && positionIndex > 0 && positionIndex <= reader.colors.size())
-                                vertex.color = reader.colors[positionIndex - 1];
-
-                            if (texcoordIndex)
-                            {
-                                vertex.texcoord = reader.texcoords[texcoordIndex - 1];
-                                // OBJ UVs are bottom-left origin → Vulkan/glTF top-left (V down).
-                                vertex.texcoord.y = 1.0f - vertex.texcoord.y;
-                            }
-
-                            if (normalIndex)
-                            {
-                                // File vn is outward; winding remap does not flip it.
-                                vertex.normal = reader.normals[normalIndex - 1];
-                            }
-
-                            mesh.vertices.push_back(vertex);
-                        }
-
-                        mesh.indices.push_back(index);
+                        const u32 positionIndex = group.srcPosition[i];
+                        if (positionIndex > 0 && positionIndex <= reader.colors.size())
+                            mesh.vertices[i].color = reader.colors[positionIndex - 1];
                     }
                 }
 
@@ -1158,61 +1328,11 @@ namespace mango::import3d
                     }
                 }
 
-                Mesh trimesh;
-                trimesh.flags = mesh.flags;
+                const u64 tangent0 = mango::Time::us();
+                mesh.computeTangents();
+                tangent_us += mango::Time::us() - tangent0;
 
-                for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3)
-                {
-                    Triangle triangle;
-
-                    triangle.vertex[0] = mesh.vertices[mesh.indices[i + 0]];
-                    triangle.vertex[1] = mesh.vertices[mesh.indices[i + 1]];
-                    triangle.vertex[2] = mesh.vertices[mesh.indices[i + 2]];
-
-                    trimesh.triangles.push_back(triangle);
-                }
-
-                trimesh.computeTangents();
-
-                for (size_t f = 0; f < trimesh.triangles.size(); ++f)
-                {
-                    const Triangle& triangle = trimesh.triangles[f];
-
-                    for (int i = 0; i < 3; ++i)
-                        mesh.vertices[mesh.indices[f * 3 + u32(i)]] = triangle.vertex[i];
-                }
-
-                mesh.flags = trimesh.flags;
-
-                if (!group.faces.empty())
-                {
-                    size_t runStart = 0;
-                    u32 material = group.faces[0].material;
-
-                    for (size_t f = 1; f <= group.faces.size(); ++f)
-                    {
-                        if (f == group.faces.size() || group.faces[f].material != material)
-                        {
-                            Primitive primitive;
-
-                            primitive.type = Primitive::Type::TriangleList;
-                            primitive.start = u32(runStart * 3);
-                            primitive.count = u32((f - runStart) * 3);
-                            primitive.base = 0;
-                            primitive.material = material;
-
-                            mesh.primitives.push_back(primitive);
-
-                            if (f < group.faces.size())
-                            {
-                                runStart = f;
-                                material = group.faces[f].material;
-                            }
-                        }
-                    }
-                }
-
-                ptr = std::make_unique<IndexedMesh>(std::move(mesh));
+                auto ptr = std::make_unique<IndexedMesh>(std::move(mesh));
 
                 Node node;
 
@@ -1238,7 +1358,7 @@ namespace mango::import3d
 
         printLine(Print::Verbose, "Reading: {} ms", time1 - time0);
         printLine(Print::Verbose, "Textures: {} ms", time2 - time1);
-        printLine(Print::Verbose, "Conversion: {} ms", time3 - time2);
+        printLine(Print::Verbose, "Finish: {} ms (tangents {} ms)", time3 - time2, tangent_us / 1000);
     }
 
 } // namespace mango::import3d
