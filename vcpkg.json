@@ -19,8 +19,7 @@
                 "zstd",
                 "isal",
                 "lz4",
-                "bzip2",
-                "simdjson"
+                "bzip2"
             ]
         },
         "image": {

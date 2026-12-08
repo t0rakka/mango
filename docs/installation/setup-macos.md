@@ -4,7 +4,7 @@
 
 ## Dependencies
 
-    brew install fmt zlib libdeflate zstd lcms2 jpeg-xl openjpeg webp libavif libheif libraw isa-l lz4 bzip2 freetype harfbuzz simdjson libjpeg-turbo libpng
+    brew install fmt zlib libdeflate zstd lcms2 jpeg-xl openjpeg webp libavif libheif libraw isa-l lz4 bzip2 freetype harfbuzz libjpeg-turbo libpng
 
 For **JPEG XR** (`.jxr`), Homebrew no longer ships libjxr — see [manual builds on the hub page](setup.md#jpeg-xr-libjxr).
 

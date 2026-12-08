@@ -75,8 +75,14 @@ ImportGLTF::ImportGLTF(const filesystem::Path& path, const std::string& filename
     resources->files.push_back(std::make_shared<filesystem::File>(path, filename));
     const filesystem::File& file = *resources->files.back();
 
-    fastgltf::GltfDataBuffer dataBuffer = *fastgltf::GltfDataBuffer::FromBytes(
+    auto loaded = fastgltf::GltfDataBuffer::FromBytes(
         reinterpret_cast<const std::byte*>(file.data()), file.size());
+    if (!loaded)
+    {
+        printLine(Print::Error, "Failed to read glTF: {}", fastgltf::getErrorMessage(loaded.error()).data());
+        return;
+    }
+    fastgltf::GltfDataBuffer dataBuffer = std::move(loaded.get());
 
     // --------------------------------------------------------------------------
     // parse
@@ -123,7 +129,6 @@ ImportGLTF::ImportGLTF(const filesystem::Path& path, const std::string& filename
 
     auto options = fastgltf::Options::None;
 
-    options |= fastgltf::Options::DontRequireValidAssetMember;
     options |= fastgltf::Options::AllowDouble;
     //options |= fastgltf::Options::GenerateMeshIndices; // broken - don't use
     //options |= fastgltf::Options::LoadGLBBuffers;
@@ -158,10 +163,16 @@ ImportGLTF::ImportGLTF(const filesystem::Path& path, const std::string& filename
             },
             [&] (const fastgltf::sources::URI& source)
             {
-                std::string filename = std::string(source.uri.path().begin(), source.uri.path().end());
+                const auto pathView = source.uri->path();
+                std::string filename(pathView.begin(), pathView.end());
 
                 auto file = std::make_shared<filesystem::File>(path, filename);
                 ConstMemory memory = *file;
+                if (source.fileByteOffset > 0 && source.fileByteOffset < memory.size)
+                {
+                    memory.address += source.fileByteOffset;
+                    memory.size -= source.fileByteOffset;
+                }
                 buffers.push_back(memory);
                 resources->files.push_back(std::move(file));
 
@@ -224,7 +235,7 @@ ImportGLTF::ImportGLTF(const filesystem::Path& path, const std::string& filename
 
     auto extensionFromMime = [](fastgltf::MimeType mime) -> std::string
     {
-        return mimeToExtension(fastgltf::getMimeTypeString(mime));
+        return mimeToExtension(fastgltf::internal::getMimeTypeString(mime));
     };
 
     images.reserve(asset.images.size());
@@ -244,7 +255,8 @@ ImportGLTF::ImportGLTF(const filesystem::Path& path, const std::string& filename
             },
             [&] (const fastgltf::sources::URI& uri)
             {
-                const std::string filename(uri.uri.path().begin(), uri.uri.path().end());
+                const auto pathView = uri.uri->path();
+                const std::string filename(pathView.begin(), pathView.end());
                 const std::string ext = extensionFromMime(uri.mimeType);
                 source = ImageSource::fromFile(filename, ext, source.name);
                 printLine(Print::Verbose, "  URI: \"{}\"", filename);

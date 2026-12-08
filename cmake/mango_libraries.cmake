@@ -363,9 +363,38 @@ endif ()
 
 # ------------------------------------------------------------------------------
 # mango-import3d
+#
+# fastgltf 1.0.2, simdjson 5.3.0, and simdutf 9.3.3 are vendored. simdjson and
+# simdutf are the upstream release amalgamations (one header and one source).
+#
+# Why these are not packages:
+# fastgltf 1.0.2 needs simdjson >= 5.0 (it writes JSON through simdjson::builder,
+# added in 4.0, and maps files with padded_memory_map, added in 4.4) and
+# simdutf >= 9.0. Ubuntu 24.04, which Linux CI installs from, ships simdjson
+# 3.6.4. Against that, the parser compiles and the exporter and file mapping
+# do not: the types are absent, so this is not a slower version of the same
+# code. Ubuntu 26.04 is 4.2.4 and still has no padded_memory_map. The vcpkg
+# baseline pinned in vcpkg.json is 4.6.6, short of 5.0. Arch and Homebrew are
+# new enough. apt is not, so a required package does not exist for every
+# platform we build.
+#
+# FetchContent was the other option and was rejected. Configure would need
+# GitHub whenever the cache is cold. That is the same class of failure as a
+# submodule nobody initialized, which this tree already refuses. The
+# amalgamations have no CMake of their own to keep configured.
 # ------------------------------------------------------------------------------
 
 if (BUILD_IMPORT3D)
+
+    # Object libraries, not members of MANGO_LIBRARY_TARGETS: they are absorbed
+    # into mango-import3d, and mango_apply_isa_to_target must not see them.
+    add_library(mango-simdjson OBJECT ${EXTERNAL_SIMDJSON})
+    target_include_directories(mango-simdjson PUBLIC "${EXTERNAL_SOURCE_DIR}/simdjson")
+    set_target_properties(mango-simdjson PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+    add_library(mango-simdutf OBJECT ${EXTERNAL_SIMDUTF})
+    target_include_directories(mango-simdutf PUBLIC "${EXTERNAL_SOURCE_DIR}/simdutf")
+    set_target_properties(mango-simdutf PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
     add_library(mango-import3d
         ${IMPORT3D_HEADERS}
@@ -378,6 +407,7 @@ if (BUILD_IMPORT3D)
     mango_set_library_properties(mango-import3d)
     mango_apply_shared_config(mango-import3d)
     target_link_libraries(mango-import3d PUBLIC mango-core mango-image)
+    target_link_libraries(mango-import3d PRIVATE mango-simdjson mango-simdutf)
     target_include_directories(mango-import3d PRIVATE "${EXTERNAL_SOURCE_DIR}/fastgltf/include")
 
 endif ()

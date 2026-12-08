@@ -1204,16 +1204,38 @@ endif ()
 set(EXTERNAL_IMPORT3D
     ${EXTERNAL_SOURCE_DIR}/fastgltf/include/fastgltf/base64.hpp
     ${EXTERNAL_SOURCE_DIR}/fastgltf/include/fastgltf/core.hpp
+    ${EXTERNAL_SOURCE_DIR}/fastgltf/include/fastgltf/crc32.hpp
+    ${EXTERNAL_SOURCE_DIR}/fastgltf/include/fastgltf/error.hpp
+    ${EXTERNAL_SOURCE_DIR}/fastgltf/include/fastgltf/exporter.hpp
+    ${EXTERNAL_SOURCE_DIR}/fastgltf/include/fastgltf/glb.hpp
     ${EXTERNAL_SOURCE_DIR}/fastgltf/include/fastgltf/math.hpp
+    ${EXTERNAL_SOURCE_DIR}/fastgltf/include/fastgltf/parser.hpp
     ${EXTERNAL_SOURCE_DIR}/fastgltf/include/fastgltf/tools.hpp
     ${EXTERNAL_SOURCE_DIR}/fastgltf/include/fastgltf/types.hpp
+    ${EXTERNAL_SOURCE_DIR}/fastgltf/include/fastgltf/uri.hpp
     ${EXTERNAL_SOURCE_DIR}/fastgltf/include/fastgltf/util.hpp
 
     ${EXTERNAL_SOURCE_DIR}/fastgltf/src/base64.cpp
-    ${EXTERNAL_SOURCE_DIR}/fastgltf/src/fastgltf.cpp
+    ${EXTERNAL_SOURCE_DIR}/fastgltf/src/crc32.cpp
+    ${EXTERNAL_SOURCE_DIR}/fastgltf/src/exporter.cpp
     ${EXTERNAL_SOURCE_DIR}/fastgltf/src/io.cpp
+    ${EXTERNAL_SOURCE_DIR}/fastgltf/src/parser.cpp
+    ${EXTERNAL_SOURCE_DIR}/fastgltf/src/uri.cpp
+    ${EXTERNAL_SOURCE_DIR}/fastgltf/src/validate.cpp
 
     ${EXTERNAL_SOURCE_DIR}/earcut/earcut.hpp
+)
+
+# Release amalgamations. Compiled as object libraries so mango's /arch and -m
+# flags never reach them: simdjson picks an implementation at runtime, and an
+# AVX flag on simdjson.cpp would bake that ISA into the fallback.
+set(EXTERNAL_SIMDJSON
+    ${EXTERNAL_SOURCE_DIR}/simdjson/simdjson.h
+    ${EXTERNAL_SOURCE_DIR}/simdjson/simdjson.cpp
+)
+set(EXTERNAL_SIMDUTF
+    ${EXTERNAL_SOURCE_DIR}/simdutf/simdutf.h
+    ${EXTERNAL_SOURCE_DIR}/simdutf/simdutf.cpp
 )
 
 SOURCE_GROUP("external/aes"         FILES ${EXTERNAL_AES})
@@ -1238,6 +1260,8 @@ if (IMAGE_FORMAT_KTX2)
     SOURCE_GROUP("external/basisu"      FILES ${EXTERNAL_BASISU})
 endif ()
 SOURCE_GROUP("external/import3d"    FILES ${EXTERNAL_IMPORT3D})
+SOURCE_GROUP("external/simdjson"    FILES ${EXTERNAL_SIMDJSON})
+SOURCE_GROUP("external/simdutf"     FILES ${EXTERNAL_SIMDUTF})
 
 mango_probe_image_format_dependencies()
 mango_probe_font_dependencies()
