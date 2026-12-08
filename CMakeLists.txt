@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.19)
 project(mango
-        VERSION 3.14.1
+        VERSION 3.15.0
         DESCRIPTION "C++ Graphics Library for the NÖRDS"
         LANGUAGES CXX C)
 
@@ -11,8 +11,9 @@ project(mango
 include(CMakeDependentOption)
 
 # Top-level detection (PROJECT_IS_TOP_LEVEL needs CMake 3.21). Examples, tools, tests,
-# OpenGL, Import3D, Vulkan and the install rules are on by default only at top level;
-# a parent project turns on what it needs. BUILD_SHARED_LIBS is the consumer's choice.
+# window, OpenGL, Import3D, Vulkan and the install rules are on by default only at
+# top level; a parent project turns on what it needs. BUILD_SHARED_LIBS is the
+# consumer's choice.
 if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set(MANGO_IS_TOP_LEVEL ON)
 else ()
@@ -28,7 +29,7 @@ endif ()
 # MANGO_BUILD_<name> once, unless that is already set (a fresh -DMANGO_BUILD_<name> wins),
 # and the old cache entry is removed.
 if (MANGO_IS_TOP_LEVEL)
-    foreach (_name IN ITEMS OPENGL VULKAN IMPORT3D EXAMPLES TOOLS TESTS)
+    foreach (_name IN ITEMS WINDOW OPENGL VULKAN IMPORT3D EXAMPLES TOOLS TESTS)
         if (DEFINED CACHE{BUILD_${_name}})
             if (NOT DEFINED CACHE{MANGO_BUILD_${_name}})
                 set(MANGO_BUILD_${_name} "${BUILD_${_name}}" CACHE BOOL "Build ${_name} support")
@@ -41,38 +42,54 @@ if (MANGO_IS_TOP_LEVEL)
     endforeach ()
 endif ()
 
-OPTION(MANGO_BUILD_OPENGL   "Build OpenGL support"                       ${MANGO_IS_TOP_LEVEL})
-OPTION(MANGO_BUILD_VULKAN   "Build Vulkan support (windowing, swapchain, fonts; includes the codec)" ${MANGO_IS_TOP_LEVEL})
-OPTION(MANGO_BUILD_VULKAN_CODEC "Build the window-free Vulkan codec library (mango-vulkan-codec); MANGO_BUILD_VULKAN builds it too" OFF)
-OPTION(MANGO_BUILD_IMPORT3D "Build Import3D support"                     ${MANGO_IS_TOP_LEVEL})
-OPTION(MANGO_BUILD_EXAMPLES "Build examples"                             ${MANGO_IS_TOP_LEVEL})
-OPTION(MANGO_BUILD_TOOLS    "Build tools"                                ${MANGO_IS_TOP_LEVEL})
-OPTION(MANGO_BUILD_TESTS    "Build tests"                                ${MANGO_IS_TOP_LEVEL})
-OPTION(MANGO_INSTALL        "Generate install and export rules"          ${MANGO_IS_TOP_LEVEL})
+OPTION(MANGO_BUILD_WINDOW   "Build mango-window (OpenGL and Vulkan presentation)" ${MANGO_IS_TOP_LEVEL})
+OPTION(MANGO_BUILD_OPENGL   "Build OpenGL support"                  ${MANGO_IS_TOP_LEVEL})
+OPTION(MANGO_BUILD_VULKAN   "Build the mango-vulkan library"        ${MANGO_IS_TOP_LEVEL})
+OPTION(MANGO_BUILD_IMPORT3D "Build Import3D support"                ${MANGO_IS_TOP_LEVEL})
+OPTION(MANGO_BUILD_EXAMPLES "Build examples"                        ${MANGO_IS_TOP_LEVEL})
+OPTION(MANGO_BUILD_TOOLS    "Build tools"                           ${MANGO_IS_TOP_LEVEL})
+OPTION(MANGO_BUILD_TESTS    "Build tests"                           ${MANGO_IS_TOP_LEVEL})
+OPTION(MANGO_INSTALL        "Generate install and export rules"     ${MANGO_IS_TOP_LEVEL})
 
-# The Vulkan header the codec library includes and the target it takes the include path
+# The Vulkan header mango-vulkan includes and the target it takes the include path
 # and link from, for example <volk.h> and volk in an application that loads Vulkan itself
-# (VK_NO_PROTOTYPES). A parent's normal variables win.
+# (VK_NO_PROTOTYPES). A parent's normal variables win. Custom headers require
+# MANGO_BUILD_WINDOW OFF (windowing uses the Vulkan prototypes).
 if (NOT DEFINED MANGO_VULKAN_HEADER)
-    set(MANGO_VULKAN_HEADER "<vulkan/vulkan.h>" CACHE STRING "Vulkan header included by mango-vulkan-codec")
+    set(MANGO_VULKAN_HEADER "<vulkan/vulkan.h>" CACHE STRING "Vulkan header included by mango-vulkan")
 endif ()
 if (NOT DEFINED MANGO_VULKAN_TARGET)
-    set(MANGO_VULKAN_TARGET "Vulkan::Vulkan" CACHE STRING "Vulkan target linked by mango-vulkan-codec")
+    set(MANGO_VULKAN_TARGET "Vulkan::Vulkan" CACHE STRING "Vulkan target linked by mango-vulkan")
 endif ()
 
 # OFF: the application compiles VMA_IMPLEMENTATION and provides vk_mem_alloc.h through
 # the GPUOpen::VulkanMemoryAllocator target (any VMA 3.x with the functions mango calls).
 # Static builds only.
-OPTION(MANGO_VMA_IMPLEMENTATION "Compile the vendored VMA implementation into mango-vulkan-codec" ON)
-
-# Window-free Vulkan codecs: on when asked for, and with MANGO_BUILD_VULKAN (mango-vulkan links them).
-set(BUILD_VULKAN_CODEC ${MANGO_BUILD_VULKAN_CODEC})
+OPTION(MANGO_VMA_IMPLEMENTATION "Compile the vendored VMA implementation into mango-vulkan" ON)
 
 # The rest of this file reads BUILD_<name> as plain variables set from the MANGO_ options,
 # so a parent's own BUILD_TESTS does not leak in.
-foreach (_name IN ITEMS OPENGL VULKAN IMPORT3D EXAMPLES TOOLS TESTS)
+foreach (_name IN ITEMS WINDOW OPENGL VULKAN IMPORT3D EXAMPLES TOOLS TESTS)
     set(BUILD_${_name} ${MANGO_BUILD_${_name}})
 endforeach ()
+
+# Compatibility: MANGO_ENABLE_VULKAN_WINDOW mapped to MANGO_BUILD_WINDOW.
+if (DEFINED CACHE{MANGO_ENABLE_VULKAN_WINDOW})
+    message(DEPRECATION "MANGO_ENABLE_VULKAN_WINDOW is removed; use MANGO_BUILD_WINDOW")
+    if (NOT MANGO_ENABLE_VULKAN_WINDOW)
+        set(BUILD_WINDOW OFF)
+        set(MANGO_BUILD_WINDOW OFF CACHE BOOL "Build mango-window (OpenGL and Vulkan presentation)" FORCE)
+    endif ()
+    unset(MANGO_ENABLE_VULKAN_WINDOW CACHE)
+endif ()
+
+# Compatibility: the old mango-vulkan-codec option mapped to headless mango-vulkan.
+if (DEFINED MANGO_BUILD_VULKAN_CODEC AND MANGO_BUILD_VULKAN_CODEC AND NOT BUILD_VULKAN)
+    message(DEPRECATION "MANGO_BUILD_VULKAN_CODEC is removed; use MANGO_BUILD_VULKAN=ON and MANGO_BUILD_WINDOW=OFF")
+    set(BUILD_VULKAN ON)
+    set(BUILD_WINDOW OFF)
+    set(MANGO_BUILD_WINDOW OFF CACHE BOOL "Build mango-window (OpenGL and Vulkan presentation)" FORCE)
+endif ()
 
 # Window system backends (Linux). All compiled and linked together so the active
 # backend is chosen at runtime via the WindowSystem enum; toggle one off to drop
@@ -169,9 +186,9 @@ if (MANGO_IS_TOP_LEVEL)
     option(BUILD_ALL            "Build everything"                          OFF)
 endif ()
 if (MANGO_IS_TOP_LEVEL AND BUILD_ALL)
+    set(BUILD_WINDOW      ON)
     set(BUILD_OPENGL      ON)
     set(BUILD_VULKAN      ON)
-    set(BUILD_VULKAN_CODEC ON)
     set(BUILD_IMPORT3D    ON)
     set(BUILD_EXAMPLES    ON)
     set(BUILD_TOOLS       ON)
@@ -183,19 +200,13 @@ if (MANGO_IS_TOP_LEVEL)
     option(BUILD_MINIMAL        "Minimal build"                             OFF)
 endif ()
 if (MANGO_IS_TOP_LEVEL AND BUILD_MINIMAL)
+    set(BUILD_WINDOW     OFF)
     set(BUILD_OPENGL     OFF)
     set(BUILD_VULKAN     OFF)
-    set(BUILD_VULKAN_CODEC OFF)
     set(BUILD_IMPORT3D   OFF)
     set(BUILD_EXAMPLES   OFF)
     set(BUILD_TOOLS      OFF)
     set(BUILD_TESTS      OFF)
-endif ()
-
-if (BUILD_OPENGL OR BUILD_VULKAN)
-    set(BUILD_MANGO_WINDOW ON)
-else ()
-    set(BUILD_MANGO_WINDOW OFF)
 endif ()
 
 # Option to enable every Intel ISA extension
@@ -227,14 +238,14 @@ if (EMSCRIPTEN)
     set(CMAKE_OSX_SYSROOT "" CACHE PATH "" FORCE)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "" CACHE STRING "" FORCE)
 
+    if (BUILD_WINDOW)
+        set(BUILD_WINDOW OFF)
+    endif ()
     if (BUILD_OPENGL)
         set(BUILD_OPENGL OFF)
     endif ()
     if (BUILD_VULKAN)
         set(BUILD_VULKAN OFF)
-    endif ()
-    if (BUILD_VULKAN_CODEC)
-        set(BUILD_VULKAN_CODEC OFF)
     endif ()
     if (BUILD_IMPORT3D)
         set(BUILD_IMPORT3D OFF)
@@ -293,6 +304,11 @@ endif ()
 
 find_package(Threads)
 
+if (BUILD_OPENGL AND NOT BUILD_WINDOW)
+    message("    OpenGL: needs MANGO_BUILD_WINDOW, disabling")
+    set(BUILD_OPENGL OFF)
+endif ()
+
 if (BUILD_OPENGL)
     if (WIN32)
         set(OpenGL_GL_PREFERENCE LEGACY)
@@ -306,15 +322,14 @@ if (BUILD_OPENGL)
     endif ()
 endif ()
 
-if (BUILD_VULKAN)
-    set(BUILD_VULKAN_CODEC ON)
-    # mango-vulkan creates its own instance and calls the Vulkan prototypes.
+if (BUILD_VULKAN AND BUILD_WINDOW)
+    # Windowing creates an instance and calls the Vulkan prototypes.
     if (NOT MANGO_VULKAN_HEADER STREQUAL "<vulkan/vulkan.h>")
-        message(FATAL_ERROR "MANGO_VULKAN_HEADER ${MANGO_VULKAN_HEADER} needs MANGO_BUILD_VULKAN OFF: only mango-vulkan-codec supports another Vulkan header")
+        message(FATAL_ERROR "MANGO_VULKAN_HEADER ${MANGO_VULKAN_HEADER} needs MANGO_BUILD_WINDOW OFF")
     endif ()
 endif ()
 
-if (BUILD_VULKAN OR BUILD_VULKAN_CODEC)
+if (BUILD_VULKAN)
     # A Vulkan header or target chosen by the parent is a requirement, not a preference.
     if (NOT MANGO_VULKAN_TARGET STREQUAL "Vulkan::Vulkan")
         if (NOT TARGET ${MANGO_VULKAN_TARGET})
@@ -331,7 +346,6 @@ if (BUILD_VULKAN OR BUILD_VULKAN_CODEC)
             endif ()
             message("    Vulkan: not found, disabling Vulkan support")
             set(BUILD_VULKAN OFF)
-            set(BUILD_VULKAN_CODEC OFF)
         endif ()
     endif ()
 endif ()
@@ -431,7 +445,7 @@ set(MANGO_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/include/mango")
 set(MANGO_SOURCE_DIR  "${CMAKE_CURRENT_SOURCE_DIR}/source/mango")
 
 # Linux window backends: enabled by default, soft-disable when dev packages are missing.
-if (UNIX AND NOT APPLE AND NOT EMSCRIPTEN AND BUILD_MANGO_WINDOW)
+if (UNIX AND NOT APPLE AND NOT EMSCRIPTEN AND BUILD_WINDOW)
     if (ENABLE_XLIB)
         find_package(X11)
         if (NOT X11_FOUND)
@@ -493,7 +507,7 @@ if (UNIX AND NOT APPLE AND NOT EMSCRIPTEN AND BUILD_MANGO_WINDOW)
     endif ()
 endif ()
 
-if (BUILD_MANGO_WINDOW)
+if (BUILD_WINDOW)
 
     if (NOT EMSCRIPTEN)
 
@@ -641,18 +655,20 @@ if (BUILD_OPENGL)
 
 endif ()
 
-if (BUILD_VULKAN_CODEC)
+if (BUILD_VULKAN)
 
-    set(VULKAN_CODEC_HEADERS
+    # Always: device-level codecs, FontRenderer, and helpers (no window system).
+    set(VULKAN_HEADERS
         ${MANGO_INCLUDE_DIR}/vulkan/allocator.hpp
         ${MANGO_INCLUDE_DIR}/vulkan/compiler.hpp
+        ${MANGO_INCLUDE_DIR}/vulkan/font.hpp
         ${MANGO_INCLUDE_DIR}/vulkan/staging_arena.hpp
         ${MANGO_INCLUDE_DIR}/vulkan/texture_compressor.hpp
         ${MANGO_INCLUDE_DIR}/vulkan/texture_decoder.hpp
         ${MANGO_INCLUDE_DIR}/vulkan/vulkan_api.hpp
     )
 
-    set(VULKAN_CODEC_SOURCES
+    set(VULKAN_SOURCES
         ${MANGO_SOURCE_DIR}/vulkan/allocator.cpp
         ${MANGO_SOURCE_DIR}/vulkan/compiler.cpp
         ${MANGO_SOURCE_DIR}/vulkan/jpeg_compute.cpp
@@ -672,25 +688,27 @@ if (BUILD_VULKAN_CODEC)
         ${MANGO_SOURCE_DIR}/vulkan/compress/etc2_a1_compute.cpp
         ${MANGO_SOURCE_DIR}/vulkan/compress/etc2_compute.cpp
         ${MANGO_SOURCE_DIR}/vulkan/compress/etc2_rgba_compute.cpp
+
+        ${MANGO_SOURCE_DIR}/vulkan/font/font.cpp
+        ${MANGO_SOURCE_DIR}/vulkan/font/glyph.cpp
+        ${MANGO_SOURCE_DIR}/vulkan/font/layout.cpp
+        ${MANGO_SOURCE_DIR}/vulkan/font/shaders.cpp
+        ${MANGO_SOURCE_DIR}/vulkan/font/shape.cpp
     )
 
-endif ()
+    # Opt-in: mango-window context, swapchain, and surface helpers.
+    if (BUILD_WINDOW AND NOT EMSCRIPTEN)
 
-if (BUILD_VULKAN)
+        list(APPEND VULKAN_HEADERS
+            ${MANGO_INCLUDE_DIR}/vulkan/colorspace.hpp
+            ${MANGO_INCLUDE_DIR}/vulkan/context.hpp
+            ${MANGO_INCLUDE_DIR}/vulkan/framebuffer.hpp
+            ${MANGO_INCLUDE_DIR}/vulkan/render_target.hpp
+            ${MANGO_INCLUDE_DIR}/vulkan/swapchain.hpp
+            ${MANGO_INCLUDE_DIR}/vulkan/vulkan.hpp
+        )
 
-    set(VULKAN_HEADERS
-        ${MANGO_INCLUDE_DIR}/vulkan/colorspace.hpp
-        ${MANGO_INCLUDE_DIR}/vulkan/context.hpp
-        ${MANGO_INCLUDE_DIR}/vulkan/font.hpp
-        ${MANGO_INCLUDE_DIR}/vulkan/framebuffer.hpp
-        ${MANGO_INCLUDE_DIR}/vulkan/render_target.hpp
-        ${MANGO_INCLUDE_DIR}/vulkan/swapchain.hpp
-        ${MANGO_INCLUDE_DIR}/vulkan/vulkan.hpp
-    )
-
-    if (NOT EMSCRIPTEN)
-
-        set(VULKAN_SOURCES
+        list(APPEND VULKAN_SOURCES
             ${MANGO_SOURCE_DIR}/vulkan/colorspace.cpp
             ${MANGO_SOURCE_DIR}/vulkan/context.cpp
             ${MANGO_SOURCE_DIR}/vulkan/framebuffer.cpp
@@ -704,12 +722,6 @@ if (BUILD_VULKAN)
             ${MANGO_SOURCE_DIR}/vulkan/window_surface_win32.cpp
             ${MANGO_SOURCE_DIR}/vulkan/window_surface_xcb.cpp
             ${MANGO_SOURCE_DIR}/vulkan/window_surface_xlib.cpp
-
-            ${MANGO_SOURCE_DIR}/vulkan/font/font.cpp
-            ${MANGO_SOURCE_DIR}/vulkan/font/glyph.cpp
-            ${MANGO_SOURCE_DIR}/vulkan/font/layout.cpp
-            ${MANGO_SOURCE_DIR}/vulkan/font/shaders.cpp
-            ${MANGO_SOURCE_DIR}/vulkan/font/shape.cpp
         )
 
     endif ()
@@ -1363,7 +1375,7 @@ SOURCE_GROUP("include/math"         FILES ${MATH_HEADERS})
 SOURCE_GROUP("include/simd"         FILES ${SIMD_HEADERS})
 SOURCE_GROUP("include/window"       FILES ${WINDOW_HEADERS})
 SOURCE_GROUP("include/opengl"       FILES ${OPENGL_HEADERS})
-SOURCE_GROUP("include/vulkan"       FILES ${VULKAN_HEADERS} ${VULKAN_CODEC_HEADERS})
+SOURCE_GROUP("include/vulkan"       FILES ${VULKAN_HEADERS})
 SOURCE_GROUP("include/import3d"     FILES ${IMPORT3D_HEADERS})
 
 SOURCE_GROUP("source/core"          FILES ${CORE_SOURCES})
@@ -1373,7 +1385,7 @@ SOURCE_GROUP("source/jpeg"          FILES ${JPEG_SOURCES})
 SOURCE_GROUP("source/math"          FILES ${MATH_SOURCES})
 SOURCE_GROUP("source/window"        FILES ${WINDOW_SOURCES})
 SOURCE_GROUP("source/opengl"        FILES ${OPENGL_SOURCES})
-SOURCE_GROUP("source/vulkan"        FILES ${VULKAN_SOURCES} ${VULKAN_CODEC_SOURCES})
+SOURCE_GROUP("source/vulkan"        FILES ${VULKAN_SOURCES})
 SOURCE_GROUP("source/import3d"      FILES ${IMPORT3D_SOURCES})
 
 # ------------------------------------------------------------------------------
@@ -1413,7 +1425,7 @@ mango_configure_isa()
 # details
 # ------------------------------------------------------------------------------
 
-if (BUILD_MANGO_WINDOW)
+if (BUILD_WINDOW)
     set(_mango_window_systems)
     if (WIN32 OR CYGWIN)
         list(APPEND _mango_window_systems "Win32")
@@ -1446,6 +1458,11 @@ endif ()
 
 if (BUILD_VULKAN)
     message("[Vulkan]")
+    if (BUILD_WINDOW)
+        message("    Windowing:       ON")
+    else ()
+        message("    Windowing:       OFF")
+    endif ()
     if (MANGO_HAS_FREETYPE)
         message("    FontRenderer:    FreeType")
     else ()
@@ -1458,6 +1475,9 @@ if (BUILD_VULKAN)
     elseif (LIBRARY_FREETYPE AND MANGO_HAS_FREETYPE)
         message("    Text shaping:    disabled (LIBRARY_HARFBUZZ=OFF)")
     endif ()
+    message("    MANGO_VULKAN_HEADER:      " ${MANGO_VULKAN_HEADER})
+    message("    MANGO_VULKAN_TARGET:      " ${MANGO_VULKAN_TARGET})
+    message("    MANGO_VMA_IMPLEMENTATION: " ${MANGO_VMA_IMPLEMENTATION})
 endif ()
 
 list(POP_BACK CMAKE_MESSAGE_INDENT)
@@ -1467,20 +1487,14 @@ list(POP_BACK CMAKE_MESSAGE_INDENT)
 # ------------------------------------------------------------------------------
 
 message("[Build Options]")
-message("    BUILD_OPENGL:       " ${BUILD_OPENGL})
-message("    BUILD_VULKAN:       " ${BUILD_VULKAN})
-message("    BUILD_VULKAN_CODEC: " ${BUILD_VULKAN_CODEC})
-message("    BUILD_IMPORT3D:     " ${BUILD_IMPORT3D})
-message("    BUILD_EXAMPLES:     " ${BUILD_EXAMPLES})
-message("    BUILD_TOOLS:        " ${BUILD_TOOLS})
-message("    BUILD_TESTS:        " ${BUILD_TESTS})
-
-if (BUILD_VULKAN_CODEC)
-    message("[Vulkan Codec]")
-    message("    MANGO_VULKAN_HEADER:      " ${MANGO_VULKAN_HEADER})
-    message("    MANGO_VULKAN_TARGET:      " ${MANGO_VULKAN_TARGET})
-    message("    MANGO_VMA_IMPLEMENTATION: " ${MANGO_VMA_IMPLEMENTATION})
-endif ()
+message("    BUILD_WINDOW:             " ${BUILD_WINDOW})
+message("    BUILD_OPENGL:             " ${BUILD_OPENGL})
+message("    BUILD_VULKAN:             " ${BUILD_VULKAN})
+message("    BUILD_IMPORT3D:           " ${BUILD_IMPORT3D})
+message("    BUILD_EXAMPLES:           " ${BUILD_EXAMPLES})
+message("    BUILD_TOOLS:              " ${BUILD_TOOLS})
+message("    BUILD_TESTS:              " ${BUILD_TESTS})
+message("    MANGO_INSTALL:            " ${MANGO_INSTALL})
 
 # ------------------------------------------------------------------------------
 # install
@@ -1523,7 +1537,7 @@ if (MANGO_INSTALL)
     )
 
     # configure and install config file
-    if (BUILD_VULKAN_CODEC AND NOT BUILD_SHARED_LIBS)
+    if (BUILD_VULKAN AND NOT BUILD_SHARED_LIBS)
         set(MANGO_EXPORT_GLSLANG ON)
     else ()
         set(MANGO_EXPORT_GLSLANG OFF)

@@ -131,7 +131,7 @@ endif ()
 # mango-window
 # ------------------------------------------------------------------------------
 
-if (BUILD_MANGO_WINDOW AND NOT EMSCRIPTEN)
+if (BUILD_WINDOW AND NOT EMSCRIPTEN)
 
     set(MANGO_WINDOW_SOURCES
         ${WINDOW_HEADERS}
@@ -192,7 +192,7 @@ if (BUILD_OPENGL)
     mango_set_library_properties(mango-opengl)
     mango_apply_shared_config(mango-opengl)
 
-    if (BUILD_MANGO_WINDOW)
+    if (BUILD_WINDOW)
         target_link_libraries(mango-opengl PUBLIC mango-window mango-image)
     else ()
         target_link_libraries(mango-opengl PUBLIC mango-core mango-image)
@@ -231,78 +231,7 @@ if (BUILD_OPENGL)
 endif ()
 
 # ------------------------------------------------------------------------------
-# mango-vulkan-codec: device-level GPU codecs, no window system
-# ------------------------------------------------------------------------------
-
-if (BUILD_VULKAN_CODEC)
-
-    add_library(mango-vulkan-codec ${VULKAN_CODEC_HEADERS} ${VULKAN_CODEC_SOURCES})
-    add_library(mango::vulkan-codec ALIAS mango-vulkan-codec)
-    list(APPEND MANGO_LIBRARY_TARGETS mango-vulkan-codec)
-
-    mango_set_library_properties(mango-vulkan-codec)
-    mango_apply_shared_config(mango-vulkan-codec)
-    if (MANGO_VMA_IMPLEMENTATION)
-        target_include_directories(mango-vulkan-codec PRIVATE
-            "${EXTERNAL_SOURCE_DIR}/vma"
-        )
-    else ()
-        # The application's VMA: its vk_mem_alloc.h, its VMA_IMPLEMENTATION.
-        if (BUILD_SHARED_LIBS)
-            message(FATAL_ERROR "MANGO_VMA_IMPLEMENTATION OFF needs BUILD_SHARED_LIBS OFF: a shared mango-vulkan-codec would leave the vma* functions undefined")
-        endif ()
-        if (NOT TARGET GPUOpen::VulkanMemoryAllocator)
-            find_package(VulkanMemoryAllocator CONFIG REQUIRED)
-        endif ()
-        target_link_libraries(mango-vulkan-codec PRIVATE $<BUILD_INTERFACE:GPUOpen::VulkanMemoryAllocator>)
-        target_compile_definitions(mango-vulkan-codec PRIVATE MANGO_VMA_EXTERNAL)
-    endif ()
-
-    target_link_libraries(mango-vulkan-codec PUBLIC mango-core mango-image)
-
-    # Public: the codec headers include the same Vulkan header as its sources.
-    if (NOT MANGO_VULKAN_HEADER STREQUAL "<vulkan/vulkan.h>")
-        target_compile_definitions(mango-vulkan-codec PUBLIC "MANGO_VULKAN_HEADER=${MANGO_VULKAN_HEADER}")
-    endif ()
-
-    if (NOT TARGET glslang::glslang)
-        find_package(glslang CONFIG REQUIRED)
-    endif ()
-    target_link_libraries(mango-vulkan-codec PRIVATE
-        glslang::glslang
-        glslang::SPIRV
-    )
-    if (TARGET glslang::glslang-default-resource-limits)
-        target_link_libraries(mango-vulkan-codec PRIVATE glslang::glslang-default-resource-limits)
-    elseif (TARGET glslang-default-resource-limits)
-        target_link_libraries(mango-vulkan-codec PRIVATE glslang-default-resource-limits)
-    elseif (TARGET glslang::ResourceLimits)
-        target_link_libraries(mango-vulkan-codec PRIVATE glslang::ResourceLimits)
-    endif ()
-
-    if (UNIX AND NOT APPLE)
-        target_link_options(mango-vulkan-codec PRIVATE "LINKER:--exclude-libs,ALL")
-        target_link_options(mango-vulkan-codec PRIVATE "$<$<CONFIG:Release>:LINKER:-s>")
-    endif ()
-
-    # Prefer the imported target so include/link usage requirements stay portable.
-    # Never put absolute vcpkg-manifest paths (under the build tree) into the
-    # install interface — CMake rejects that for exported targets.
-    if (TARGET ${MANGO_VULKAN_TARGET})
-        target_link_libraries(mango-vulkan-codec PUBLIC ${MANGO_VULKAN_TARGET})
-    elseif (Vulkan_LIBRARIES OR Vulkan_INCLUDE_DIRS)
-        foreach (_vk_inc IN LISTS Vulkan_INCLUDE_DIRS)
-            target_include_directories(mango-vulkan-codec PUBLIC "$<BUILD_INTERFACE:${_vk_inc}>")
-        endforeach ()
-        target_link_libraries(mango-vulkan-codec PUBLIC ${Vulkan_LIBRARIES})
-    else ()
-        target_link_libraries(mango-vulkan-codec PUBLIC vulkan)
-    endif ()
-
-endif ()
-
-# ------------------------------------------------------------------------------
-# mango-vulkan: window, swapchain, framebuffer, fonts; links the codec library
+# mango-vulkan: GPU codecs + FontRenderer always; window/swapchain when BUILD_WINDOW
 # ------------------------------------------------------------------------------
 
 if (BUILD_VULKAN)
@@ -313,43 +242,62 @@ if (BUILD_VULKAN)
 
     mango_set_library_properties(mango-vulkan)
     mango_apply_shared_config(mango-vulkan)
+
+    if (MANGO_VMA_IMPLEMENTATION)
+        target_include_directories(mango-vulkan PRIVATE
+            "${EXTERNAL_SOURCE_DIR}/vma"
+        )
+    else ()
+        # The application's VMA: its vk_mem_alloc.h, its VMA_IMPLEMENTATION.
+        if (BUILD_SHARED_LIBS)
+            message(FATAL_ERROR "MANGO_VMA_IMPLEMENTATION OFF needs BUILD_SHARED_LIBS OFF: a shared mango-vulkan would leave the vma* functions undefined")
+        endif ()
+        if (NOT TARGET GPUOpen::VulkanMemoryAllocator)
+            find_package(VulkanMemoryAllocator CONFIG REQUIRED)
+        endif ()
+        target_link_libraries(mango-vulkan PRIVATE $<BUILD_INTERFACE:GPUOpen::VulkanMemoryAllocator>)
+        target_compile_definitions(mango-vulkan PRIVATE MANGO_VMA_EXTERNAL)
+    endif ()
+
+    # stb_truetype fallback for FontRenderer when FreeType is unavailable.
     target_include_directories(mango-vulkan PRIVATE
-        "${EXTERNAL_SOURCE_DIR}/vma"
         "${EXTERNAL_SOURCE_DIR}/stb"
     )
 
-    if (APPLE)
-        target_sources(mango-vulkan PRIVATE
-            "${MANGO_SOURCE_DIR}/vulkan/cocoa/cocoa_vulkan_window.mm"
-        )
-    elseif (NOT EMSCRIPTEN AND NOT WIN32)
-        if (MANGO_HAS_XLIB_WINDOW)
-            target_compile_definitions(mango-vulkan PRIVATE MANGO_HAS_XLIB_WINDOW)
-        endif ()
-        if (MANGO_HAS_XCB_WINDOW)
-            target_compile_definitions(mango-vulkan PRIVATE MANGO_HAS_XCB_WINDOW)
-        endif ()
-        if (MANGO_HAS_WAYLAND_WINDOW)
-            target_compile_definitions(mango-vulkan PRIVATE MANGO_HAS_WAYLAND_WINDOW)
-            if (MANGO_HAS_LIBDECOR)
-                target_compile_definitions(mango-vulkan PRIVATE MANGO_HAS_LIBDECOR)
-            endif ()
-        endif ()
+    target_link_libraries(mango-vulkan PUBLIC mango-core mango-image)
+
+    # Public: codec headers include the same Vulkan header as the sources.
+    if (NOT MANGO_VULKAN_HEADER STREQUAL "<vulkan/vulkan.h>")
+        target_compile_definitions(mango-vulkan PUBLIC "MANGO_VULKAN_HEADER=${MANGO_VULKAN_HEADER}")
     endif ()
 
-    if (BUILD_MANGO_WINDOW)
-        target_link_libraries(mango-vulkan PUBLIC mango-window mango-vulkan-codec)
+    if (NOT TARGET glslang::glslang)
+        find_package(glslang CONFIG REQUIRED)
+    endif ()
+    target_link_libraries(mango-vulkan PRIVATE
+        glslang::glslang
+        glslang::SPIRV
+    )
+    if (TARGET glslang::glslang-default-resource-limits)
+        target_link_libraries(mango-vulkan PRIVATE glslang::glslang-default-resource-limits)
+    elseif (TARGET glslang-default-resource-limits)
+        target_link_libraries(mango-vulkan PRIVATE glslang-default-resource-limits)
+    elseif (TARGET glslang::ResourceLimits)
+        target_link_libraries(mango-vulkan PRIVATE glslang::ResourceLimits)
+    endif ()
+
+    # Prefer the imported target so include/link usage requirements stay portable.
+    # Never put absolute vcpkg-manifest paths (under the build tree) into the
+    # install interface — CMake rejects that for exported targets.
+    if (TARGET ${MANGO_VULKAN_TARGET})
+        target_link_libraries(mango-vulkan PUBLIC ${MANGO_VULKAN_TARGET})
+    elseif (Vulkan_LIBRARIES OR Vulkan_INCLUDE_DIRS)
+        foreach (_vk_inc IN LISTS Vulkan_INCLUDE_DIRS)
+            target_include_directories(mango-vulkan PUBLIC "$<BUILD_INTERFACE:${_vk_inc}>")
+        endforeach ()
+        target_link_libraries(mango-vulkan PUBLIC ${Vulkan_LIBRARIES})
     else ()
-        target_link_libraries(mango-vulkan PUBLIC mango-vulkan-codec)
-    endif ()
-
-    if (UNIX AND NOT APPLE)
-        target_link_options(mango-vulkan PRIVATE "LINKER:--exclude-libs,ALL")
-        target_link_options(mango-vulkan PRIVATE "$<$<CONFIG:Release>:LINKER:-s>")
-    endif ()
-
-    if (APPLE)
-        target_compile_definitions(mango-vulkan PRIVATE VK_USE_PLATFORM_METAL_EXT)
+        target_link_libraries(mango-vulkan PUBLIC vulkan)
     endif ()
 
     if (MANGO_HAS_FREETYPE)
@@ -357,6 +305,39 @@ if (BUILD_VULKAN)
     endif ()
     if (MANGO_HAS_HARFBUZZ)
         target_compile_definitions(mango-vulkan PRIVATE MANGO_HAS_HARFBUZZ=1)
+    endif ()
+
+    if (BUILD_WINDOW)
+        target_compile_definitions(mango-vulkan PUBLIC MANGO_BUILD_WINDOW=1)
+
+        if (APPLE)
+            target_sources(mango-vulkan PRIVATE
+                "${MANGO_SOURCE_DIR}/vulkan/cocoa/cocoa_vulkan_window.mm"
+            )
+            target_compile_definitions(mango-vulkan PRIVATE VK_USE_PLATFORM_METAL_EXT)
+        elseif (NOT EMSCRIPTEN AND NOT WIN32)
+            if (MANGO_HAS_XLIB_WINDOW)
+                target_compile_definitions(mango-vulkan PRIVATE MANGO_HAS_XLIB_WINDOW)
+            endif ()
+            if (MANGO_HAS_XCB_WINDOW)
+                target_compile_definitions(mango-vulkan PRIVATE MANGO_HAS_XCB_WINDOW)
+            endif ()
+            if (MANGO_HAS_WAYLAND_WINDOW)
+                target_compile_definitions(mango-vulkan PRIVATE MANGO_HAS_WAYLAND_WINDOW)
+                if (MANGO_HAS_LIBDECOR)
+                    target_compile_definitions(mango-vulkan PRIVATE MANGO_HAS_LIBDECOR)
+                endif ()
+            endif ()
+        endif ()
+
+        if (TARGET mango-window)
+            target_link_libraries(mango-vulkan PUBLIC mango-window)
+        endif ()
+    endif ()
+
+    if (UNIX AND NOT APPLE)
+        target_link_options(mango-vulkan PRIVATE "LINKER:--exclude-libs,ALL")
+        target_link_options(mango-vulkan PRIVATE "$<$<CONFIG:Release>:LINKER:-s>")
     endif ()
 
 endif ()
@@ -424,9 +405,6 @@ if (TARGET mango-window)
 endif ()
 if (TARGET mango-opengl)
     target_link_libraries(mango INTERFACE mango-opengl)
-endif ()
-if (TARGET mango-vulkan-codec)
-    target_link_libraries(mango INTERFACE mango-vulkan-codec)
 endif ()
 if (TARGET mango-vulkan)
     target_link_libraries(mango INTERFACE mango-vulkan)

@@ -123,7 +123,7 @@ namespace mango::vulkan
     {
         VkImageView imageView = VK_NULL_HANDLE;
         VkExtent2D extent {};
-        // Swapchain frame slot from Swapchain::frameIndex() (0 .. frames-in-flight - 1).
+        // Frames-in-flight slot (0 .. N-1), e.g. Swapchain::frameIndex() when presenting.
         u32 frameIndex = 0;
     };
 
@@ -138,7 +138,7 @@ namespace mango::vulkan
             u32 queueFamily = 0;
             Allocator* allocator = nullptr;
             // Logical device must enable shaderStorageImageReadWithoutFormat and
-            // shaderStorageImageWriteWithoutFormat (VulkanWindow does by default).
+            // shaderStorageImageWriteWithoutFormat (mango VulkanWindow does by default).
         };
 
         explicit FontRenderer(const CreateInfo& info);

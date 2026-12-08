@@ -14,7 +14,6 @@
 #include <mango/vulkan/font.hpp>
 #include <mango/vulkan/allocator.hpp>
 #include <mango/vulkan/compiler.hpp>
-#include <mango/vulkan/vulkan.hpp>
 #include <mango/core/print.hpp>
 #include <mango/core/exception.hpp>
 #include <mango/core/string.hpp>

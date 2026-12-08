@@ -29,7 +29,7 @@ if (BUILD_OPENGL)
     )
 endif ()
 
-if (BUILD_VULKAN)
+if (BUILD_VULKAN AND BUILD_WINDOW)
     add_subdirectory(vulkan)
     list(APPEND _mango_example_binary_folders
         "${CMAKE_CURRENT_BINARY_DIR}/vulkan"

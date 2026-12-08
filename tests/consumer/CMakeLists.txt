@@ -57,9 +57,10 @@ CPMAddPackage(
 add_compile_definitions(VK_NO_PROTOTYPES)
 
 # mango with its defaults as a subproject: examples, tools, tests, install rules,
-# OpenGL, Import3D and the windowed Vulkan library are off. The window-free Vulkan
-# codec library is on; it uses the glslang targets above and includes volk.h.
-set(MANGO_BUILD_VULKAN_CODEC ON CACHE BOOL "" FORCE)
+# window, OpenGL and Import3D are off. mango-vulkan is on without windowing; it
+# uses the glslang targets above and includes volk.h.
+set(MANGO_BUILD_VULKAN ON CACHE BOOL "" FORCE)
+set(MANGO_BUILD_WINDOW OFF CACHE BOOL "" FORCE)
 set(MANGO_VULKAN_HEADER "<volk.h>")
 if (NOT DEFINED MANGO_VULKAN_TARGET)
     set(MANGO_VULKAN_TARGET volk)
@@ -87,4 +88,4 @@ CPMAddPackage(
 add_subdirectory("${MANGO_ROOT_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/mango")
 
 add_executable(mango_consumer main.cpp vma.cpp)
-target_link_libraries(mango_consumer PRIVATE mango-vulkan-codec GPUOpen::VulkanMemoryAllocator)
+target_link_libraries(mango_consumer PRIVATE mango-vulkan GPUOpen::VulkanMemoryAllocator)
