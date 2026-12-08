@@ -30,6 +30,8 @@ namespace mango
 
     std::u32string utf32_from_utf8(std::string_view str);
     std::u32string utf32_from_utf8(const std::string& str);
+    // Clears dest and reuses its capacity.
+    void utf32_from_utf8(std::u32string& dest, std::string_view str);
 
     std::u16string utf16_from_utf8(std::string_view str);
     std::u16string utf16_from_utf8(const std::string& str);

@@ -19,6 +19,7 @@
 #ifdef MANGO_HAS_FREETYPE
 struct FT_Outline_;
 struct hb_font_t;
+struct hb_buffer_t;
 #endif
 
 namespace mango::font
@@ -96,6 +97,10 @@ namespace mango::font
         Hinting hinting() const;
         float pixelScale() const;
         float emPerPixel() const;
+        float pixelHeight() const
+        {
+            return m_pixel_height;
+        }
 
         float advanceWidth(u32 codepoint) const;
 
@@ -119,13 +124,18 @@ namespace mango::font
 #ifdef MANGO_HAS_HARFBUZZ
         hb_font_t* harfbuzzFont();
         void syncHarfbuzzFont();
+        hb_buffer_t* shapingBuffer();
 #endif
 
     private:
+        float m_pixel_height = 32.0f;
         Buffer m_data;
         struct FontInfo;
         std::unique_ptr<FontInfo> m_info;
     };
+
+    // Drops shaped-run cache entries owned by this face. Called from ~Face.
+    void discardShapeCache(const Face& face);
 
     void packForGpu(const GlyphOutline& outline, GlyphGpuData& gpu);
 

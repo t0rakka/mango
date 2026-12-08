@@ -4,6 +4,8 @@
 */
 #include "shape.hpp"
 
+#include <unordered_map>
+
 #ifdef MANGO_HAS_HARFBUZZ
 #include <hb.h>
 #include <hb-ft.h>
@@ -11,6 +13,106 @@
 
 namespace mango::font
 {
+
+    namespace
+    {
+
+        constexpr size_t kShapeCacheCap = 4096;
+
+        struct ShapeEntry
+        {
+            float height = 0.0f;
+            Hinting hinting = Hinting::None;
+            ShapedRun run;
+        };
+
+        struct U32Hash
+        {
+            using is_transparent = void;
+
+            size_t operator () (std::u32string_view text) const noexcept
+            {
+                size_t hash = 1469598103934665603ull;
+                for (char32_t code : text)
+                {
+                    hash ^= size_t(code);
+                    hash *= 1099511628211ull;
+                }
+                return hash;
+            }
+
+            size_t operator () (const std::u32string& text) const noexcept
+            {
+                return (*this)(std::u32string_view(text));
+            }
+        };
+
+        struct U32Equal
+        {
+            using is_transparent = void;
+
+            bool operator () (std::u32string_view a, std::u32string_view b) const noexcept
+            {
+                return a == b;
+            }
+        };
+
+        using ShapeMap = std::unordered_map<std::u32string, ShapeEntry, U32Hash, U32Equal>;
+
+        std::unordered_map<const Face*, ShapeMap> g_shape_cache;
+
+        const ShapedRun* findCachedShape(const Face& face, std::u32string_view text)
+        {
+            const auto face_it = g_shape_cache.find(&face);
+            if (face_it == g_shape_cache.end())
+            {
+                return nullptr;
+            }
+
+            const auto it = face_it->second.find(text);
+            if (it == face_it->second.end())
+            {
+                return nullptr;
+            }
+
+            if (it->second.height != face.pixelHeight() || it->second.hinting != face.hinting())
+            {
+                return nullptr;
+            }
+
+            return &it->second.run;
+        }
+
+        void storeCachedShape(const Face& face, std::u32string_view text, const ShapedRun& run)
+        {
+            ShapeMap& map = g_shape_cache[&face];
+            const auto it = map.find(text);
+            if (it != map.end())
+            {
+                it->second.height = face.pixelHeight();
+                it->second.hinting = face.hinting();
+                it->second.run = run;
+                return;
+            }
+
+            if (map.size() >= kShapeCacheCap)
+            {
+                return;
+            }
+
+            ShapeEntry entry;
+            entry.height = face.pixelHeight();
+            entry.hinting = face.hinting();
+            entry.run = run;
+            map.emplace(text, std::move(entry));
+        }
+
+    } // namespace
+
+    void discardShapeCache(const Face& face)
+    {
+        g_shape_cache.erase(&face);
+    }
 
     bool textShapingEnabled()
     {
@@ -69,12 +171,13 @@ namespace mango::font
 
             face.syncHarfbuzzFont();
             hb_font_t* hb_font = face.harfbuzzFont();
-            if (!hb_font)
+            hb_buffer_t* buffer = face.shapingBuffer();
+            if (!hb_font || !buffer)
             {
                 return shapeTextFallback(face, text);
             }
 
-            hb_buffer_t* buffer = hb_buffer_create();
+            hb_buffer_clear_contents(buffer);
             hb_buffer_add_utf32(buffer, reinterpret_cast<const uint32_t*>(text.data()),
                 int(text.size()), 0, int(text.size()));
             hb_buffer_guess_segment_properties(buffer);
@@ -109,8 +212,6 @@ namespace mango::font
                 pen_x += glyph.x_advance;
             }
 
-            hb_buffer_destroy(buffer);
-
             run.width = pen_x;
             return run;
         }
@@ -121,16 +222,24 @@ namespace mango::font
 
     ShapedRun shapeText(const Face& face, std::u32string_view text)
     {
-        if (!face)
+        if (!face || text.empty())
         {
             return {};
         }
 
+        if (const ShapedRun* cached = findCachedShape(face, text))
+        {
+            return *cached;
+        }
+
+        ShapedRun run;
 #ifdef MANGO_HAS_HARFBUZZ
-        return shapeTextHarfbuzz(const_cast<Face&>(face), text);
+        run = shapeTextHarfbuzz(const_cast<Face&>(face), text);
 #else
-        return shapeTextFallback(face, text);
+        run = shapeTextFallback(face, text);
 #endif
+        storeCachedShape(face, text, run);
+        return run;
     }
 
 } // namespace mango::font

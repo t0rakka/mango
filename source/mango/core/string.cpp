@@ -240,10 +240,11 @@ namespace mango
         return is_utf8(std::string_view(source));
     }
 
-    std::u32string utf32_from_utf8(std::string_view source)
+    void utf32_from_utf8(std::u32string& dest, std::string_view source)
     {
-        std::u32string s;
-        StringBuilder<char32_t, 256, 1> sb(s);
+        dest.clear();
+        dest.reserve(source.size());
+        StringBuilder<char32_t, 256, 1> sb(dest);
 
         utf8_decode_view(source, [&](char32_t code)
         {
@@ -252,6 +253,12 @@ namespace mango
         });
 
         sb.flush();
+    }
+
+    std::u32string utf32_from_utf8(std::string_view source)
+    {
+        std::u32string s;
+        utf32_from_utf8(s, source);
         return s;
     }
 

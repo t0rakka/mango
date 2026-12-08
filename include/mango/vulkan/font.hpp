@@ -17,6 +17,10 @@
         renderer.encode(commandBuffer, { .imageView = targetView, .extent = extent, .frameIndex = frameIndex });
         // Multiple encode() calls per beginFrame() are supported (e.g. layered UI:
         // quads then fonts per window). Each encode uses a distinct upload slot.
+        //
+        // Keep one pixel height and hinting for a batch of draw() calls. Repeated
+        // strings are shaped once and reused. One encode() per beginFrame() is enough
+        // unless later text must composite above other draws.
 */
 #pragma once
 

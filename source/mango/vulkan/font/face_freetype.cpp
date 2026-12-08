@@ -144,9 +144,12 @@ namespace mango::font
     {
         FT_Face face = nullptr;
         float pixel_height = 32.0f;
+        bool size_valid = false;
         Hinting hinting = Hinting::None;
 #ifdef MANGO_HAS_HARFBUZZ
         hb_font_t* hb_font = nullptr;
+        hb_buffer_t* hb_buffer = nullptr;
+        bool hb_dirty = true;
 #endif
     };
 
@@ -154,9 +157,16 @@ namespace mango::font
 
     Face::~Face()
     {
+        discardShapeCache(*this);
         if (m_info)
         {
 #ifdef MANGO_HAS_HARFBUZZ
+            if (m_info->hb_buffer)
+            {
+                hb_buffer_destroy(m_info->hb_buffer);
+                m_info->hb_buffer = nullptr;
+            }
+
             if (m_info->hb_font)
             {
                 hb_font_destroy(m_info->hb_font);
@@ -198,7 +208,9 @@ namespace mango::font
         descent = m_info->face->descender;
         line_gap = m_info->face->height - (ascent - descent);
 
-        m_info->pixel_height = 32.0f;
+        m_pixel_height = 32.0f;
+        m_info->pixel_height = m_pixel_height;
+        m_info->size_valid = true;
         updatePixelScale(m_info->face, m_info->pixel_height, scale);
         return true;
     }
@@ -232,13 +244,15 @@ namespace mango::font
 
     void Face::setHinting(Hinting hinting)
     {
-        if (!m_info)
+        if (!m_info || m_info->hinting == hinting)
         {
             return;
         }
 
         m_info->hinting = hinting;
-        setPixelHeight(m_info->pixel_height);
+#ifdef MANGO_HAS_HARFBUZZ
+        m_info->hb_dirty = true;
+#endif
     }
 
     Hinting Face::hinting() const
@@ -253,8 +267,19 @@ namespace mango::font
             return;
         }
 
-        m_info->pixel_height = std::max(1.0f, pixel_height);
-        updatePixelScale(m_info->face, m_info->pixel_height, scale);
+        const float height = std::max(1.0f, pixel_height);
+        if (m_info->size_valid && m_info->pixel_height == height)
+        {
+            return;
+        }
+
+        m_pixel_height = height;
+        m_info->pixel_height = height;
+        m_info->size_valid = true;
+        updatePixelScale(m_info->face, height, scale);
+#ifdef MANGO_HAS_HARFBUZZ
+        m_info->hb_dirty = true;
+#endif
     }
 
     float Face::pixelScale() const
@@ -384,14 +409,33 @@ namespace mango::font
     void Face::syncHarfbuzzFont()
     {
         hb_font_t* font = harfbuzzFont();
-        if (!font)
+        if (!font || !m_info->hb_dirty)
         {
             return;
         }
 
+        // hb_ft_font_changed drops HarfBuzz's glyph cache and makes the next
+        // shape reload every advance from FreeType. Only after a real size
+        // or hinting change.
         const HintLoadFlags flags = loadFlagsFor(m_info->hinting);
         hb_ft_font_set_load_flags(font, flags.shape);
         hb_ft_font_changed(font);
+        m_info->hb_dirty = false;
+    }
+
+    hb_buffer_t* Face::shapingBuffer()
+    {
+        if (!m_info)
+        {
+            return nullptr;
+        }
+
+        if (!m_info->hb_buffer)
+        {
+            m_info->hb_buffer = hb_buffer_create();
+        }
+
+        return m_info->hb_buffer;
     }
 
 #endif

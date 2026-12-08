@@ -28,93 +28,156 @@ namespace mango::font
             return run.width;
         }
 
-        ShapedRun shapeLine(const Face& face, const std::u32string& text)
+        char32_t clusterCodepoint(std::u32string_view text, u32 cluster)
         {
-            return shapeText(face, text);
+            return cluster < text.size() ? text[cluster] : 0;
         }
 
-        std::vector<std::u32string> breakLines(const Face& face, const std::u32string& codepoints,
-                                                      float max_width, bool word_wrap)
+        // One HarfBuzz run for the whole segment, then wrap on its advances.
+        void layoutSegment(LayoutResult& result, const Face& face, std::u32string_view segment,
+            float origin_x, float max_width, bool word_wrap, vulkan::TextAlign align,
+            float line_height, float bottom, bool clip, bool& truncated,
+            float& y, float& max_line_width)
         {
-            std::vector<std::u32string> lines;
-            std::u32string current_line;
-
-            auto flush = [&]()
+            if (segment.empty())
             {
-                if (!current_line.empty())
-                {
-                    lines.push_back(current_line);
-                    current_line.clear();
-                }
-            };
-
-            size_t i = 0;
-            while (i < codepoints.size())
-            {
-                char32_t cp = codepoints[i];
-
-                if (cp == U'\n')
-                {
-                    flush();
-                    ++i;
-                    continue;
-                }
-
-                if (!word_wrap || max_width <= 0.0f)
-                {
-                    current_line.push_back(cp);
-                    ++i;
-                    continue;
-                }
-
-                std::u32string trial = current_line;
-                trial.push_back(cp);
-
-                float width = measureShapedWidth(shapeLine(face, trial));
-                if (width <= max_width || trial.size() <= 1)
-                {
-                    current_line = std::move(trial);
-                    ++i;
-                    continue;
-                }
-
-                if (current_line.empty())
-                {
-                    current_line.push_back(cp);
-                    flush();
-                    ++i;
-                    continue;
-                }
-
-                size_t break_at = current_line.size();
-                for (size_t j = current_line.size(); j > 0; --j)
-                {
-                    if (isBreakable(current_line[j - 1]))
-                    {
-                        break_at = j;
-                        break;
-                    }
-                }
-
-                if (break_at == current_line.size())
-                {
-                    break_at = current_line.size() > 1 ? current_line.size() - 1 : 1;
-                }
-
-                std::u32string next_line(current_line.begin() + ptrdiff_t(break_at), current_line.end());
-                current_line.erase(current_line.begin() + ptrdiff_t(break_at), current_line.end());
-
-                while (!next_line.empty() && isWhitespace(next_line.front()))
-                {
-                    next_line.erase(next_line.begin());
-                }
-
-                flush();
-                current_line = std::move(next_line);
+                return;
             }
 
-            flush();
-            return lines;
+            const ShapedRun shaped = shapeText(face, segment);
+            const u32 count = u32(shaped.glyphs.size());
+            if (count == 0)
+            {
+                return;
+            }
+
+            struct Slice
+            {
+                u32 begin = 0;
+                u32 end = 0;
+                float width = 0.0f;
+            };
+
+            std::vector<Slice> slices;
+            if (!word_wrap || max_width <= 0.0f)
+            {
+                slices.push_back({ 0, count, shaped.width });
+            }
+            else
+            {
+                u32 i = 0;
+                while (i < count)
+                {
+                    while (i < count && isWhitespace(clusterCodepoint(segment, shaped.glyphs[i].cluster)))
+                    {
+                        const u32 cluster = shaped.glyphs[i].cluster;
+                        while (i < count && shaped.glyphs[i].cluster == cluster)
+                        {
+                            ++i;
+                        }
+                    }
+
+                    if (i >= count)
+                    {
+                        break;
+                    }
+
+                    const u32 line_begin = i;
+                    float width = 0.0f;
+                    u32 break_end = i;
+                    float break_width = 0.0f;
+                    bool overflow = false;
+
+                    while (i < count)
+                    {
+                        const u32 cluster = shaped.glyphs[i].cluster;
+                        u32 next = i;
+                        float cluster_width = 0.0f;
+                        while (next < count && shaped.glyphs[next].cluster == cluster)
+                        {
+                            cluster_width += shaped.glyphs[next].x_advance;
+                            ++next;
+                        }
+
+                        if (i != line_begin && width + cluster_width > max_width)
+                        {
+                            overflow = true;
+                            break;
+                        }
+
+                        width += cluster_width;
+                        i = next;
+                        if (isBreakable(clusterCodepoint(segment, cluster)))
+                        {
+                            break_end = i;
+                            break_width = width;
+                        }
+
+                        if (width > max_width)
+                        {
+                            break;
+                        }
+                    }
+
+                    u32 line_end = i;
+                    float line_width = width;
+                    if (overflow && break_end > line_begin)
+                    {
+                        line_end = break_end;
+                        line_width = break_width;
+                        i = break_end;
+                    }
+
+                    if (line_end > line_begin)
+                    {
+                        slices.push_back({ line_begin, line_end, line_width });
+                    }
+                }
+            }
+
+            for (const Slice& slice : slices)
+            {
+                if (clip && y > bottom)
+                {
+                    truncated = true;
+                    return;
+                }
+
+                LayoutLine line;
+                line.width = slice.width;
+                line.glyphs.reserve(slice.end - slice.begin);
+
+                float pen_x = origin_x;
+                switch (align)
+                {
+                    case vulkan::TextAlign::Center:
+                        pen_x = origin_x + (max_width - line.width) * 0.5f;
+                        break;
+                    case vulkan::TextAlign::Right:
+                        pen_x = origin_x + max_width - line.width;
+                        break;
+                    case vulkan::TextAlign::Left:
+                    default:
+                        break;
+                }
+
+                float cursor_x = pen_x;
+                for (u32 g = slice.begin; g < slice.end; ++g)
+                {
+                    const ShapedGlyph& glyph = shaped.glyphs[g];
+                    PositionedGlyph pg;
+                    pg.glyph_index = glyph.glyph_index;
+                    pg.codepoint = u32(clusterCodepoint(segment, glyph.cluster));
+                    pg.x = cursor_x + glyph.x_offset;
+                    pg.y = y + glyph.y_offset;
+                    line.glyphs.push_back(pg);
+                    cursor_x += glyph.x_advance;
+                }
+
+                max_line_width = std::max(max_line_width, line.width);
+                result.lines.push_back(std::move(line));
+                y += line_height;
+            }
         }
 
     } // namespace
@@ -131,56 +194,30 @@ namespace mango::font
         LayoutResult result;
 
         const float line_height = face.lineHeightPixels() * style.lineSpacing;
-
-        auto lines = breakLines(face, codepoints, bounds.size.x, style.wordWrap);
-
         float max_width = 0.0f;
         float y = bounds.position.y + face.ascenderPixels();
+        const float bottom = bounds.position.y + bounds.size.y;
+        const bool clip = style.overflow == vulkan::TextOverflow::Clip;
+        bool truncated = false;
 
-        for (const std::u32string& line_cps : lines)
+        size_t begin = 0;
+        while (begin <= codepoints.size() && !truncated)
         {
-            if (style.overflow == vulkan::TextOverflow::Clip && y > bounds.position.y + bounds.size.y)
+            const size_t newline = codepoints.find(U'\n', begin);
+            const size_t end = newline == std::u32string::npos ? codepoints.size() : newline;
+            const std::u32string_view segment(codepoints.data() + begin, end - begin);
+            layoutSegment(result, face, segment, bounds.position.x, bounds.size.x, style.wordWrap,
+                style.align, line_height, bottom, clip, truncated, y, max_width);
+
+            if (newline == std::u32string::npos)
             {
-                result.metrics.truncated = true;
                 break;
             }
 
-            LayoutLine line;
-            float pen_x = bounds.position.x;
-            const ShapedRun shaped = shapeLine(face, line_cps);
-            line.width = shaped.width;
-
-            switch (style.align)
-            {
-                case vulkan::TextAlign::Center:
-                    pen_x = bounds.position.x + (bounds.size.x - line.width) * 0.5f;
-                    break;
-                case vulkan::TextAlign::Right:
-                    pen_x = bounds.position.x + bounds.size.x - line.width;
-                    break;
-                case vulkan::TextAlign::Left:
-                default:
-                    break;
-            }
-
-            float cursor_x = pen_x;
-            for (const ShapedGlyph& glyph : shaped.glyphs)
-            {
-                PositionedGlyph pg;
-                pg.glyph_index = glyph.glyph_index;
-                pg.codepoint = glyph.cluster < line_cps.size() ? u32(line_cps[glyph.cluster]) : 0;
-                pg.x = cursor_x + glyph.x_offset;
-                pg.y = y + glyph.y_offset;
-                line.glyphs.push_back(pg);
-
-                cursor_x += glyph.x_advance;
-            }
-
-            max_width = std::max(max_width, line.width);
-            result.lines.push_back(std::move(line));
-            y += line_height;
+            begin = newline + 1;
         }
 
+        result.metrics.truncated = truncated;
         result.metrics.width = max_width;
         result.metrics.lineCount = u32(result.lines.size());
         result.metrics.height = result.lines.empty() ? 0.0f : (y - bounds.position.y - face.ascenderPixels() + line_height);

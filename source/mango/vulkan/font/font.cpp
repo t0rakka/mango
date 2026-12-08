@@ -1498,7 +1498,7 @@ namespace mango::vulkan
             return;
         }
 
-        m_impl->utf32Scratch = utf32_from_utf8(utf8);
+        utf32_from_utf8(m_impl->utf32Scratch, utf8);
         m_impl->queueGlyphsForLine(font.index, x, y, m_impl->utf32Scratch, style.color, style.pixelHeight,
             style.stemDarkening, style.hinting);
     }
@@ -1528,7 +1528,7 @@ namespace mango::vulkan
             return;
         }
 
-        m_impl->utf32Scratch = utf32_from_utf8(utf8);
+        utf32_from_utf8(m_impl->utf32Scratch, utf8);
         const float h = effectivePixelHeight(*slot, style.pixelHeight);
         const font::Hinting fontHinting = toFontHinting(style.hinting);
         m_impl->withFaceAtHeight(font.index, h, fontHinting, [&](font::Face& face, float height)
@@ -1557,7 +1557,7 @@ namespace mango::vulkan
 
         const float h = effectivePixelHeight(*slot, style.pixelHeight);
         const font::Hinting fontHinting = toFontHinting(style.hinting);
-        m_impl->utf32Scratch = utf32_from_utf8(utf8);
+        utf32_from_utf8(m_impl->utf32Scratch, utf8);
         m_impl->withFaceAtHeight(font.index, h, fontHinting, [&](font::Face& face, float pixelHeight)
         {
             const font::LayoutResult layout = font::layoutParagraph(face, bounds, m_impl->utf32Scratch, style);

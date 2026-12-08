@@ -5,6 +5,8 @@
 #define STB_TRUETYPE_IMPLEMENTATION
 #include <stb_truetype.h>
 
+#include <algorithm>
+
 #include <mango/filesystem/filesystem.hpp>
 
 #include "font_internal.hpp"
@@ -20,7 +22,11 @@ namespace mango::font
     static_assert(sizeof(StbVertex) == sizeof(stbtt_vertex));
 
     Face::Face() = default;
-    Face::~Face() = default;
+
+    Face::~Face()
+    {
+        discardShapeCache(*this);
+    }
 
     bool Face::load(ConstMemory memory)
     {
@@ -40,7 +46,8 @@ namespace mango::font
         }
 
         stbtt_GetFontVMetrics(&m_info->info, &ascent, &descent, &line_gap);
-        scale = stbtt_ScaleForPixelHeight(&m_info->info, 32.0f);
+        m_pixel_height = 32.0f;
+        scale = stbtt_ScaleForPixelHeight(&m_info->info, m_pixel_height);
         return true;
     }
 
@@ -78,7 +85,14 @@ namespace mango::font
             return;
         }
 
-        scale = stbtt_ScaleForPixelHeight(&m_info->info, pixel_height);
+        const float height = std::max(1.0f, pixel_height);
+        if (height == m_pixel_height)
+        {
+            return;
+        }
+
+        m_pixel_height = height;
+        scale = stbtt_ScaleForPixelHeight(&m_info->info, height);
     }
 
     void Face::setHinting(Hinting)
