@@ -1067,6 +1067,8 @@ if (LIBRARY_LZMA)
         ${EXTERNAL_SOURCE_DIR}/lzma/Lzma2Dec.h
         ${EXTERNAL_SOURCE_DIR}/lzma/Lzma2Enc.h
         ${EXTERNAL_SOURCE_DIR}/lzma/LzmaDec.h
+        ${EXTERNAL_SOURCE_DIR}/lzma/MtCoder.h
+        ${EXTERNAL_SOURCE_DIR}/lzma/MtDec.h
         ${EXTERNAL_SOURCE_DIR}/lzma/LzmaEnc.h
         ${EXTERNAL_SOURCE_DIR}/lzma/LzmaLib.h
         ${EXTERNAL_SOURCE_DIR}/lzma/Ppmd.h
@@ -1082,6 +1084,9 @@ if (LIBRARY_LZMA)
         ${EXTERNAL_SOURCE_DIR}/lzma/Lzma2Dec.c
         ${EXTERNAL_SOURCE_DIR}/lzma/Lzma2Enc.c
         ${EXTERNAL_SOURCE_DIR}/lzma/LzmaDec.c
+        ${EXTERNAL_SOURCE_DIR}/lzma/MtCoder.c
+        ${EXTERNAL_SOURCE_DIR}/lzma/MtDec.c
+        ${EXTERNAL_SOURCE_DIR}/lzma/7zStream.c
         ${EXTERNAL_SOURCE_DIR}/lzma/LzmaEnc.c
         ${EXTERNAL_SOURCE_DIR}/lzma/LzmaLib.c
         ${EXTERNAL_SOURCE_DIR}/lzma/Ppmd7.c

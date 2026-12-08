@@ -1,3 +1,4 @@
+// mangofix: include the system <zstd.h>. The error returns free packing and the output buffer; the upstream gotos leaked both. Upstream has not moved since 2018-06-17.
 /** \file
     \brief Zpng - Experimental Lossless Image Compressor
     \copyright Copyright (c) 2018 Christopher A. Taylor.  All rights reserved.

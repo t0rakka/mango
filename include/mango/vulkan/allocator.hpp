@@ -15,7 +15,7 @@
 // convenience API. The typedefs are identical to VMA's, so include order with
 // <vk_mem_alloc.h> does not matter.
 //
-// mango vendors VMA 3.4.0 (source/external/vma). With MANGO_VMA_IMPLEMENTATION OFF the
+// mango vendors VMA 3.5.0 (source/external/vma). With MANGO_VMA_IMPLEMENTATION OFF the
 // application compiles VMA_IMPLEMENTATION itself and provides <vk_mem_alloc.h>; mango is
 // compiled against that header, which can be any VMA 3.x with the functions mango calls.
 VK_DEFINE_HANDLE(VmaAllocator)
