@@ -232,7 +232,7 @@ namespace mango
     Compressor getCompressor(const std::string& name);
 
     // -----------------------------------------------------------------------
-    // packbits decompressor (old school)
+    // packbits decompressor
     // -----------------------------------------------------------------------
 
     bool packbits_decompress(Memory output, ConstMemory input);
