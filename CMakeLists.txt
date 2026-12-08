@@ -1058,6 +1058,7 @@ set(EXTERNAL_GOOGLE
 if (LIBRARY_LZMA)
     set(EXTERNAL_LZMA
         ${EXTERNAL_SOURCE_DIR}/lzma/7zTypes.h
+        ${EXTERNAL_SOURCE_DIR}/lzma/7zWindows.h
         ${EXTERNAL_SOURCE_DIR}/lzma/Alloc.h
         ${EXTERNAL_SOURCE_DIR}/lzma/Compiler.h
         ${EXTERNAL_SOURCE_DIR}/lzma/CpuArch.h
