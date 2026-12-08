@@ -17,52 +17,21 @@ namespace
     using mango::u8;
     using mango::u32;
 
-    /*
-        WARNING!
-        StringBuilder eliminates small-string construction overhead when
-        the string is constructed one element at a time. A small temporary
-        buffer is filled and flushed so that string does not have to
-        continuously grow it's capacity. The constructed string is not
-        a member so that optimizing compilers can utilize NRVO.
-
-        Guardband is utilized so that insertions do not have to be checked
-        individually and the loops can be unrolled. This requires intimate
-        knowledge of the decoder feeding the buffer. Incorrectly configured
-        guardband WILL cause buffer overflow; handle this code with care.
-    */
-    template <typename T, int SIZE, int GUARDBAND>
-    struct StringBuilder
+    // Size the string to an upper bound, let `write` fill it, then shrink to
+    // the returned end pointer. `write` must not pass data + capacity.
+    template <typename Char, typename Write>
+    void assign_written(std::basic_string<Char>& dest, size_t capacity, Write write)
     {
-        std::basic_string<T>& s;
-        T buffer[SIZE + GUARDBAND];
-        T* ptr;
-        T* end;
-
-        StringBuilder(std::basic_string<T>& str)
-            : s(str)
-            , ptr(buffer)
-            , end(buffer + SIZE)
+        if (capacity == 0)
         {
+            dest.clear();
+            return;
         }
 
-        ~StringBuilder()
-        {
-        }
-
-        void ensure()
-        {
-            if (ptr >= end)
-            {
-                s.append(buffer, ptr);
-                ptr = buffer;
-            }
-        }
-
-        void flush()
-        {
-            s.append(buffer, ptr);
-        }
-    };
+        dest.assign(capacity, Char{});
+        Char* end = write(dest.data());
+        dest.resize(size_t(end - dest.data()));
+    }
 
     template <typename S, typename T>
     inline std::vector<S> splitTemplate(const S& s, T delimiter)
@@ -242,17 +211,15 @@ namespace mango
 
     void utf32_from_utf8(std::u32string& dest, std::string_view source)
     {
-        dest.clear();
-        dest.reserve(source.size());
-        StringBuilder<char32_t, 256, 1> sb(dest);
-
-        utf8_decode_view(source, [&](char32_t code)
+        // At most one scalar per input byte.
+        assign_written(dest, source.size(), [&](char32_t* ptr)
         {
-            sb.ensure();
-            *sb.ptr++ = code;
+            utf8_decode_view(source, [&](char32_t code)
+            {
+                *ptr++ = code;
+            });
+            return ptr;
         });
-
-        sb.flush();
     }
 
     std::u32string utf32_from_utf8(std::string_view source)
@@ -270,52 +237,38 @@ namespace mango
     std::string utf8_from_utf32(const std::u32string& source)
     {
         std::string s;
-        StringBuilder<char, 128, 16> sb(s);
-
-        const size_t length4 = source.length() & ~3;
-        size_t i = 0;
-
-        for (; i < length4; i += 4)
+        assign_written(s, source.size() * 4, [&](char* ptr)
         {
-            sb.ensure();
-            sb.ptr = utf8_encode(sb.ptr, source[i + 0]);
-            sb.ptr = utf8_encode(sb.ptr, source[i + 1]);
-            sb.ptr = utf8_encode(sb.ptr, source[i + 2]);
-            sb.ptr = utf8_encode(sb.ptr, source[i + 3]);
-        }
-
-        sb.ensure();
-        for ( ; i < source.length(); ++i)
-        {
-            sb.ptr = utf8_encode(sb.ptr, source[i]);
-        }
-
-        sb.flush();
+            for (char32_t code : source)
+            {
+                ptr = utf8_encode(ptr, code);
+            }
+            return ptr;
+        });
         return s;
     }
 
     std::u16string utf16_from_utf8(std::string_view source)
     {
         std::u16string s;
-        StringBuilder<char16_t, 256, 2> sb(s);
-
-        utf8_decode_view(source, [&](char32_t code)
+        // A scalar is one unit, or two from at least four input bytes.
+        assign_written(s, source.size(), [&](char16_t* ptr)
         {
-            sb.ensure();
-
-            if (code <= 0xffff)
+            utf8_decode_view(source, [&](char32_t code)
             {
-                *sb.ptr++ = char16_t(code);
-            }
-            else
-            {
-                sb.ptr[0] = char16_t(0xd7c0 + (code >> 10));
-                sb.ptr[1] = char16_t(0xdc00 + (code & 0x3ff));
-                sb.ptr += 2;
-            }
+                if (code <= 0xffff)
+                {
+                    *ptr++ = char16_t(code);
+                }
+                else
+                {
+                    ptr[0] = char16_t(0xd7c0 + (code >> 10));
+                    ptr[1] = char16_t(0xdc00 + (code & 0x3ff));
+                    ptr += 2;
+                }
+            });
+            return ptr;
         });
-
-        sb.flush();
         return s;
     }
 
@@ -327,143 +280,108 @@ namespace mango
     std::string utf8_from_utf16(const std::u16string& source)
     {
         std::string s;
-        StringBuilder<char, 256, 4> sb(s);
-
-        const size_t length = source.length();
-
-        for (size_t i = 0; i < length; ++i)
+        assign_written(s, source.size() * 4, [&](char* ptr)
         {
-            u32 code = source[i];
-
-            // decode surrogate pair
-            if ((code - 0xd800) < 0x400)
+            const size_t length = source.length();
+            for (size_t i = 0; i < length; ++i)
             {
-                if (i + 1 < length)
+                u32 code = source[i];
+
+                // decode surrogate pair
+                if ((code - 0xd800) < 0x400)
                 {
-                    const u32 low = source[i + 1];
-                    if ((low - 0xdc00) < 0x400)
+                    if (i + 1 < length)
                     {
-                        code = ((code - 0xd800) << 10) + (low - 0xdc00) + 0x10000;
-                        ++i;
+                        const u32 low = source[i + 1];
+                        if ((low - 0xdc00) < 0x400)
+                        {
+                            code = ((code - 0xd800) << 10) + (low - 0xdc00) + 0x10000;
+                            ++i;
+                        }
                     }
                 }
+
+                ptr = utf8_encode(ptr, code);
             }
-
-            sb.ensure();
-            sb.ptr = utf8_encode(sb.ptr, code);
-        }
-
-        sb.flush();
+            return ptr;
+        });
         return s;
     }
 
     std::string u16_toBytes(const std::wstring& source)
     {
         std::string s;
-        StringBuilder<char, 256, 4> sb(s);
-
-        const size_t length = source.length();
-
-        for (size_t i = 0; i < length; ++i)
+        assign_written(s, source.size() * 4, [&](char* ptr)
         {
-            const u32 code = source[i];
-
-            sb.ensure();
-
-            if (code < 0x80)
+            for (wchar_t unit : source)
             {
-                sb.ptr[0] = char(code);
-                sb.ptr += 1;
+                ptr = utf8_encode(ptr, u32(unit));
             }
-            else if (code < 0x800)
-            {
-                sb.ptr[0] = 0xc0 | (code >> 6);
-                sb.ptr[1] = 0x80 | (code & 0x3f);
-                sb.ptr += 2;
-            }
-            else if (code < 0x10000)
-            {
-                sb.ptr[0] = 0xe0 | (code >> 12);
-                sb.ptr[1] = 0x80 | ((code >> 6) & 0x3f);
-                sb.ptr[2] = 0x80 | (code & 0x3f);
-                sb.ptr += 3;
-            }
-            else if (code < 0x200000)
-            {
-                sb.ptr[0] = 0xf0 | (code >> 18);
-                sb.ptr[1] = 0x80 | ((code >> 12) & 0x3f);
-                sb.ptr[2] = 0x80 | ((code >> 6) & 0x3f);
-                sb.ptr[3] = 0x80 | (code & 0x3f);
-                sb.ptr += 4;
-            }
-        }
-
-        sb.flush();
+            return ptr;
+        });
         return s;
     }
 
     std::wstring u16_fromBytes(const std::string& source)
     {
         std::wstring s;
-        StringBuilder<wchar_t, 256, 2> sb(s);
-
-        const char* src = source.c_str();
-        while (*src)
+        // One unit per byte, or a surrogate pair from a four-byte sequence.
+        assign_written(s, source.size(), [&](wchar_t* ptr)
         {
-            u32 code = static_cast<u8>(*src++);
-
-            if (code >= 0x80)
+            const char* src = source.c_str();
+            while (*src)
             {
-                if ((code >> 5) == 6)
-                {
-                    if ((src[0] & 0xc0) != 0x80)
-                        break;
+                u32 code = static_cast<u8>(*src++);
 
-                    code = ((code & 0x1f) << 6) | (*src & 0x3f);
-                    src += 1;
+                if (code >= 0x80)
+                {
+                    if ((code >> 5) == 6)
+                    {
+                        if ((src[0] & 0xc0) != 0x80)
+                            break;
+
+                        code = ((code & 0x1f) << 6) | (*src & 0x3f);
+                        src += 1;
+                    }
+                    else if ((code >> 4) == 14)
+                    {
+                        if ((src[0] & 0xc0) != 0x80 || (src[1] & 0xc0) != 0x80)
+                            break;
+
+                        code = ((code & 0xf) << 12) | ((src[0] & 0x3f) << 6) | (src[1] & 0x3f);
+                        src += 2;
+                    }
+                    else if ((code >> 3) == 30)
+                    {
+                        if ((src[0] & 0xc0) != 0x80 || (src[1] & 0xc0) != 0x80 || (src[2] & 0xc0) != 0x80)
+                            break;
+
+                        code = ((code & 7) << 18) | ((src[0] & 0x3f) << 12) | ((src[1] & 0x3f) << 6) | (src[2] & 0x3f);
+                        src += 3;
+                    }
+                    else
+                    {
+                        // Ignore bad characters
+                        continue;
+                    }
                 }
-                else if ((code >> 4) == 14)
-                {
-                    if ((src[0] & 0xc0) != 0x80 || (src[1] & 0xc0) != 0x80)
-                        break;
 
-                    code = ((code & 0xf) << 12) | ((src[0] & 0x3f) << 6) | (src[1] & 0x3f);
-                    src += 2;
-                }
-                else if ((code >> 3) == 30)
+                if (code > 0xffff)
                 {
-                    if ((src[0] & 0xc0) != 0x80 || (src[1] & 0xc0) != 0x80 || (src[2] & 0xc0) != 0x80)
-                        break;
+                    if (code > 0x10ffff)
+                        continue;
 
-                    code = ((code & 7) << 18) | ((src[0] & 0x3f) << 12) | ((src[1] & 0x3f) << 6) | (src[2] & 0x3f);
-                    src += 3;
+                    ptr[0] = wchar_t(((code - 0x10000) >> 10) + 0xd800);
+                    ptr[1] = wchar_t((code & 0x3ff) + 0xdc00);
+                    ptr += 2;
                 }
                 else
                 {
-                    // Ignore bad characters
-                    continue;
+                    *ptr++ = wchar_t(code);
                 }
             }
-
-            sb.ensure();
-
-            if (code > 0xffff)
-            {
-                if (code > 0x10ffff)
-                    continue;
-
-                sb.ptr[0] = wchar_t(((code - 0x10000) >> 10) + 0xd800);
-                sb.ptr[1] = wchar_t((code & 0x3ff) + 0xdc00);
-                sb.ptr += 2;
-            }
-            else
-            {
-                sb.ptr[0] = wchar_t(code);
-                sb.ptr += 1;
-            }
-        }
-
-        sb.flush();
+            return ptr;
+        });
         return s;
     }
 
