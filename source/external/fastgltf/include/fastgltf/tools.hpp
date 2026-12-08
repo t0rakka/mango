@@ -27,26 +27,35 @@
 #ifndef FASTGLTF_TOOLS_HPP
 #define FASTGLTF_TOOLS_HPP
 
-#if !defined(FASTGLTF_USE_STD_MODULE) || !FASTGLTF_USE_STD_MODULE
-#include <cstring>
-#include <iterator>
-#endif
-
+#include <fastgltf/half_float.hpp>
 #include <fastgltf/types.hpp>
 
 #if FASTGLTF_CPP_23 && __has_include(<stdfloat>)
+#if !defined(FASTGLTF_MODULE)
 #include <stdfloat>
+#endif
+
+#if defined(__STDCPP_FLOAT16_T__) && __STDCPP_FLOAT16_T__
+#define FASTGLTF_HAS_STDFLOAT16 1
+#else
+#define FASTGLTF_HAS_STDFLOAT16 0
+#endif
 
 #if defined(__STDCPP_FLOAT32_T__) && __STDCPP_FLOAT32_T__
-#define FASTGLTF_HAS_FLOAT32 1
+#define FASTGLTF_HAS_STDFLOAT32 1
+#else
+#define FASTGLTF_HAS_STDFLOAT32 0
 #endif
 
 #if defined(__STDCPP_FLOAT64_T__) && __STDCPP_FLOAT64_T__
-#define FASTGLTF_HAS_FLOAT64 1
+#define FASTGLTF_HAS_STDFLOAT64 1
+#else
+#define FASTGLTF_HAS_STDFLOAT64 0
 #endif
 #else
-#define FASTGLTF_HAS_FLOAT32 0
-#define FASTGLTF_HAS_FLOAT64 0
+#define FASTGLTF_HAS_STDFLOAT16 0
+#define FASTGLTF_HAS_STDFLOAT32 0
+#define FASTGLTF_HAS_STDFLOAT64 0
 #endif
 
 namespace fastgltf {
@@ -85,6 +94,21 @@ struct ComponentTypeConverter<std::uint32_t> {
 };
 
 template<>
+struct ComponentTypeConverter<std::int64_t> {
+	static constexpr auto type = ComponentType::Int64;
+};
+
+template<>
+struct ComponentTypeConverter<std::uint64_t> {
+	static constexpr auto type = ComponentType::UnsignedInt64;
+};
+
+template <>
+struct ComponentTypeConverter<HalfFloat> {
+	static constexpr auto type = ComponentType::HalfFloat;
+};
+
+template<>
 struct ComponentTypeConverter<float> {
 	static constexpr auto type = ComponentType::Float;
 };
@@ -94,14 +118,21 @@ struct ComponentTypeConverter<double> {
 	static constexpr auto type = ComponentType::Double;
 };
 
-#if FASTGLTF_HAS_FLOAT32
+#if FASTGLTF_HAS_STDFLOAT16
+template <>
+struct ComponentTypeConverter<std::float16_t> {
+	static constexpr auto type = ComponentType::HalfFloat;
+};
+#endif
+
+#if FASTGLTF_HAS_STDFLOAT32
 template <>
 struct ComponentTypeConverter<std::float32_t> {
 	static constexpr auto type = ComponentType::Float;
 };
 #endif
 
-#if FASTGLTF_HAS_FLOAT64
+#if FASTGLTF_HAS_STDFLOAT64
 template <>
 struct ComponentTypeConverter<std::float64_t> {
 	static constexpr auto type = ComponentType::Double;
@@ -126,15 +157,22 @@ template<> struct ElementTraits<std::int16_t> : ElementTraitsBase<std::int16_t, 
 template<> struct ElementTraits<std::uint16_t> : ElementTraitsBase<std::uint16_t, AccessorType::Scalar> {};
 template<> struct ElementTraits<std::int32_t> : ElementTraitsBase<std::int32_t, AccessorType::Scalar> {};
 template<> struct ElementTraits<std::uint32_t> : ElementTraitsBase<std::uint32_t, AccessorType::Scalar> {};
+template<> struct ElementTraits<std::int64_t> : ElementTraitsBase<std::int64_t, AccessorType::Scalar> {};
+template<> struct ElementTraits<std::uint64_t> : ElementTraitsBase<std::uint64_t, AccessorType::Scalar> {};
 
+template<> struct ElementTraits<HalfFloat> : ElementTraitsBase<HalfFloat, AccessorType::Scalar> {};
 template<> struct ElementTraits<float> : ElementTraitsBase<float, AccessorType::Scalar> {};
 template<> struct ElementTraits<double> : ElementTraitsBase<double, AccessorType::Scalar> {};
 
-#if FASTGLTF_HAS_FLOAT32
+#if FASTGLTF_HAS_STDFLOAT16
+template<> struct ElementTraits<std::float16_t> : ElementTraitsBase<std::float16_t, AccessorType::Scalar> {};
+#endif
+
+#if FASTGLTF_HAS_STDFLOAT32
 template<> struct ElementTraits<std::float32_t> : ElementTraitsBase<std::float32_t, AccessorType::Scalar> {};
 #endif
 
-#if FASTGLTF_HAS_FLOAT64
+#if FASTGLTF_HAS_STDFLOAT64
 template<> struct ElementTraits<std::float64_t> : ElementTraitsBase<std::float64_t, AccessorType::Scalar> {};
 #endif
 
@@ -152,13 +190,32 @@ template<> struct ElementTraits<math::u16vec2> : ElementTraitsBase<math::u16vec2
 template<> struct ElementTraits<math::u16vec3> : ElementTraitsBase<math::u16vec3, AccessorType::Vec3, std::uint16_t> {};
 template<> struct ElementTraits<math::u16vec4> : ElementTraitsBase<math::u16vec4, AccessorType::Vec4, std::uint16_t> {};
 
-template<> struct ElementTraits<math::s32vec2> : ElementTraitsBase<math::s32vec2, AccessorType::Vec2, std::int16_t> {};
-template<> struct ElementTraits<math::s32vec3> : ElementTraitsBase<math::s32vec3, AccessorType::Vec3, std::int16_t> {};
-template<> struct ElementTraits<math::s32vec4> : ElementTraitsBase<math::s32vec4, AccessorType::Vec4, std::int16_t> {};
+template<> struct ElementTraits<math::s32vec2> : ElementTraitsBase<math::s32vec2, AccessorType::Vec2, std::int32_t> {};
+template<> struct ElementTraits<math::s32vec3> : ElementTraitsBase<math::s32vec3, AccessorType::Vec3, std::int32_t> {};
+template<> struct ElementTraits<math::s32vec4> : ElementTraitsBase<math::s32vec4, AccessorType::Vec4, std::int32_t> {};
 template<> struct ElementTraits<math::u32vec2> : ElementTraitsBase<math::u32vec2, AccessorType::Vec2, std::uint32_t> {};
 template<> struct ElementTraits<math::u32vec3> : ElementTraitsBase<math::u32vec3, AccessorType::Vec3, std::uint32_t> {};
 template<> struct ElementTraits<math::u32vec4> : ElementTraitsBase<math::u32vec4, AccessorType::Vec4, std::uint32_t> {};
 
+#if FASTGLTF_HAS_STDFLOAT16
+template<> struct ElementTraits<math::vec<std::float16_t, 2>> : ElementTraitsBase<math::vec<std::float16_t, 2>, AccessorType::Vec2, std::float16_t> {};
+template<> struct ElementTraits<math::vec<std::float16_t, 3>> : ElementTraitsBase<math::vec<std::float16_t, 3>, AccessorType::Vec3, std::float16_t> {};
+template<> struct ElementTraits<math::vec<std::float16_t, 4>> : ElementTraitsBase<math::vec<std::float16_t, 4>, AccessorType::Vec4, std::float16_t> {};
+#endif
+#if FASTGLTF_HAS_STDFLOAT32
+template<> struct ElementTraits<math::vec<std::float32_t, 2>> : ElementTraitsBase<math::vec<std::float32_t, 2>, AccessorType::Vec2, std::float32_t> {};
+template<> struct ElementTraits<math::vec<std::float32_t, 3>> : ElementTraitsBase<math::vec<std::float32_t, 3>, AccessorType::Vec3, std::float32_t> {};
+template<> struct ElementTraits<math::vec<std::float32_t, 4>> : ElementTraitsBase<math::vec<std::float32_t, 4>, AccessorType::Vec4, std::float32_t> {};
+#endif
+#if FASTGLTF_HAS_STDFLOAT64
+template<> struct ElementTraits<math::vec<std::float64_t, 2>> : ElementTraitsBase<math::vec<std::float64_t, 2>, AccessorType::Vec2, std::float64_t> {};
+template<> struct ElementTraits<math::vec<std::float64_t, 3>> : ElementTraitsBase<math::vec<std::float64_t, 3>, AccessorType::Vec3, std::float64_t> {};
+template<> struct ElementTraits<math::vec<std::float64_t, 4>> : ElementTraitsBase<math::vec<std::float64_t, 4>, AccessorType::Vec4, std::float64_t> {};
+#endif
+
+template<> struct ElementTraits<math::vec<HalfFloat, 2>> : ElementTraitsBase<math::vec<HalfFloat, 2>, AccessorType::Vec2, HalfFloat> {};
+template<> struct ElementTraits<math::vec<HalfFloat, 3>> : ElementTraitsBase<math::vec<HalfFloat, 3>, AccessorType::Vec3, HalfFloat> {};
+template<> struct ElementTraits<math::vec<HalfFloat, 4>> : ElementTraitsBase<math::vec<HalfFloat, 4>, AccessorType::Vec4, HalfFloat> {};
 template<> struct ElementTraits<math::fvec2> : ElementTraitsBase<math::fvec2, AccessorType::Vec2, float> {};
 template<> struct ElementTraits<math::fvec3> : ElementTraitsBase<math::fvec3, AccessorType::Vec3, float> {};
 template<> struct ElementTraits<math::fvec4> : ElementTraitsBase<math::fvec4, AccessorType::Vec4, float> {};
@@ -169,19 +226,26 @@ template<> struct ElementTraits<math::dvec4> : ElementTraitsBase<math::dvec4, Ac
 template<> struct ElementTraits<math::fquat> : ElementTraitsBase<math::fquat, AccessorType::Vec4, float> {};
 template<> struct ElementTraits<math::dquat> : ElementTraitsBase<math::dquat, AccessorType::Vec4, double> {};
 
+template<> struct ElementTraits<math::mat<HalfFloat, 2, 2>> : ElementTraitsBase<math::mat<HalfFloat, 2, 2>, AccessorType::Mat2, HalfFloat> {};
+template<> struct ElementTraits<math::mat<HalfFloat, 3, 3>> : ElementTraitsBase<math::mat<HalfFloat, 3, 3>, AccessorType::Mat3, HalfFloat> {};
+template<> struct ElementTraits<math::mat<HalfFloat, 4, 4>> : ElementTraitsBase<math::mat<HalfFloat, 4, 4>, AccessorType::Mat4, HalfFloat> {};
 template<> struct ElementTraits<math::fmat2x2> : ElementTraitsBase<math::fmat2x2, AccessorType::Mat2, float> {};
 template<> struct ElementTraits<math::fmat3x3> : ElementTraitsBase<math::fmat3x3, AccessorType::Mat3, float> {};
 template<> struct ElementTraits<math::fmat4x4> : ElementTraitsBase<math::fmat4x4, AccessorType::Mat4, float> {};
+template<> struct ElementTraits<math::dmat2x2> : ElementTraitsBase<math::dmat2x2, AccessorType::Mat2, double> {};
+template<> struct ElementTraits<math::dmat3x3> : ElementTraitsBase<math::dmat3x3, AccessorType::Mat3, double> {};
+template<> struct ElementTraits<math::dmat4x4> : ElementTraitsBase<math::dmat4x4, AccessorType::Mat4, double> {};
 
-#if FASTGLTF_HAS_CONCEPTS
+template <typename T>
+inline constexpr bool isComponentType = std::is_arithmetic_v<T> || std::is_same_v<T, HalfFloat>;
+
 template <typename ElementType>
-concept Element = std::is_arithmetic_v<typename ElementTraits<ElementType>::component_type>
+concept Element = isComponentType<typename ElementTraits<ElementType>::component_type>
 		&& ElementTraits<ElementType>::type != AccessorType::Invalid
 		&& ElementTraits<ElementType>::enum_component_type != ComponentType::Invalid
 		&& std::is_default_constructible_v<ElementType>
 		&& std::is_constructible_v<ElementType>
 		&& std::is_move_assignable_v<ElementType>;
-#endif
 
 namespace internal {
 
@@ -194,100 +258,104 @@ namespace internal {
  */
 template <typename T>
 constexpr T deserializeComponent(const std::byte* bytes, std::size_t index) {
-    static_assert(std::is_integral_v<T> && !std::is_same_v<T, bool>, "Component deserialization is only supported on basic arithmetic types.");
-    T ret = 0;
-    // Turns out that on some systems a byte is not 8-bit so this sizeof is not technically correct.
-    for (std::size_t i = 0; i < sizeof(T); ++i) {
-        ret |= (static_cast<T>(bytes[i + index * sizeof(T)]) << i * 8);
-    }
-    return ret;
-}
-
-#if FASTGLTF_HAS_FLOAT32
-template<>
-#if FASTGLTF_CONSTEXPR_BITCAST
-constexpr
-#endif
-inline std::float32_t deserializeComponent<std::float32_t>(const std::byte* bytes, std::size_t index) {
-	return bit_cast<std::float32_t>(deserializeComponent<std::uint32_t>(bytes, index));
+	static_assert(std::is_integral_v<T> && !std::is_same_v<T, bool>, "Component deserialization is only supported on basic arithmetic types.");
+	T ret = 0;
+	// Turns out that on some systems a byte is not 8-bit so this sizeof is not technically correct.
+	for (std::size_t i = 0; i < sizeof(T); ++i) {
+		ret |= (static_cast<T>(bytes[i + index * sizeof(T)]) << i * 8);
+	}
+	return ret;
 }
 
 template<>
-#if FASTGLTF_CONSTEXPR_BITCAST
-constexpr
-#endif
-inline float deserializeComponent<float>(const std::byte* bytes, std::size_t index) {
+constexpr HalfFloat deserializeComponent<HalfFloat>(const std::byte* bytes, std::size_t index) {
+	return HalfFloat::fromBits(deserializeComponent<std::uint16_t>(bytes, index));
+}
+
+#if FASTGLTF_HAS_STDFLOAT32
+template<>
+constexpr std::float32_t deserializeComponent<std::float32_t>(const std::byte* bytes, std::size_t index) {
+	return std::bit_cast<std::float32_t>(deserializeComponent<std::uint32_t>(bytes, index));
+}
+
+template<>
+constexpr float deserializeComponent<float>(const std::byte* bytes, std::size_t index) {
 	return static_cast<float>(deserializeComponent<std::float32_t>(bytes, index));
 }
 #else
 template<>
-#if FASTGLTF_CONSTEXPR_BITCAST
-constexpr
-#endif
-inline float deserializeComponent<float>(const std::byte* bytes, std::size_t index) {
-    static_assert(std::numeric_limits<float>::is_iec559 &&
-                  std::numeric_limits<float>::radix == 2 &&
-                  std::numeric_limits<float>::digits == 24 &&
-                  std::numeric_limits<float>::max_exponent == 128,
-                  "Float deserialization is only supported on IEE754 platforms");
-    return bit_cast<float>(deserializeComponent<std::uint32_t>(bytes, index));
+constexpr float deserializeComponent<float>(const std::byte* bytes, std::size_t index) {
+	static_assert(std::numeric_limits<float>::is_iec559 &&
+				  std::numeric_limits<float>::radix == 2 &&
+				  std::numeric_limits<float>::digits == 24 &&
+				  std::numeric_limits<float>::max_exponent == 128,
+				  "Float deserialization is only supported on IEEE754 platforms");
+	return std::bit_cast<float>(deserializeComponent<std::uint32_t>(bytes, index));
 }
 #endif
 
-#if FASTGLTF_HAS_FLOAT64
+#if FASTGLTF_HAS_STDFLOAT64
 template<>
-#if FASTGLTF_CONSTEXPR_BITCAST
-constexpr
-#endif
-inline std::float64_t deserializeComponent<std::float64_t>(const std::byte* bytes, std::size_t index) {
-	return bit_cast<std::float64_t>(deserializeComponent<std::uint64_t>(bytes, index));
+constexpr std::float64_t deserializeComponent<std::float64_t>(const std::byte* bytes, std::size_t index) {
+	return std::bit_cast<std::float64_t>(deserializeComponent<std::uint64_t>(bytes, index));
 }
 
 template<>
-#if FASTGLTF_CONSTEXPR_BITCAST
-constexpr
-#endif
-inline double deserializeComponent<double>(const std::byte* bytes, std::size_t index) {
+constexpr double deserializeComponent<double>(const std::byte* bytes, std::size_t index) {
 	return static_cast<double>(deserializeComponent<std::float64_t>(bytes, index));
 }
 #else
 template<>
-#if FASTGLTF_CONSTEXPR_BITCAST
-constexpr
-#endif
-inline double deserializeComponent<double>(const std::byte* bytes, std::size_t index) {
-    static_assert(std::numeric_limits<double>::is_iec559 &&
-                  std::numeric_limits<double>::radix == 2 &&
-                  std::numeric_limits<double>::digits == 53 &&
-                  std::numeric_limits<double>::max_exponent == 1024,
-                  "Float deserialization is only supported on IEE754 platforms");
-    return bit_cast<double>(deserializeComponent<std::uint64_t>(bytes, index));
+constexpr double deserializeComponent<double>(const std::byte* bytes, std::size_t index) {
+	static_assert(std::numeric_limits<double>::is_iec559 &&
+				  std::numeric_limits<double>::radix == 2 &&
+				  std::numeric_limits<double>::digits == 53 &&
+				  std::numeric_limits<double>::max_exponent == 1024,
+				  "Float deserialization is only supported on IEEE754 platforms");
+	return std::bit_cast<double>(deserializeComponent<std::uint64_t>(bytes, index));
 }
 #endif
 
 template <typename DestType, typename SourceType>
 constexpr DestType convertComponent(const SourceType& source, bool normalized) {
-	if (normalized) {
-		if constexpr (std::is_floating_point_v<SourceType> && std::is_integral_v<DestType>) {
-			// float -> int conversion
-			return static_cast<DestType>(std::round(source * static_cast<SourceType>(std::numeric_limits<DestType>::max())));
-		} else if constexpr (std::is_integral_v<SourceType> && std::is_floating_point_v<DestType>) {
-			// int -> float conversion
-			DestType minValue;
-			if constexpr (std::is_signed_v<DestType>) {
-				minValue = static_cast<DestType>(-1.0);
-			} else {
-				minValue = static_cast<DestType>(0.0);
-			}
-
-			// We have to use max here because for uchar -> float we could have -128 but 1.0 should represent 127,
-			// which is why -128 and -127 both equate to 1.0.
-			return fastgltf::max(static_cast<DestType>(source) / static_cast<DestType>(std::numeric_limits<SourceType>::max()),
-			                     minValue);
+	// The custom HalfFloat type can only be created from a float and cast to a float,
+	// and since it's a floating point type it can never be normalized. This branch
+	// avoids invoking the HalfFloat(T) constructors which fail to compile when T != float.
+	if constexpr (std::is_same_v<SourceType, HalfFloat>) {
+		if constexpr (std::is_same_v<DestType, HalfFloat>) {
+			return source;
+#if FASTGLTF_HAS_STDFLOAT16
+		} else if constexpr (std::is_same_v<DestType, std::float16_t>) {
+			return std::bit_cast<std::float16_t>(source.toBits());
+#endif
+		} else {
+			return convertComponent<DestType>(static_cast<float>(source), normalized);
 		}
-	}
+	} else if constexpr (std::is_same_v<DestType, HalfFloat>) {
+		return HalfFloat(convertComponent<float>(source, normalized));
+	} else {
+		if (normalized) {
+			if constexpr (std::is_floating_point_v<SourceType> && std::is_integral_v<DestType>) {
+				// float -> int conversion
+				return static_cast<DestType>(std::round(source * static_cast<SourceType>(std::numeric_limits<DestType>::max())));
+			} else if constexpr (std::is_integral_v<SourceType> && std::is_floating_point_v<DestType>) {
+				// int -> float conversion
+				DestType minValue;
+				if constexpr (std::is_signed_v<DestType>) {
+					minValue = static_cast<DestType>(-1.0);
+				} else {
+					minValue = static_cast<DestType>(0.0);
+				}
 
-	return static_cast<DestType>(source);
+				// We have to use max here because for uchar -> float we could have -128 but 1.0 should represent 127,
+				// which is why -128 and -127 both equate to 1.0.
+				return fastgltf::max(static_cast<DestType>(source) / static_cast<DestType>(std::numeric_limits<SourceType>::max()),
+									 minValue);
+			}
+		}
+
+		return static_cast<DestType>(source);
+	}
 }
 
 template <typename DestType, typename SourceType>
@@ -332,23 +400,28 @@ constexpr DestType getAccessorComponentAt(ComponentType componentType, AccessorT
 			return internal::convertComponent<DestType, std::int32_t>(bytes, idx, type, normalized);
 		case ComponentType::UnsignedInt:
 			return internal::convertComponent<DestType, std::uint32_t>(bytes, idx, type, normalized);
+		case ComponentType::Int64:
+			return internal::convertComponent<DestType, std::int64_t>(bytes, idx, type, normalized);
+		case ComponentType::UnsignedInt64:
+			return internal::convertComponent<DestType, std::uint64_t>(bytes, idx, type, normalized);
+		case ComponentType::HalfFloat:
+			return internal::convertComponent<DestType, HalfFloat>(bytes, idx, type, normalized);
 		case ComponentType::Float:
 			return internal::convertComponent<DestType, float>(bytes, idx, type, normalized);
 		case ComponentType::Double:
 			return internal::convertComponent<DestType, double>(bytes, idx, type, normalized);
 		case ComponentType::Invalid:
-		default:
 			return DestType {};
+		default:
+			FASTGLTF_UNREACHABLE
 	}
 }
 
 template <typename ElementType, typename SourceType, std::size_t... I>
-#if FASTGLTF_HAS_CONCEPTS
 requires Element<ElementType>
-#endif
 constexpr ElementType convertAccessorElement(const std::byte* bytes, bool normalized, std::index_sequence<I...>) {
 	using Traits = ElementTraits<ElementType>;
-	static_assert(std::is_arithmetic_v<typename Traits::component_type>, "Accessor traits must provide a valid component type");
+	static_assert(isComponentType<typename Traits::component_type>, "Accessor traits must provide a valid component type");
 
 	if constexpr (std::is_aggregate_v<ElementType>) {
 		return {convertComponent<typename Traits::component_type, SourceType>(
@@ -361,9 +434,7 @@ constexpr ElementType convertAccessorElement(const std::byte* bytes, bool normal
 
 template <typename ElementType,
 		typename Seq = std::make_index_sequence<getNumComponents(ElementTraits<ElementType>::type)>>
-#if FASTGLTF_HAS_CONCEPTS
 requires Element<ElementType>
-#endif
 ElementType getAccessorElementAt(ComponentType componentType, const std::byte* bytes, bool normalized = false) {
 	switch (componentType) {
 		case ComponentType::Byte:
@@ -378,13 +449,20 @@ ElementType getAccessorElementAt(ComponentType componentType, const std::byte* b
 			return convertAccessorElement<ElementType, std::int32_t>(bytes, normalized, Seq{});
 		case ComponentType::UnsignedInt:
 			return convertAccessorElement<ElementType, std::uint32_t>(bytes, normalized, Seq{});
+		case ComponentType::Int64:
+			return convertAccessorElement<ElementType, std::int64_t>(bytes, normalized, Seq{});
+		case ComponentType::UnsignedInt64:
+			return convertAccessorElement<ElementType, std::uint64_t>(bytes, normalized, Seq{});
+		case ComponentType::HalfFloat:
+			return convertAccessorElement<ElementType, HalfFloat>(bytes, normalized, Seq{});
 		case ComponentType::Float:
 			return convertAccessorElement<ElementType, float>(bytes, normalized, Seq{});
 		case ComponentType::Double:
 			return convertAccessorElement<ElementType, double>(bytes, normalized, Seq{});
 		case ComponentType::Invalid:
-		default:
 			return ElementType{};
+		default:
+			FASTGLTF_UNREACHABLE
 	}
 }
 
@@ -427,6 +505,11 @@ inline bool findSparseIndex(ComponentType componentType, const std::byte* bytes,
 			return findSparseIndex<std::int32_t>(bytes, indexCount, desiredIndex, resultIndex);
 		case ComponentType::UnsignedInt:
 			return findSparseIndex<std::uint32_t>(bytes, indexCount, desiredIndex, resultIndex);
+		case ComponentType::Int64:
+			return findSparseIndex<std::int64_t>(bytes, indexCount, desiredIndex, resultIndex);
+		case ComponentType::UnsignedInt64:
+			return findSparseIndex<std::uint64_t>(bytes, indexCount, desiredIndex, resultIndex);
+		case ComponentType::HalfFloat:
 		case ComponentType::Float:
 		case ComponentType::Double:
 		case ComponentType::Invalid:
@@ -443,21 +526,21 @@ FASTGLTF_EXPORT struct DefaultBufferDataAdapter {
 		const auto& bufferView = asset.bufferViews[bufferViewIdx];
 
 		const auto data = std::visit(visitor {
-			[](auto&) -> span<const std::byte> {
+			[](auto&) -> std::span<const std::byte> {
 				assert(false && "Tried accessing a buffer with no data, likely because no buffers were loaded. Perhaps you forgot to specify the LoadExternalBuffers option?");
 				return {};
 			},
-			[](const sources::Fallback&) -> span<const std::byte> {
+			[](const sources::Fallback&) -> std::span<const std::byte> {
 				assert(false && "Tried accessing data of a fallback buffer.");
 				return {};
 			},
-			[&](const sources::Array& array) -> span<const std::byte> {
-				return span(array.bytes.data(), array.bytes.size_bytes());
+			[&](const sources::Array& array) -> std::span<const std::byte> {
+				return {array.bytes.data(), array.bytes.size_bytes()};
 			},
-			[&](const sources::Vector& vec) -> span<const std::byte> {
-				return span(vec.bytes.data(), vec.bytes.size());
+			[&](const sources::Vector& vec) -> std::span<const std::byte> {
+				return {vec.bytes.data(), vec.bytes.size()};
 			},
-			[&](const sources::ByteView& bv) -> span<const std::byte> {
+			[&](const sources::ByteView& bv) -> std::span<const std::byte> {
 				return bv.bytes;
 			},
 		}, asset.buffers[bufferView.bufferIndex].data);
@@ -493,8 +576,9 @@ public:
 			: accessor(accessor), idx(idx) {
 		if (accessor->accessor.sparse.has_value()) {
 			// Get the first sparse index.
-			nextSparseIndex = internal::getAccessorElementAt<std::uint32_t>(accessor->indexComponentType,
-			                                                                &accessor->indicesBytes[accessor->indexStride * sparseIdx]);
+			nextSparseIndex = internal::getAccessorElementAt<std::uint32_t>(
+				accessor->indexComponentType,
+				&accessor->indicesBytes[accessor->indexStride * sparseIdx]);
 		}
 	}
 
@@ -530,15 +614,17 @@ public:
 		if (accessor->accessor.sparse.has_value()) {
 			if (idx == nextSparseIndex) {
 				// Get the sparse value for this index
-				auto value = internal::getAccessorElementAt<ElementType>(accessor->componentType,
-																		 &accessor->valuesBytes[accessor->valueStride * sparseIdx],
-																		 accessor->accessor.normalized);
+				auto value = internal::getAccessorElementAt<ElementType>(
+					accessor->componentType,
+					&accessor->valuesBytes[accessor->valueStride * sparseIdx],
+					accessor->accessor.normalized);
 
 				// Find the next sparse index.
 				++sparseIdx;
 				if (sparseIdx < accessor->sparseCount) {
-					nextSparseIndex = internal::getAccessorElementAt<std::uint32_t>(accessor->indexComponentType,
-					                                                                &accessor->indicesBytes[accessor->indexStride * sparseIdx]);
+					nextSparseIndex = internal::getAccessorElementAt<std::uint32_t>(
+						accessor->indexComponentType,
+						&accessor->indicesBytes[accessor->indexStride * sparseIdx]);
 				}
 				return value;
 			}
@@ -550,9 +636,7 @@ public:
 	}
 };
 
-#if FASTGLTF_HAS_CONCEPTS
 static_assert(std::input_iterator<AccessorIterator<math::fvec4>>, "AccessorIterator needs to satisfy input_iterator");
-#endif
 
 template <typename ElementType, typename BufferDataAdapter = DefaultBufferDataAdapter>
 class IterableAccessor {
@@ -561,14 +645,14 @@ class IterableAccessor {
 	const Asset& asset;
 	const Accessor& accessor;
 
-	span<const std::byte> bufferBytes;
+	std::span<const std::byte> bufferBytes;
 	std::size_t stride;
 	fastgltf::ComponentType componentType;
 
 	// Data needed for sparse accessors
 	fastgltf::ComponentType indexComponentType;
-	span<const std::byte> indicesBytes;
-	span<const std::byte> valuesBytes;
+	std::span<const std::byte> indicesBytes;
+	std::span<const std::byte> valuesBytes;
 	std::size_t indexStride;
 	std::size_t valueStride;
 	std::size_t sparseCount;
@@ -610,14 +694,10 @@ public:
 	}
 };
 
-#if FASTGLTF_HAS_CONCEPTS
 static_assert(std::ranges::input_range<IterableAccessor<math::fvec4>>, "IterableAccessor needs to satisfy input_range");
-#endif
 
 FASTGLTF_EXPORT template <typename ElementType, typename BufferDataAdapter = DefaultBufferDataAdapter>
-#if FASTGLTF_HAS_CONCEPTS
 requires Element<ElementType>
-#endif
 ElementType getAccessorElement(const Asset& asset, const Accessor& accessor, size_t index,
 		const BufferDataAdapter& adapter = {}) {
 	using Traits = ElementTraits<ElementType>;
@@ -657,26 +737,22 @@ ElementType getAccessorElement(const Asset& asset, const Accessor& accessor, siz
 	}
 
 	const auto& view = asset.bufferViews[*accessor.bufferViewIndex];
-    auto stride = view.byteStride.value_or(getElementByteSize(accessor.type, accessor.componentType));
+	auto stride = view.byteStride.value_or(getElementByteSize(accessor.type, accessor.componentType));
 
 	auto bytes = adapter(asset, *accessor.bufferViewIndex).subspan(accessor.byteOffset);
 
 	return internal::getAccessorElementAt<ElementType>(
-            accessor.componentType, &bytes[index * stride], accessor.normalized);
+			accessor.componentType, &bytes[index * stride], accessor.normalized);
 }
 
 FASTGLTF_EXPORT template<typename ElementType, typename BufferDataAdapter = DefaultBufferDataAdapter>
-#if FASTGLTF_HAS_CONCEPTS
 requires Element<ElementType>
-#endif
 IterableAccessor<ElementType, BufferDataAdapter> iterateAccessor(const Asset& asset, const Accessor& accessor, const BufferDataAdapter& adapter = {}) {
 	return IterableAccessor<ElementType, BufferDataAdapter>(asset, accessor, adapter);
 }
 
 FASTGLTF_EXPORT template <typename ElementType, typename Functor, typename BufferDataAdapter = DefaultBufferDataAdapter>
-#if FASTGLTF_HAS_CONCEPTS
 requires Element<ElementType> && std::is_invocable_v<Functor, ElementType>
-#endif
 void iterateAccessor(const Asset& asset, const Accessor& accessor, Functor&& func,
 		const BufferDataAdapter& adapter = {}) {
 	using Traits = ElementTraits<ElementType>;
@@ -697,7 +773,7 @@ void iterateAccessor(const Asset& asset, const Accessor& accessor, Functor&& fun
 		// have its target or byteStride properties defined."
 		auto valueStride = getElementByteSize(accessor.type, accessor.componentType);
 
-		span<const std::byte> srcBytes;
+		std::span<const std::byte> srcBytes;
 		std::size_t srcStride = 0;
 
 		// 5.1.1. accessor.bufferView
@@ -706,8 +782,8 @@ void iterateAccessor(const Asset& asset, const Accessor& accessor, Functor&& fun
 		if (accessor.bufferViewIndex) {
 			auto& view = asset.bufferViews[*accessor.bufferViewIndex];
 			srcBytes = adapter(asset, *accessor.bufferViewIndex).subspan(accessor.byteOffset);
-            srcStride = view.byteStride.value_or(getElementByteSize(accessor.type, accessor.componentType));
-        }
+			srcStride = view.byteStride.value_or(getElementByteSize(accessor.type, accessor.componentType));
+		}
 
 		auto nextSparseIndex = internal::getAccessorElementAt<std::uint32_t>(
 				accessor.sparse->indexComponentType, indicesBytes.data());
@@ -750,7 +826,7 @@ void iterateAccessor(const Asset& asset, const Accessor& accessor, Functor&& fun
 		}
 	} else {
 		auto& view = asset.bufferViews[*accessor.bufferViewIndex];
-        auto stride = view.byteStride.value_or(getElementByteSize(accessor.type, accessor.componentType));
+		auto stride = view.byteStride.value_or(getElementByteSize(accessor.type, accessor.componentType));
 
 		auto bytes = adapter(asset, *accessor.bufferViewIndex).subspan(accessor.byteOffset);
 
@@ -763,11 +839,9 @@ void iterateAccessor(const Asset& asset, const Accessor& accessor, Functor&& fun
 }
 
 FASTGLTF_EXPORT template <typename ElementType, typename Functor, typename BufferDataAdapter = DefaultBufferDataAdapter>
-#if FASTGLTF_HAS_CONCEPTS
 requires Element<ElementType> && std::is_invocable_v<Functor, ElementType, std::size_t>
-#endif
 void iterateAccessorWithIndex(const Asset& asset, const Accessor& accessor, Functor&& func,
-                     const BufferDataAdapter& adapter = {}) {
+					 const BufferDataAdapter& adapter = {}) {
 	std::size_t idx = 0;
 	iterateAccessor<ElementType>(asset, accessor, [&](auto&& elementType) {
 		std::invoke(func, std::forward<ElementType>(elementType), idx++);
@@ -775,10 +849,8 @@ void iterateAccessorWithIndex(const Asset& asset, const Accessor& accessor, Func
 }
 
 FASTGLTF_EXPORT template <typename ElementType, std::size_t TargetStride = sizeof(ElementType),
-    typename BufferDataAdapter = DefaultBufferDataAdapter>
-#if FASTGLTF_HAS_CONCEPTS
+	typename BufferDataAdapter = DefaultBufferDataAdapter>
 requires Element<ElementType>
-#endif
 void copyFromAccessor(const Asset& asset, const Accessor& accessor, void* dest,
 		const BufferDataAdapter& adapter = {}) {
 	using Traits = ElementTraits<ElementType>;
@@ -833,7 +905,7 @@ void copyFromAccessor(const Asset& asset, const Accessor& accessor, void* dest,
 
 	auto srcBytes = adapter(asset, *accessor.bufferViewIndex).subspan(accessor.byteOffset);
 
-    // If the data is normalized or the component/accessor type is different, we have to convert each element and can't memcpy.
+	// If the data is normalized or the component/accessor type is different, we have to convert each element and can't memcpy.
 	if (std::is_trivially_copyable_v<ElementType> && !accessor.normalized && accessor.componentType == Traits::enum_component_type && !isMatrix(accessor.type)) {
 		if (srcStride == elemSize && srcStride == TargetStride) {
 			std::memcpy(dest, srcBytes.data(), elemSize * accessor.count);
@@ -846,7 +918,7 @@ void copyFromAccessor(const Asset& asset, const Accessor& accessor, void* dest,
 		for (std::size_t i = 0; i < accessor.count; ++i) {
 			auto* pDest = reinterpret_cast<ElementType*>(dstBytes + TargetStride * i);
 			*pDest = internal::getAccessorElementAt<ElementType>(
-                    accessor.componentType, &srcBytes[srcStride * i]);
+					accessor.componentType, &srcBytes[srcStride * i], accessor.normalized);
 		}
 	}
 }
@@ -884,7 +956,7 @@ void copyComponentsFromAccessor(const Asset& asset, const Accessor& accessor, vo
 	} else {
 		for (std::size_t i = 0; i < accessor.count; ++i) {
 			for (std::size_t j = 0; j < componentCount; ++j) {
-				auto* pDest = reinterpret_cast<ComponentType*>(dstBytes + elemSize * i) + j;
+				auto* pDest = reinterpret_cast<ComponentType*>(dstBytes) + i * componentCount + j;
 				*pDest = internal::getAccessorComponentAt<ComponentType>(
 					accessor.componentType, accessor.type, &srcBytes[i * srcStride], j, accessor.normalized);
 			}
@@ -897,11 +969,11 @@ void copyComponentsFromAccessor(const Asset& asset, const Accessor& accessor, vo
  */
 FASTGLTF_EXPORT inline auto getLocalTransformMatrix(const Node& node) {
 	return visit_exhaustive(visitor {
-		[&](const math::fmat4x4& matrix) {
+		[&](const math::nmat4x4& matrix) {
 			return matrix;
 		},
 		[&](const TRS& trs) {
-			return scale(rotate(translate(math::fmat4x4(), trs.translation), trs.rotation), trs.scale);
+			return scale(rotate(translate(math::nmat4x4(), trs.translation), trs.rotation), trs.scale);
 		}
 	}, node.transform);
 }
@@ -909,7 +981,7 @@ FASTGLTF_EXPORT inline auto getLocalTransformMatrix(const Node& node) {
 /**
  * Computes the transform matrix for a given node, and multiplies the given base with that matrix.
  */
-FASTGLTF_EXPORT inline auto getTransformMatrix(const Node& node, const math::fmat4x4& base = math::fmat4x4()) {
+FASTGLTF_EXPORT inline auto getTransformMatrix(const Node& node, const math::nmat4x4& base = math::nmat4x4()) {
 	return base * getLocalTransformMatrix(node);
 }
 
@@ -918,14 +990,12 @@ FASTGLTF_EXPORT inline auto getTransformMatrix(const Node& node, const math::fma
  * and calling the callback function with that node and the transform.
  */
 FASTGLTF_EXPORT template <typename AssetType, typename Callback>
-#if FASTGLTF_HAS_CONCEPTS
 requires std::same_as<std::remove_cvref_t<AssetType>, Asset>
-      && std::is_invocable_v<Callback, fastgltf::Node&, const fastgltf::math::fmat4x4&>
-#endif
-void iterateSceneNodes(AssetType&& asset, std::size_t sceneIndex, math::fmat4x4 initial, Callback callback) {
+	  && std::is_invocable_v<Callback, fastgltf::Node&, const fastgltf::math::nmat4x4&>
+void iterateSceneNodes(AssetType&& asset, std::size_t sceneIndex, math::nmat4x4 initial, Callback callback) {
 	auto& scene = asset.scenes[sceneIndex];
 
-	auto function = [&](std::size_t nodeIndex, math::fmat4x4 nodeMatrix, auto& self) -> void {
+	auto function = [&](std::size_t nodeIndex, math::nmat4x4 nodeMatrix, auto& self) -> void {
 		assert(asset.nodes.size() > nodeIndex);
 		auto& node = asset.nodes[nodeIndex];
 		nodeMatrix = getTransformMatrix(node, nodeMatrix);

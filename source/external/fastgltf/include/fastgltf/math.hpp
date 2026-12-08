@@ -27,16 +27,13 @@
 #ifndef FASTGLTF_MATH_HPP
 #define FASTGLTF_MATH_HPP
 
-#if !defined(FASTGLTF_USE_STD_MODULE) || !FASTGLTF_USE_STD_MODULE
+#if !defined(FASTGLTF_MODULE)
+#include <array>
 #include <cmath>
+#include <cstdint>
 #include <functional>
-#include <initializer_list>
+#include <numbers>
 #include <tuple>
-#endif
-
-// mango customization
-#ifdef _MSC_VER
-#pragma warning(disable : 5246)
 #endif
 
 #include <fastgltf/util.hpp>
@@ -45,8 +42,6 @@
  * The fastgltf::math namespace contains all math functions and types which are needed for working with glTF assets.
  */
 namespace fastgltf::math {
-	FASTGLTF_EXPORT inline constexpr long double pi = 3.1415926535897932385L;
-
 	/** Value clamp using std::less */
 	FASTGLTF_EXPORT template <typename T>
 	[[nodiscard]] decltype(auto) clamp(const T& v, const T& min, const T& max) noexcept {
@@ -63,13 +58,13 @@ namespace fastgltf::math {
 	/** Degree to radians conversion */
 	FASTGLTF_EXPORT template <typename T>
 	[[nodiscard]] auto radians(const T& degrees) noexcept {
-		return T(degrees * pi / 180.0);
+		return T(degrees * std::numbers::pi / 180.0);
 	}
 
 	/** Radians to degrees conversion */
 	FASTGLTF_EXPORT template <typename T>
 	[[nodiscard]] auto degrees(const T& radians) noexcept {
-		return T(radians * 180.0 / pi);
+		return T(radians * 180.0 / std::numbers::pi);
 	}
 
 	FASTGLTF_EXPORT template <typename T, std::size_t N, std::size_t M>
@@ -89,8 +84,9 @@ namespace fastgltf::math {
 		}
 
 		/** Creates a new vector with N components from N values in the order X, Y, Z, W */
-		template <typename... Args, std::enable_if_t<sizeof...(Args) == N, bool> = true>
-		constexpr explicit vec(Args... args) noexcept : _data { T(std::forward<Args>(args))... } {}
+		template <typename... Args>
+		requires (sizeof...(Args) == N)
+		constexpr vec(Args... args) noexcept : _data { T(std::forward<Args>(args))... } {}
 
 		static constexpr auto fromPointer(T* ptr) noexcept {
 			vec<T, N> ret;
@@ -102,49 +98,45 @@ namespace fastgltf::math {
 		constexpr vec(const vec&) noexcept = default;
 		constexpr vec& operator=(const vec& other) noexcept = default;
 
-		template <typename U, std::enable_if_t<!std::is_same_v<T, U>, bool> = true>
+		template <typename U>
+		requires (!std::is_same_v<T, U>)
 		constexpr explicit vec(const vec<U, N>& other) noexcept {
 			for (std::size_t i = 0; i < N; ++i)
 				(*this)[i] = static_cast<T>(other[i]);
 		}
-		template <typename U, std::enable_if_t<!std::is_same_v<T, U>, bool> = true>
-		constexpr vec<T, N>& operator=(const vec<U, N>& other) noexcept {
+		template <typename U>
+		requires (!std::is_same_v<T, U>)
+		constexpr vec& operator=(const vec<U, N>& other) noexcept {
 			for (std::size_t i = 0; i < N; ++i)
 				(*this)[i] = static_cast<T>(other[i]);
 			return *this;
 		}
 
-		template <std::size_t M, std::enable_if_t<M >= N, bool> = true>
+		template <std::size_t M>
+		requires (M >= N)
 		constexpr explicit vec(const vec<T, M>& other) noexcept {
 			for (std::size_t i = 0; i < N; ++i)
 				(*this)[i] = other[i];
 		}
-		template <std::size_t M, std::enable_if_t<M >= N, bool> = true>
-		constexpr vec<T, N>& operator=(const vec<T, M>& other) noexcept {
+		template <std::size_t M>
+		requires (M >= N)
+		constexpr vec& operator=(const vec<T, M>& other) noexcept {
 			for (std::size_t i = 0; i < N; ++i)
 				(*this)[i] = other[i];
 			return *this;
 		}
 
-		template <std::size_t M, std::enable_if_t<M < N, bool> = true>
+		template <std::size_t M>
+		requires (M < N)
 		constexpr explicit vec(const vec<T, M>& other) noexcept : vec(T(0)) {
 			for (std::size_t i = 0; i < M; ++i)
 				(*this)[i] = other[i];
 		}
-		template <std::size_t M, std::enable_if_t<M < N, bool> = true>
-		constexpr vec<T, N>& operator=(const vec<T, M>& other) noexcept {
+		template <std::size_t M>
+		requires (M < N)
+		constexpr vec& operator=(const vec<T, M>& other) noexcept {
 			for (std::size_t i = 0; i < N; ++i)
 				(*this)[i] = i < M ? other[i] : T(0);
-			return *this;
-		}
-
-		constexpr vec(std::initializer_list<T> list) noexcept {
-			for (auto it = std::begin(list); it != std::end(list); ++it)
-				(*this)[std::distance(std::begin(list), it)] = *it;
-		}
-		constexpr vec<T, N>& operator=(std::initializer_list<T> list) noexcept {
-			for (auto it = std::begin(list); it != std::end(list); ++it)
-				(*this)[std::distance(std::begin(list), it)] = *it;
 			return *this;
 		}
 
@@ -155,46 +147,42 @@ namespace fastgltf::math {
 			return size() * sizeof(T);
 		}
 
-		[[nodiscard]] constexpr decltype(auto) operator[](std::size_t idx) noexcept {
+		[[nodiscard]] constexpr decltype(auto) operator[](std::size_t idx) noexcept FASTGLTF_LIFETIMEBOUND {
 			return _data[idx];
 		}
-		[[nodiscard]] constexpr decltype(auto) operator[](std::size_t idx) const noexcept {
+		[[nodiscard]] constexpr decltype(auto) operator[](std::size_t idx) const noexcept FASTGLTF_LIFETIMEBOUND {
 			return _data[idx];
 		}
 
-		[[nodiscard]] constexpr decltype(auto) x() noexcept {
+		[[nodiscard]] constexpr decltype(auto) x() noexcept FASTGLTF_LIFETIMEBOUND {
 			return (*this)[0];
 		}
-		[[nodiscard]] constexpr decltype(auto) y() noexcept {
+		[[nodiscard]] constexpr decltype(auto) y() noexcept FASTGLTF_LIFETIMEBOUND {
 			return (*this)[1];
 		}
-		[[nodiscard]] constexpr decltype(auto) z() noexcept {
-			static_assert(N >= 3);
+		[[nodiscard]] constexpr decltype(auto) z() noexcept FASTGLTF_LIFETIMEBOUND requires (N >= 3) {
 			return (*this)[2];
 		}
-		[[nodiscard]] constexpr decltype(auto) w() noexcept {
-			static_assert(N >= 4);
+		[[nodiscard]] constexpr decltype(auto) w() noexcept FASTGLTF_LIFETIMEBOUND requires (N >= 4) {
 			return (*this)[3];
 		}
-		[[nodiscard]] constexpr decltype(auto) x() const noexcept {
+		[[nodiscard]] constexpr decltype(auto) x() const noexcept FASTGLTF_LIFETIMEBOUND {
 			return (*this)[0];
 		}
-		[[nodiscard]] constexpr decltype(auto) y() const noexcept {
+		[[nodiscard]] constexpr decltype(auto) y() const noexcept FASTGLTF_LIFETIMEBOUND {
 			return (*this)[1];
 		}
-		[[nodiscard]] constexpr decltype(auto) z() const noexcept {
-			static_assert(N >= 3);
+		[[nodiscard]] constexpr decltype(auto) z() const noexcept FASTGLTF_LIFETIMEBOUND requires (N >= 3) {
 			return (*this)[2];
 		}
-		[[nodiscard]] constexpr decltype(auto) w() const noexcept {
-			static_assert(N >= 4);
+		[[nodiscard]] constexpr decltype(auto) w() const noexcept FASTGLTF_LIFETIMEBOUND requires (N >= 4) {
 			return (*this)[3];
 		}
 
-		[[nodiscard]] constexpr auto data() noexcept {
+		[[nodiscard]] constexpr auto data() noexcept FASTGLTF_LIFETIMEBOUND {
 			return _data.data();
 		}
-		[[nodiscard]] constexpr auto data() const noexcept {
+		[[nodiscard]] constexpr auto data() const noexcept FASTGLTF_LIFETIMEBOUND {
 			return _data.data();
 		}
 
@@ -306,7 +294,8 @@ namespace fastgltf::math {
 			return ret;
 		}
 
-		template <std::size_t M, std::enable_if_t<M < N, bool> = true>
+		template <std::size_t M>
+		requires (M < N)
 		constexpr explicit operator vec<T, M>() const noexcept {
 			vec<T, M> ret;
 			for (std::size_t i = 0; i < M; ++i)
@@ -367,6 +356,48 @@ namespace fastgltf::math {
 		vec<T, N> ret;
 		for (std::size_t i = 0; i < N; ++i)
 			ret[i] = lerp(a[i], b[i], t);
+		return ret;
+	}
+
+	/** Returns true if all elements of vec are true. */
+	FASTGLTF_EXPORT template <std::size_t N>
+	[[nodiscard]] bool all(const vec<bool, N>& vec) noexcept {
+		for (std::size_t i = 0; i < N; ++i)
+			if (!vec[i])
+				return false;
+		return true;
+	}
+
+	/** Returns true if at least one element of vec is true. */
+	FASTGLTF_EXPORT template <std::size_t N>
+	[[nodiscard]] bool any(const vec<bool, N>& vec) noexcept {
+		for (std::size_t i = 0; i < N; ++i)
+			if (vec[i])
+				return true;
+		return false;
+	}
+
+	FASTGLTF_EXPORT template <typename T, std::size_t N>
+	[[nodiscard]] vec<bool, N> equal(const vec<T, N>& a, const T& b) noexcept {
+		vec<bool, N> ret;
+		for (std::size_t i = 0; i < N; ++i)
+			ret[i] = a[i] == b;
+		return ret;
+	}
+	FASTGLTF_EXPORT template <typename T, std::size_t N>
+	[[nodiscard]] vec<bool, N> equal(const vec<T, N>& a, const vec<T, N>& b) noexcept {
+		vec<bool, N> ret;
+		for (std::size_t i = 0; i < N; ++i)
+			ret[i] = a[i] == b[i];
+		return ret;
+	}
+
+	FASTGLTF_EXPORT template <typename T, std::size_t N, std::invocable<T> F>
+	[[nodiscard]] auto transform(const vec<T, N>& a, F&& func) noexcept {
+		using U = std::invoke_result_t<F, T>;
+		vec<U, N> ret;
+		for (std::size_t i = 0; i < N; ++i)
+			ret[i] = std::invoke(func, a[i]);
 		return ret;
 	}
 
@@ -433,18 +464,18 @@ namespace fastgltf::math {
 	FASTGLTF_EXPORT using f64vec4 = f64vec<4>;
 
 	/** A quaternion */
-	FASTGLTF_EXPORT template <typename T>
+	FASTGLTF_EXPORT template <std::floating_point T>
 	class quat {
-		static_assert(std::is_floating_point_v<T>);
-
-		std::array<T, 4> _data;
+		static constexpr std::size_t N = 4;
+		std::array<T, N> _data;
 
 	public:
-		constexpr explicit quat() noexcept : _data {0.f, 0.f, 0.f, 1.f} {}
+		constexpr explicit quat() noexcept : _data { T(0), T(0), T(0), T(1) } {}
 
 		/** Creates a new quaternion from 4 floats in the order X, Y, Z, W */
-		template <typename... Args, std::enable_if_t<sizeof...(Args) == 4, bool> = true>
-		constexpr explicit quat(Args... args) noexcept : _data { std::forward<Args>(args)... } {}
+		template <typename... Args>
+		requires (sizeof...(Args) == 4)
+		constexpr explicit quat(Args... args) noexcept : _data { T(std::forward<Args>(args))... } {}
 
 		static constexpr auto fromPointer(T* ptr) noexcept {
 			quat<T> ret;
@@ -453,49 +484,49 @@ namespace fastgltf::math {
 			return ret;
 		}
 
-		[[nodiscard]] constexpr std::size_t size() const noexcept {
-			return _data.size();
+		[[nodiscard]] static constexpr std::size_t size() noexcept {
+			return N;
 		}
-		[[nodiscard]] constexpr std::size_t size_bytes() const noexcept {
+		[[nodiscard]] static constexpr std::size_t size_bytes() noexcept {
 			return size() * sizeof(T);
 		}
 
-		[[nodiscard]] constexpr decltype(auto) operator[](std::size_t idx) noexcept {
+		[[nodiscard]] constexpr decltype(auto) operator[](std::size_t idx) noexcept FASTGLTF_LIFETIMEBOUND {
 			return _data[idx];
 		}
-		[[nodiscard]] constexpr decltype(auto) operator[](std::size_t idx) const noexcept {
+		[[nodiscard]] constexpr decltype(auto) operator[](std::size_t idx) const noexcept FASTGLTF_LIFETIMEBOUND {
 			return _data[idx];
 		}
 
-		[[nodiscard]] constexpr decltype(auto) x() noexcept {
+		[[nodiscard]] constexpr decltype(auto) x() noexcept FASTGLTF_LIFETIMEBOUND {
 			return (*this)[0];
 		}
-		[[nodiscard]] constexpr decltype(auto) y() noexcept {
+		[[nodiscard]] constexpr decltype(auto) y() noexcept FASTGLTF_LIFETIMEBOUND {
 			return (*this)[1];
 		}
-		[[nodiscard]] constexpr decltype(auto) z() noexcept {
+		[[nodiscard]] constexpr decltype(auto) z() noexcept FASTGLTF_LIFETIMEBOUND {
 			return (*this)[2];
 		}
-		[[nodiscard]] constexpr decltype(auto) w() noexcept {
+		[[nodiscard]] constexpr decltype(auto) w() noexcept FASTGLTF_LIFETIMEBOUND {
 			return (*this)[3];
 		}
-		[[nodiscard]] constexpr decltype(auto) x() const noexcept {
+		[[nodiscard]] constexpr decltype(auto) x() const noexcept FASTGLTF_LIFETIMEBOUND {
 			return (*this)[0];
 		}
-		[[nodiscard]] constexpr decltype(auto) y() const noexcept {
+		[[nodiscard]] constexpr decltype(auto) y() const noexcept FASTGLTF_LIFETIMEBOUND {
 			return (*this)[1];
 		}
-		[[nodiscard]] constexpr decltype(auto) z() const noexcept {
+		[[nodiscard]] constexpr decltype(auto) z() const noexcept FASTGLTF_LIFETIMEBOUND {
 			return (*this)[2];
 		}
-		[[nodiscard]] constexpr decltype(auto) w() const noexcept {
+		[[nodiscard]] constexpr decltype(auto) w() const noexcept FASTGLTF_LIFETIMEBOUND {
 			return (*this)[3];
 		}
 
-		[[nodiscard]] constexpr auto data() noexcept {
+		[[nodiscard]] constexpr auto data() noexcept FASTGLTF_LIFETIMEBOUND {
 			return _data.data();
 		}
-		[[nodiscard]] constexpr auto data() const noexcept {
+		[[nodiscard]] constexpr auto data() const noexcept FASTGLTF_LIFETIMEBOUND {
 			return _data.data();
 		}
 
@@ -519,7 +550,7 @@ namespace fastgltf::math {
 		}
 
 		constexpr auto operator/(T scalar) const noexcept {
-			return quat<T>(*this) *= scalar;
+			return quat<T>(*this) /= scalar;
 		}
 		constexpr auto operator/=(T scalar) noexcept {
 			for (std::size_t i = 0; i < 4; ++i)
@@ -615,6 +646,15 @@ namespace fastgltf::math {
 		return mat<T, 3, 3>(c1, c2, c3);
 	}
 
+	FASTGLTF_EXPORT template <typename T, std::invocable<T> F>
+	[[nodiscard]] auto transform(const quat<T>& q, F&& func) noexcept {
+		using U = std::invoke_result_t<F, T>;
+		vec<U, quat<T>::size()> ret;
+		for (std::size_t i = 0; i < q.size(); ++i)
+			ret[i] = std::invoke(func, q[i]);
+		return ret;
+	}
+
 	FASTGLTF_EXPORT using fquat = quat<float>;
 	FASTGLTF_EXPORT using dquat = quat<double>;
 
@@ -634,7 +674,7 @@ namespace fastgltf::math {
 
 		template <typename... Args, std::size_t... i>
 		constexpr void copy_values(const std::tuple<Args...>& tuple, std::integer_sequence<std::size_t, i...>) noexcept {
-			(..., (_data[i / M][i % N] = std::get<i>(std::move(tuple))));
+			(..., (_data[i / N][i % N] = std::get<i>(std::move(tuple))));
 		}
 
 	public:
@@ -645,11 +685,13 @@ namespace fastgltf::math {
 		}
 
 		/** Creates a matrix from M vectors */
-		template <typename... Args, std::enable_if_t<sizeof...(Args) == M, bool> = true>
+		template <typename... Args>
+		requires (sizeof...(Args) == M)
 		constexpr explicit mat(Args... args) noexcept : _data { std::forward<Args>(args)... } {}
 
 		/** Creates a matrix from N * M floats */
-		template <typename... Args, std::enable_if_t<sizeof...(Args) == M * N, bool> = true>
+		template <typename... Args>
+		requires (sizeof...(Args) == M * N)
 		constexpr explicit mat(Args... args) noexcept {
 			const auto tuple = std::forward_as_tuple(args...);
 			copy_values(tuple, std::make_integer_sequence<std::size_t, sizeof...(Args)>());
@@ -658,14 +700,16 @@ namespace fastgltf::math {
 		constexpr mat(const mat& other) = default;
 
 		/** Truncates the matrix to a smaller one, discarding the additional rows and/or colums  */
-		template <std::size_t Q, std::size_t P, std::enable_if_t<N < Q && M < P, bool> = true>
+		template <std::size_t Q, std::size_t P>
+		requires (N < Q && M < P)
 		constexpr explicit mat(const mat<T, Q, P>& other) noexcept {
 			for (std::size_t i = 0; i < columns(); ++i)
 				(*this).col(i) = vec<T, N>(other.col(i));
 		}
 
 		/** Creates a larger matrix from a smaller one, while initializing the new components to identity  */
-		template <std::size_t Q, std::size_t P, std::enable_if_t<Q < N && P < M, bool> = true>
+		template <std::size_t Q, std::size_t P>
+		requires (Q < N && P < M)
 		constexpr explicit mat(const mat<T, Q, P>& other) noexcept : mat(T(1)) {
 			for (std::size_t i = 0; i < other.columns(); ++i)
 				(*this).col(i) = vec<T, N>(other.col(i));
@@ -687,17 +731,17 @@ namespace fastgltf::math {
 		}
 
 		/** Returns the column vector at the given index. */
-		[[nodiscard]] FASTGLTF_FORCEINLINE constexpr decltype(auto) operator[](std::size_t idx) noexcept {
+		[[nodiscard]] FASTGLTF_FORCEINLINE constexpr decltype(auto) operator[](std::size_t idx) noexcept FASTGLTF_LIFETIMEBOUND {
 			return col(idx);
 		}
-		[[nodiscard]] FASTGLTF_FORCEINLINE constexpr decltype(auto) operator[](std::size_t idx) const noexcept {
+		[[nodiscard]] FASTGLTF_FORCEINLINE constexpr decltype(auto) operator[](std::size_t idx) const noexcept FASTGLTF_LIFETIMEBOUND {
 			return col(idx);
 		}
 
-		[[nodiscard]] FASTGLTF_FORCEINLINE constexpr decltype(auto) col(std::size_t idx) noexcept {
+		[[nodiscard]] FASTGLTF_FORCEINLINE constexpr decltype(auto) col(std::size_t idx) noexcept FASTGLTF_LIFETIMEBOUND {
 			return _data[idx];
 		}
-		[[nodiscard]] FASTGLTF_FORCEINLINE constexpr decltype(auto) col(std::size_t idx) const noexcept {
+		[[nodiscard]] FASTGLTF_FORCEINLINE constexpr decltype(auto) col(std::size_t idx) const noexcept FASTGLTF_LIFETIMEBOUND {
 			return _data[idx];
 		}
 
@@ -714,15 +758,15 @@ namespace fastgltf::math {
 		}
 
 	public:
-		[[nodiscard]] constexpr auto data() noexcept {
+		[[nodiscard]] constexpr auto data() noexcept FASTGLTF_LIFETIMEBOUND {
 			return _data[0].data();
 		}
-		[[nodiscard]] constexpr auto data() const noexcept {
+		[[nodiscard]] constexpr auto data() const noexcept FASTGLTF_LIFETIMEBOUND {
 			return _data[0].data();
 		}
 
 		[[nodiscard]] constexpr bool operator==(const mat<T, N, M>& other) const noexcept {
-			for (std::size_t i = 0; i < N; ++i)
+			for (std::size_t i = 0; i < columns(); ++i)
 				if (col(i) != other.col(i))
 					return false;
 			return true;
@@ -745,7 +789,7 @@ namespace fastgltf::math {
 			return ret;
 		}
 		constexpr auto operator*(vec<T, M> other) const noexcept {
-			vec<T, M> ret = col(0) * other[0];
+			vec<T, N> ret = col(0) * other[0];
 			for (std::size_t i = 1; i < columns(); ++i)
 				ret += col(i) * other[i];
 			return ret;
@@ -758,7 +802,8 @@ namespace fastgltf::math {
 			return ret;
 		}
 
-		template <std::size_t P, std::size_t Q, std::enable_if_t<M == P, bool> = true>
+		template <std::size_t P, std::size_t Q>
+		requires (M == P)
 		constexpr auto operator*(const mat<T, P, Q>& other) const noexcept {
 			mat<T, N, Q> ret(0.f);
 			for (std::size_t i = 0; i < other.columns(); ++i)
@@ -840,7 +885,7 @@ namespace fastgltf::math {
 	}
 
 	/** Computes the affine inverse of a 4x4 matrix */
-	template <typename T>
+	FASTGLTF_EXPORT template <typename T>
 	[[nodiscard]] auto affineInverse(const mat<T, 4, 4>& m) noexcept {
 		const auto inv = inverse(mat<T, 3, 3>(m));
 		const auto l = -inv * vec<T, 3>(m.col(3));
@@ -919,19 +964,27 @@ namespace fastgltf::math {
 	 * to calculate the quaternion from the rotation matrix, which might occasionally loose some
 	 * precision, though we try to use doubles here.
 	 */
-	FASTGLTF_EXPORT inline void decomposeTransformMatrix(fmat4x4 matrix, fvec3& scale, fquat& rotation, fvec3& translation) {
+	FASTGLTF_EXPORT template <std::floating_point T>
+	inline void decomposeTransformMatrix(mat<T, 4, 4> matrix, vec<T, 3>& scale, quat<T>& rotation, vec<T, 3>& translation) {
 		// Extract the translation. We zero the translation out, as we reuse the matrix as
 		// the rotation matrix at the end.
 		translation = matrix.col(3);
-		matrix.col(3) = fvec4(0.f, 0.f, 0.f, matrix.col(3)[3]);
+		matrix.col(3) = vec<T, 4>(T(0), T(0), T(0), matrix.col(3)[3]);
 
 		// Extract the scale. We calculate the euclidean length of the columns.
 		// We then construct a vector with those lengths.
-		scale = math::fvec3(
+		scale = math::vec<T, 3>(
 			length(matrix.col(0)),
 			length(matrix.col(1)),
 			length(matrix.col(2))
 		);
+
+		// If the scale is zero anywhere we want to avoid a 0/0=NaN below. The rotation is undefined
+		// anway, so just return zero there.
+		if (scale.x() == T(0) || scale.y() == T(0) || scale.z() == T(0)) {
+			rotation = quat<T>(0, 0, 0, 1);
+			return;
+		}
 
 		// Remove the scaling from the matrix, leaving only the rotation.
 		// matrix is now the rotation matrix.
@@ -942,20 +995,20 @@ namespace fastgltf::math {
 		// Construct the quaternion. This algo is copied from here:
 		// https://www.euclideanspace.com/maths/geometry/rotations/conversions/matrixToQuaternion/christian.htm.
 		// glTF orders the components as x,y,z,w
-		rotation = math::fquat(
-			max(.0f, 1.f + matrix[0][0] - matrix[1][1] - matrix[2][2]),
-			max(.0f, 1.f - matrix[0][0] + matrix[1][1] - matrix[2][2]),
-			max(.0f, 1.f - matrix[0][0] - matrix[1][1] + matrix[2][2]),
-			max(.0f, 1.f + matrix[0][0] + matrix[1][1] + matrix[2][2])
+		rotation = math::quat<T>(
+			max(T(0), T(1) + matrix[0][0] - matrix[1][1] - matrix[2][2]),
+			max(T(0), T(1) - matrix[0][0] + matrix[1][1] - matrix[2][2]),
+			max(T(0), T(1) - matrix[0][0] - matrix[1][1] + matrix[2][2]),
+			max(T(0), T(1) + matrix[0][0] + matrix[1][1] + matrix[2][2])
 		);
-		rotation.x() = static_cast<float>(sqrt(static_cast<double>(rotation.x()))) / 2;
-		rotation.y() = static_cast<float>(sqrt(static_cast<double>(rotation.y()))) / 2;
-		rotation.z() = static_cast<float>(sqrt(static_cast<double>(rotation.z()))) / 2;
-		rotation.w() = static_cast<float>(sqrt(static_cast<double>(rotation.w()))) / 2;
+		rotation.x() = static_cast<T>(std::sqrt(static_cast<double>(rotation.x()))) / 2;
+		rotation.y() = static_cast<T>(std::sqrt(static_cast<double>(rotation.y()))) / 2;
+		rotation.z() = static_cast<T>(std::sqrt(static_cast<double>(rotation.z()))) / 2;
+		rotation.w() = static_cast<T>(std::sqrt(static_cast<double>(rotation.w()))) / 2;
 
-		rotation.x() = std::copysignf(rotation.x(), matrix[1][2] - matrix[2][1]);
-		rotation.y() = std::copysignf(rotation.y(), matrix[2][0] - matrix[0][2]);
-		rotation.z() = std::copysignf(rotation.z(), matrix[0][1] - matrix[1][0]);
+		rotation.x() = std::copysign(rotation.x(), matrix[1][2] - matrix[2][1]);
+		rotation.y() = std::copysign(rotation.y(), matrix[2][0] - matrix[0][2]);
+		rotation.z() = std::copysign(rotation.z(), matrix[0][1] - matrix[1][0]);
 	}
 } // namespace fastgltf::math
 

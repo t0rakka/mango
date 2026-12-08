@@ -72,11 +72,13 @@ function (mango_apply_isa_to_target target)
             # Clang do via -msse* / -mavx*. Vendored astcenc (in mango-image only)
             # selects its SIMD backend from these macros in astcenc_mathlib.h.
             #
-            # Keep them PRIVATE and scoped to mango-image. If they are PUBLIC (or set
-            # on mango-import3d), simdjson (pulled in via fastgltf) sees __SSE2__ and
-            # takes a key-selector path that calls GCC's __builtin_ctz — which MSVC
-            # does not provide (C3861). mango/configure.hpp already #ifndef-defines
-            # the same names for mango's own TUs.
+            # Keep them PRIVATE and scoped to mango-image. If they are set on
+            # mango-import3d, the vendored simdjson headers (included by fastgltf)
+            # see __SSE2__ and take a key-selector path that calls GCC's
+            # __builtin_ctz, which MSVC does not provide (C3861). The amalgamation
+            # itself is the mango-simdjson object library and is not in this list,
+            # so it does not inherit /arch or -m either. mango/configure.hpp already
+            # #ifndef-defines the same names for mango's own TUs.
             if (${target} STREQUAL "mango-image")
                 if (ENABLE_SSE2 OR ENABLE_SSE4 OR ENABLE_AVX OR ENABLE_AVX2 OR ENABLE_AVX512)
                     target_compile_definitions(${target} PRIVATE "__SSE2__")

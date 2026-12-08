@@ -1,3 +1,4 @@
+// mangofix: C++ and MSVC warning fixes (signed compares, narrowing casts, empty parameter lists, computed-goto labels). Upstream has not moved since 2017-05-22.
 /*
 Copyright (c) 2015-2016, Apple Inc. All rights reserved.
 

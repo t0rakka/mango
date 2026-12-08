@@ -24,10 +24,18 @@
  * OTHER DEALINGS IN THE SOFTWARE.
  */
 
-// mango customization
-#ifdef _MSC_VER
-#pragma warning(disable : 4061 4365 4668 4800 4100 5026 5027 5263 5039 4626 4820 4625 4623)
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
 #endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+// simdjson only provides padded_memory_map on Windows if <windows.h> comes first.
+#include <windows.h>
+#endif
+
+#include <algorithm>
 
 #include <simdjson.h>
 
@@ -39,8 +47,6 @@
 #include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
-#elif defined(_WIN32)
-#include <windows.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -63,7 +69,7 @@ fg::GltfDataBuffer::GltfDataBuffer(const fs::path& path) noexcept {
 	}
 
 	allocatedSize = dataSize + simdjson::SIMDJSON_PADDING;
-	buffer = decltype(buffer)(new(std::nothrow) std::byte[allocatedSize]); // To mimic std::make_unique_for_overwrite (C++20)
+	buffer = decltype(buffer)(new (std::nothrow) std::byte[allocatedSize]);
 
 	if (buffer != nullptr) {
 		// Copy the data and fill the padding region with zeros.
@@ -80,17 +86,15 @@ fg::GltfDataBuffer::GltfDataBuffer(const std::byte *bytes, const std::size_t cou
 	allocateAndCopy(bytes);
 }
 
-#if FASTGLTF_CPP_20
-fg::GltfDataBuffer::GltfDataBuffer(std::span<std::byte> span) noexcept {
+fg::GltfDataBuffer::GltfDataBuffer(const std::span<std::byte> span) noexcept {
 	assert(span.data() != nullptr && "Passing nullptr is not allowed");
 	dataSize = span.size_bytes();
 	allocateAndCopy(span.data());
 }
-#endif
 
 void fg::GltfDataBuffer::allocateAndCopy(const std::byte *bytes) noexcept {
 	allocatedSize = dataSize + simdjson::SIMDJSON_PADDING;
-	buffer = decltype(buffer)(new(std::nothrow) std::byte[allocatedSize]);
+	buffer = decltype(buffer)(new (std::nothrow) std::byte[allocatedSize]);
 
 	if (buffer != nullptr) {
 		std::memcpy(buffer.get(), bytes, dataSize);
@@ -105,8 +109,8 @@ void fg::GltfDataBuffer::read(void *ptr, std::size_t count) {
 	idx += count;
 }
 
-fg::span<std::byte> fg::GltfDataBuffer::read(std::size_t count, [[maybe_unused]] std::size_t padding) {
-	span<std::byte> sub(buffer.get() + idx, count);
+std::span<std::byte> fg::GltfDataBuffer::read(std::size_t count, [[maybe_unused]] std::size_t padding) {
+	std::span sub(buffer.get() + idx, count);
 	idx += count;
 	return sub;
 }
@@ -137,15 +141,17 @@ void fg::GltfFileStream::read(void *ptr, std::size_t count) {
 			static_cast<std::streamsize>(count));
 }
 
-fg::span<std::byte> fg::GltfFileStream::read(std::size_t count, std::size_t padding) {
-	static_assert(sizeof(decltype(buf)::value_type) == sizeof(std::byte));
+std::span<std::byte> fg::GltfFileStream::read(const std::size_t count, const std::size_t padding) {
+	if (const auto n = count + padding; buf.size() < n) {
+		buf = static_vector<std::byte>(for_overwrite, n);
+	}
 
-	buf.resize(count + padding);
 	fileStream.read(
 			reinterpret_cast<char*>(buf.data()),
 			static_cast<std::streamsize>(count));
 
-	return span<std::byte>(reinterpret_cast<std::byte*>(buf.data()), buf.size());
+	std::memset(buf.data() + count, 0, padding);
+	return { buf.data(), count };
 }
 
 void fg::GltfFileStream::reset() {
@@ -161,8 +167,38 @@ std::size_t fg::GltfFileStream::totalSize() {
 }
 
 #if defined(FASTGLTF_HAS_MEMORY_MAPPED_FILE)
+namespace fastgltf::internal {
+#if SIMDJSON_HAS_PADDED_MEMORY_MAP
+	struct PaddedMemoryMap {
+		simdjson::padded_memory_map map;
+
+		explicit PaddedMemoryMap(const char* path) noexcept : map(path) {}
+	};
+#else
+	struct PaddedMemoryMap {};
+#endif
+} // namespace fastgltf::internal
+
 #if defined(_WIN32)
 fg::MappedGltfFile::MappedGltfFile(const fs::path& path) noexcept {
+#if SIMDJSON_HAS_PADDED_MEMORY_MAP
+	// simdjson opens the file with CreateFileA, so it only gets ASCII paths.
+	const auto& widePath = path.native();
+	if (std::all_of(widePath.begin(), widePath.end(), [](wchar_t c) { return c < 0x80; })) {
+		std::string asciiPath(widePath.size(), '\0');
+		std::transform(widePath.begin(), widePath.end(), asciiPath.begin(),
+					   [](wchar_t c) { return static_cast<char>(c); });
+		memoryMap = std::make_unique<internal::PaddedMemoryMap>(asciiPath.c_str());
+		if (memoryMap->map.is_valid()) {
+			const auto view = memoryMap->map.view();
+			mappedFile = const_cast<char*>(view.data());
+			fileSize = static_cast<std::uint64_t>(view.size());
+			return;
+		}
+		memoryMap.reset();
+	}
+#endif
+
 	// Create file with FILE_FLAG_SEQUENTIAL_SCAN flag, to match the Parser behaviour.
 	auto* file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
 							 OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
@@ -196,52 +232,45 @@ fg::MappedGltfFile::MappedGltfFile(const fs::path& path) noexcept {
 		return;
 	}
 	mappedFile = map;
+
+	SYSTEM_INFO systemInfo;
+	GetSystemInfo(&systemInfo);
+	const auto pageSize = static_cast<std::size_t>(systemInfo.dwPageSize);
+	mappedSize = (static_cast<std::size_t>(fileSize) + pageSize - 1) / pageSize * pageSize;
+}
 #else
-fg::MappedGltfFile::MappedGltfFile(const fs::path& path) noexcept : mappedFile(MAP_FAILED) {
-	// Open the file
-	const auto fd = open(path.c_str(), O_RDONLY, 0);
-	if (fd == -1) {
+fg::MappedGltfFile::MappedGltfFile(const fs::path& path) noexcept {
+	if (access(path.c_str(), R_OK) != 0) {
 		// TODO: Cover actual error messages using std::strerror(errno)?
 		error = Error::InvalidPath;
 		return;
 	}
 
-	// Get the file size
-	struct stat statInfo {};
-	if (fstat(fd, &statInfo) != 0) {
-		error = Error::InvalidPath;
+	// Unlike a plain mmap of the file, simdjson's mapping is followed by zeroed padding,
+	// even when the file ends just before a page boundary.
+	memoryMap = std::make_unique<internal::PaddedMemoryMap>(path.c_str());
+	if (!memoryMap->map.is_valid()) {
+		memoryMap.reset();
+		error = Error::FileBufferAllocationFailed;
 		return;
 	}
+	const auto view = memoryMap->map.view();
+	mappedFile = const_cast<char*>(view.data());
+	fileSize = static_cast<std::uint64_t>(view.size());
 
-	// Map the file
-	mappedFile = mmap(nullptr,
-					  statInfo.st_size,
-					  PROT_READ,
-					  MAP_PRIVATE,
-					  fd,
-					  0);
-	if (mappedFile != MAP_FAILED) {
-		fileSize = static_cast<std::uint64_t>(statInfo.st_size);
-
-		// Hint about map access
-		madvise(mappedFile, fileSize, MADV_SEQUENTIAL);
-	} else {
-		error = Error::FileBufferAllocationFailed;
-	}
-
-	// The file descriptor is not used for the memory mapped and is not required anymore.
-	close(fd);
-#endif
+	// Hint about map access
+	madvise(mappedFile, fileSize, MADV_SEQUENTIAL);
 }
+#endif
 
 fg::MappedGltfFile::MappedGltfFile(fastgltf::MappedGltfFile &&other) noexcept {
-#if defined(_WIN32)
 	mappedFile = std::exchange(other.mappedFile, nullptr);
+	memoryMap = std::move(other.memoryMap);
+#if defined(_WIN32)
 	fileMapping = std::exchange(other.fileMapping, nullptr);
 	fileHandle = std::exchange(other.fileHandle, nullptr);
-#else
-	// Make sure that munmap is never called when other gets destructed.
-	mappedFile = std::exchange(other.mappedFile, MAP_FAILED);
+	mappedSize = other.mappedSize;
+	buf = std::move(other.buf);
 #endif
 	fileSize = other.fileSize;
 	idx = other.idx;
@@ -250,7 +279,7 @@ fg::MappedGltfFile::MappedGltfFile(fastgltf::MappedGltfFile &&other) noexcept {
 
 fg::MappedGltfFile& fg::MappedGltfFile::operator=(fastgltf::MappedGltfFile &&other) noexcept {
 #if defined(_WIN32)
-	if (mappedFile != nullptr) {
+	if (memoryMap == nullptr && mappedFile != nullptr) {
 		UnmapViewOfFile(mappedFile);
 	}
 	mappedFile = std::exchange(other.mappedFile, nullptr);
@@ -264,12 +293,12 @@ fg::MappedGltfFile& fg::MappedGltfFile::operator=(fastgltf::MappedGltfFile &&oth
 		CloseHandle(fileHandle);
 	}
 	fileHandle = std::exchange(other.fileHandle, nullptr);
+	mappedSize = other.mappedSize;
+	buf = std::move(other.buf);
 #else
-	if (mappedFile != MAP_FAILED) {
-		munmap(mappedFile, fileSize);
-	}
-	mappedFile = std::exchange(other.mappedFile, MAP_FAILED);
+	mappedFile = std::exchange(other.mappedFile, nullptr);
 #endif
+	memoryMap = std::move(other.memoryMap);
 	fileSize = other.fileSize;
 	idx = other.idx;
 	error = other.error;
@@ -278,7 +307,7 @@ fg::MappedGltfFile& fg::MappedGltfFile::operator=(fastgltf::MappedGltfFile &&oth
 
 fg::MappedGltfFile::~MappedGltfFile() noexcept {
 #if defined(_WIN32)
-	if (mappedFile != nullptr) {
+	if (memoryMap == nullptr && mappedFile != nullptr) {
 		UnmapViewOfFile(mappedFile);
 	}
 	if (fileMapping != nullptr) {
@@ -286,10 +315,6 @@ fg::MappedGltfFile::~MappedGltfFile() noexcept {
 	}
 	if (fileHandle != nullptr) {
 		CloseHandle(fileHandle);
-	}
-#else
-	if (mappedFile != MAP_FAILED) {
-		munmap(mappedFile, fileSize);
 	}
 #endif
 }
@@ -299,10 +324,20 @@ void fg::MappedGltfFile::read(void *ptr, std::size_t count) {
 	idx += count;
 }
 
-fg::span<std::byte> fg::MappedGltfFile::read(std::size_t count, [[maybe_unused]] std::size_t padding) {
-	span<std::byte> sub(static_cast<std::byte*>(mappedFile) + idx, count);
+std::span<std::byte> fg::MappedGltfFile::read(const std::size_t count, [[maybe_unused]] const std::size_t padding) {
+	auto* start = static_cast<std::byte*>(mappedFile) + idx;
 	idx += count;
-	return sub;
+#if defined(_WIN32)
+	if (memoryMap == nullptr && idx + padding > mappedSize) {
+		if (const auto n = count + padding; buf.size() < n) {
+			buf = static_vector<std::byte>(for_overwrite, n);
+		}
+		std::memcpy(buf.data(), start, count);
+		std::memset(buf.data() + count, 0, padding);
+		return { buf.data(), count };
+	}
+#endif
+	return { start, count };
 }
 
 void fg::MappedGltfFile::reset() {
@@ -371,6 +406,39 @@ fg::AndroidGltfDataBuffer::AndroidGltfDataBuffer(const fs::path& path, std::uint
 }
 #endif
 #pragma endregion
+
+fg::GltfDataString::GltfDataString(std::string&& str) : _str(std::move(str)) {
+	_str.append(simdjson::SIMDJSON_PADDING, '\0');
+}
+
+fg::GltfDataString::GltfDataString(std::string_view view) {
+	_str.reserve(view.size() + simdjson::SIMDJSON_PADDING);
+	_str = view;
+	_str.append(simdjson::SIMDJSON_PADDING, '\0');
+}
+
+void fg::GltfDataString::read(void *ptr, std::size_t count) {
+	std::memcpy(ptr, _str.data() + _offset, count);
+	_offset += count;
+}
+
+std::span<std::byte> fg::GltfDataString::read(std::size_t count, [[maybe_unused]] std::size_t padding) {
+	std::span sub(reinterpret_cast<std::byte*>(_str.data()) + _offset, count);
+	_offset += count;
+	return sub;
+}
+
+void fg::GltfDataString::reset() {
+	_offset = 0;
+}
+
+std::size_t fg::GltfDataString::bytesRead() {
+	return _offset;
+}
+
+std::size_t fg::GltfDataString::totalSize() {
+	return _str.size() - simdjson::SIMDJSON_PADDING;
+}
 #pragma endregion
 
 #pragma region Parser I/O
@@ -379,12 +447,12 @@ fg::Expected<fg::DataSource> fg::Parser::loadFileFromApk(const fs::path& path) c
 	auto file = deletable_unique_ptr<AAsset, AAsset_close>(
 		AAssetManager_open(androidAssetManager, path.c_str(), AASSET_MODE_BUFFER));
 	if (file == nullptr) {
-		return Error::MissingExternalBuffer;
+		return Error::MissingExternalFile;
 	}
 
 	const auto length = AAsset_getLength(file.get());
 	if (length == 0) {
-		return Error::MissingExternalBuffer;
+		return Error::MissingExternalFile;
 	}
 
 	if (config.mapCallback != nullptr) {
@@ -400,7 +468,7 @@ fg::Expected<fg::DataSource> fg::Parser::loadFileFromApk(const fs::path& path) c
 		}
 	}
 
-	StaticVector<std::byte> data(static_cast<std::size_t>(length));
+	static_vector<std::byte> data(for_overwrite, static_cast<std::size_t>(length));
 	AAsset_read(file.get(), data.data(), length);
 	sources::Array arraySource {
 		std::move(data),
@@ -409,25 +477,8 @@ fg::Expected<fg::DataSource> fg::Parser::loadFileFromApk(const fs::path& path) c
 }
 #endif
 
-fg::Expected<fg::DataSource> fg::Parser::loadFileFromUri(URIView& uri) const noexcept {
-	URI decodedUri(uri.path()); // Re-allocate so we can decode potential characters.
-	// JSON strings are always in UTF-8, so we can safely always use u8path here.
-	// Since u8path is deprecated with C++20 and newer, u8path is deprecated.
-	// As there is no other proper solution that doesn't do something illegal,
-	// we'll just disable related warnings here.
-#if defined(__GNUC__) || defined(__clang__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-#elif defined(_MSC_VER)
-#pragma warning(push)
-#pragma warning(disable : 4996)
-#endif
-	auto path = directory / fs::u8path(decodedUri.path());
-#if defined(__GNUC__) || defined(__clang__)
-#pragma GCC diagnostic pop
-#elif defined(_MSC_VER)
-#pragma warning(pop)
-#endif
+fg::Expected<fg::DataSource> fg::Parser::loadFileFromUri(const URIView& uri) const noexcept {
+	auto path = directory / uri.fspath();
 
 #if defined(__ANDROID__)
 	if (androidAssetManager != nullptr) {
@@ -441,7 +492,7 @@ fg::Expected<fg::DataSource> fg::Parser::loadFileFromUri(URIView& uri) const noe
 	// If we were instructed to load external buffers and the files don't exist, we'll return an error.
 	std::error_code error;
 	if (!fs::exists(path, error) || error) {
-		return Error::MissingExternalBuffer;
+		return Error::MissingExternalFile;
 	}
 
 	auto length = static_cast<std::streamsize>(fs::file_size(path, error));
@@ -464,7 +515,7 @@ fg::Expected<fg::DataSource> fg::Parser::loadFileFromUri(URIView& uri) const noe
 		}
 	}
 
-	StaticVector<std::byte> data(static_cast<std::size_t>(length));
+	static_vector<std::byte> data(for_overwrite, static_cast<std::size_t>(length));
 	file.read(reinterpret_cast<char*>(data.data()), length);
 	sources::Array arraySource {
 		std::move(data),

@@ -721,11 +721,6 @@ function (mango_link_libraries)
         find_module(mango-image LCMS2 PRIVATE REQUIRED lcms2 lcms2 lcms2::lcms2 0)
     endif ()
 
-    if (BUILD_IMPORT3D)
-        message("[Required Libraries: import3d]")
-        find_module(mango-import3d SIMDJSON ${INTERFACE} REQUIRED simdjson simdjson simdjson::simdjson 0)
-    endif ()
-
     message("[Optional Libraries: core]")
 
     if (LIBRARY_BZIP2)
