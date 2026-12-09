@@ -567,8 +567,8 @@ public:
             return;
         }
 
-        m_decoder->decode(memory, m_filename, [this] (const TextureResult& result) { onReady(false, result); }, false);
-        m_decoder->decode(memory, m_filename, [this] (const TextureResult& result) { onReady(true, result); }, true);
+        m_decoder->decode(memory, m_filename, [this] (const TextureResult& result) { onReady(false, result); }, TextureMipmapMode::None);
+        m_decoder->decode(memory, m_filename, [this] (const TextureResult& result) { onReady(true, result); }, TextureMipmapMode::Clamp);
         m_decoder->wait();
 
         if (m_ready != 2)

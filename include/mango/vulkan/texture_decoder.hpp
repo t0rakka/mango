@@ -20,6 +20,42 @@ namespace mango::vulkan
 
     class VulkanContext;
 
+    // None keeps the base level. Clamp is the file-texture path: a linear blit
+    // whose samples stay inside the image. Tile is the procedural path: a
+    // triangle filter with both axes wrapped, because a blit cannot read the
+    // texels past the edge. Tile's interior is a little wider than Clamp; the
+    // border is where the two modes differ.
+    enum class TextureMipmapMode
+    {
+        None,
+        Clamp,
+        Tile,
+    };
+
+    // Pipeline and views recorded by a Tile chain. Keep it alive until the
+    // command buffer that generated the chain has retired. Clamp leaves it empty.
+    class TextureMipChainKeep
+    {
+    public:
+        TextureMipChainKeep() noexcept;
+        ~TextureMipChainKeep();
+
+        TextureMipChainKeep(TextureMipChainKeep&& other) noexcept;
+        TextureMipChainKeep& operator = (TextureMipChainKeep&& other) noexcept;
+
+        TextureMipChainKeep(const TextureMipChainKeep&) = delete;
+        TextureMipChainKeep& operator = (const TextureMipChainKeep&) = delete;
+
+    private:
+        struct State;
+        std::unique_ptr<State> m;
+
+        friend bool generateTextureMipChain(VkDevice device, VkCommandBuffer cmd, VkImage image,
+            VkFormat format, u32 width, u32 height, u32 levels, TextureMipmapMode mode, TextureMipChainKeep& keep);
+        friend bool generateTiledMipChain(VkDevice device, VkCommandBuffer cmd, VkImage image,
+            VkFormat format, u32 width, u32 height, u32 levels, TextureMipChainKeep& keep);
+    };
+
     // -------------------------------------------------------------------
     // TextureDecoder
     // -------------------------------------------------------------------
@@ -230,11 +266,11 @@ namespace mango::vulkan
         ~TextureDecoder();
 
         // filename selects the decoder by extension (a bare ".jpg" works too).
-        // mipmaps allocates the full chain, decodes the base level into it, and
-        // blits the rest in place. File mip chains (DDS, KTX, PVR) are not
-        // uploaded; the base level is the only source.
+        // Clamp and Tile allocate the full chain, decode the base level into it,
+        // and build the rest in place. File mip chains (DDS, KTX, PVR) are not
+        // uploaded; the base level is the only source. File textures want Clamp.
         Texture decode(ConstMemory memory, const std::string& filename, Callback callback,
-                       bool mipmaps = false);
+                       TextureMipmapMode mipmaps = TextureMipmapMode::None);
 
         // The callback still fires, with Cancelled. CPU decodes stop early; GPU work
         // already submitted runs to completion before the callback.
@@ -271,11 +307,17 @@ namespace mango::vulkan
     // True when a LINEAR blit can read and write this optimal-tiling format.
     bool textureFormatCanBlit(VkPhysicalDevice physical, VkFormat format);
 
+    // True when Tile can sample the image and draw the next mip into it.
+    bool textureFormatCanDraw(VkPhysicalDevice physical, VkFormat format);
+
     // Level 0 is VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL. Levels 1..levels-1
-    // are UNDEFINED. Every level is left SHADER_READ_ONLY_OPTIMAL. The image
-    // must have been created with at least `levels` and with TRANSFER_SRC and
-    // TRANSFER_DST. A LINEAR blit needs a graphics queue.
-    void generateTextureMipChain(VkCommandBuffer cmd, VkImage image, u32 width, u32 height, u32 levels);
+    // are UNDEFINED. Every level is left SHADER_READ_ONLY_OPTIMAL.
+    // Clamp needs TRANSFER_SRC, TRANSFER_DST, and a graphics queue.
+    // Tile needs SAMPLED, COLOR_ATTACHMENT, `format` equal to the image format
+    // (stored codes, not an sRGB view), and a graphics queue. `keep` outlives
+    // the command buffer. None does nothing.
+    bool generateTextureMipChain(VkDevice device, VkCommandBuffer cmd, VkImage image, VkFormat format,
+        u32 width, u32 height, u32 levels, TextureMipmapMode mode, TextureMipChainKeep& keep);
 
     std::string_view getString(TextureStatus status);
     std::string_view getString(TextureDecodePath path);

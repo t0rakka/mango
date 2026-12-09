@@ -78,11 +78,12 @@ namespace mango::vulkan
         bool sourceLinear = false;
 
         // Encode every level of the source into a compressed image (or a
-        // concatenated block buffer, level 0 first). The source VkImage must
-        // already hold that chain: TextureDecoder built it, or host pixels
-        // were uploaded into one. pixelFormat is the format of that image
-        // (the view format used to sample each level).
-        bool mipmaps = false;
+        // concatenated block buffer, level 0 first). A device VkImage must
+        // already hold that chain. Host pixels are uploaded and the chain is
+        // built here: Clamp for a file, Tile for a repeating procedural image.
+        // pixelFormat is the format of that image (the view format used to
+        // sample each level).
+        TextureMipmapMode mipmaps = TextureMipmapMode::None;
 
         // Host feed. Tightly packed rows when stride is 0. pixelFormat is the
         // uncompressed format those bytes are stored in.

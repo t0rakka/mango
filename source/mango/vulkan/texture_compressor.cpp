@@ -34,6 +34,11 @@ namespace mango::vulkan
     namespace
     {
 
+        bool mipChain(TextureMipmapMode mode)
+        {
+            return mode != TextureMipmapMode::None;
+        }
+
         struct AstcFootprint
         {
             int w = 0;
@@ -763,11 +768,13 @@ namespace mango::vulkan
                 .imageType = VK_IMAGE_TYPE_2D,
                 .format = req.pixelFormat,
                 .extent = { req.width, req.height, 1 },
-                .mipLevels = req.mipmaps ? textureLevelCount(req.width, req.height) : 1u,
+                .mipLevels = mipChain(req.mipmaps) ? textureLevelCount(req.width, req.height) : 1u,
                 .arrayLayers = 1,
                 .samples = VK_SAMPLE_COUNT_1_BIT,
                 .tiling = VK_IMAGE_TILING_OPTIMAL,
-                .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT
+                    | (req.mipmaps == TextureMipmapMode::Clamp ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : VkImageUsageFlags(0))
+                    | (req.mipmaps == TextureMipmapMode::Tile ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : VkImageUsageFlags(0)),
                 .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
                 .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
             };
@@ -792,7 +799,9 @@ namespace mango::vulkan
                 return false;
             }
 
-            return submitWait([&] (VkCommandBuffer cmd)
+            TextureMipChainKeep keep;
+            bool mip_ok = true;
+            const bool submitted = submitWait([&] (VkCommandBuffer cmd)
             {
                 VkImageMemoryBarrier toDst
                 {
@@ -817,18 +826,38 @@ namespace mango::vulkan
                 vkCmdCopyBufferToImage(cmd, up.staging.buffer, up.image.image,
                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 
+                VkPipelineStageFlags next = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+                VkAccessFlags next_access = VK_ACCESS_SHADER_READ_BIT;
+                if (req.mipmaps == TextureMipmapMode::Clamp)
+                {
+                    next |= VK_PIPELINE_STAGE_TRANSFER_BIT;
+                    next_access |= VK_ACCESS_TRANSFER_READ_BIT;
+                }
+                if (req.mipmaps == TextureMipmapMode::Tile)
+                    next |= VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+
                 VkImageMemoryBarrier toSample = toDst;
                 toSample.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-                toSample.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                toSample.dstAccessMask = next_access;
                 toSample.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
                 toSample.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
                 vkCmdPipelineBarrier(cmd,
-                    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT, next,
                     0, 0, nullptr, 0, nullptr, 1, &toSample);
-                if (req.mipmaps)
-                    generateTextureMipChain(cmd, up.image.image, req.width, req.height,
-                        textureLevelCount(req.width, req.height));
+                if (mipChain(req.mipmaps))
+                {
+                    mip_ok = generateTextureMipChain(device, cmd, up.image.image, req.pixelFormat,
+                        req.width, req.height, textureLevelCount(req.width, req.height), req.mipmaps, keep);
+                }
             }, error);
+            keep = {};
+            if (!submitted || !mip_ok)
+            {
+                if (submitted && !mip_ok)
+                    error = "compress: mipmap generation failed";
+                return false;
+            }
+            return true;
         }
 
         CompressResult run(const Job& job)
@@ -854,19 +883,24 @@ namespace mango::vulkan
                 failed.error = "compress: size, and either a source image or host pixels, are required";
                 return failed;
             }
-            if (req.mipmaps && hostSource && !graphics)
+            if (mipChain(req.mipmaps) && hostSource && !graphics)
             {
                 failed.error = "compress: mipmaps need a graphics queue";
                 return failed;
             }
-            if (req.mipmaps && req.pixelFormat == VK_FORMAT_UNDEFINED)
+            if (mipChain(req.mipmaps) && req.pixelFormat == VK_FORMAT_UNDEFINED)
             {
                 failed.error = "compress: mipmaps need pixelFormat set to the source image format";
                 return failed;
             }
-            if (req.mipmaps && hostSource && !textureFormatCanBlit(physical, req.pixelFormat))
+            if (req.mipmaps == TextureMipmapMode::Clamp && hostSource && !textureFormatCanBlit(physical, req.pixelFormat))
             {
                 failed.error = "compress: source format cannot be blitted for mipmaps";
+                return failed;
+            }
+            if (req.mipmaps == TextureMipmapMode::Tile && hostSource && !textureFormatCanDraw(physical, req.pixelFormat))
+            {
+                failed.error = "compress: source format cannot be drawn for tiled mipmaps";
                 return failed;
             }
             if (!isSupported(req.format))
@@ -926,9 +960,9 @@ namespace mango::vulkan
                 sourceView = uploaded.view;
             }
 
-            const u32 levelCount = req.mipmaps ? textureLevelCount(req.width, req.height) : 1u;
+            const u32 levelCount = mipChain(req.mipmaps) ? textureLevelCount(req.width, req.height) : 1u;
             ImageAllocation chain;
-            if (req.mipmaps && req.output == CompressOutput::Image)
+            if (mipChain(req.mipmaps) && req.output == CompressOutput::Image)
             {
                 VkImageCreateInfo chainInfo
                 {
@@ -969,7 +1003,7 @@ namespace mango::vulkan
             VkImage encImage = sourceImage;
             VkImageView encView = sourceView;
             VkImageView ownedView = VK_NULL_HANDLE;
-            if (req.mipmaps)
+            if (mipChain(req.mipmaps))
             {
                 VkImageViewCreateInfo levelView
                 {
@@ -1016,7 +1050,7 @@ namespace mango::vulkan
             u64 blockBytes = 0;
             ImageAllocation* imageOut = nullptr;
             VkImageView* viewOut = nullptr;
-            if (req.mipmaps || req.output == CompressOutput::Blocks)
+            if (mipChain(req.mipmaps) || req.output == CompressOutput::Blocks)
             {
                 blockBytes = blockByteCount(written, encW, encH);
                 if (blockBytes == 0)
@@ -1028,7 +1062,7 @@ namespace mango::vulkan
                 levelBlocks.resize(size_t(blockBytes));
                 blockData = levelBlocks.data();
             }
-            if (!req.mipmaps && req.output == CompressOutput::Image)
+            if (!mipChain(req.mipmaps) && req.output == CompressOutput::Image)
             {
                 imageOut = &image;
                 viewOut = &view;
@@ -1219,7 +1253,7 @@ namespace mango::vulkan
                 destroyChain();
                 return encoded;
             }
-            if (!req.mipmaps)
+            if (!mipChain(req.mipmaps))
                 return encoded;
 
             mip_ms += encoded.encode_ms;
