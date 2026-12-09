@@ -77,6 +77,13 @@ namespace mango::vulkan
         VkImageView sourceView = VK_NULL_HANDLE;
         bool sourceLinear = false;
 
+        // Encode every level of the source into a compressed image (or a
+        // concatenated block buffer, level 0 first). The source VkImage must
+        // already hold that chain: TextureDecoder built it, or host pixels
+        // were uploaded into one. pixelFormat is the format of that image
+        // (the view format used to sample each level).
+        bool mipmaps = false;
+
         // Host feed. Tightly packed rows when stride is 0. pixelFormat is the
         // uncompressed format those bytes are stored in.
         const u8* pixels = nullptr;
@@ -95,6 +102,7 @@ namespace mango::vulkan
         VkFormat requested = VK_FORMAT_UNDEFINED;  // what the caller asked for
         u32 width = 0;
         u32 height = 0;
+        u32 levels = 1;
         double encode_ms = 0.0;
         std::string error;
 

@@ -73,6 +73,7 @@ namespace mango::vulkan
 
         VkFormat format = VK_FORMAT_UNDEFINED;          // view to sample. sRGB decodes to linear light
         VkFormat image_format = VK_FORMAT_UNDEFINED;    // image format. 8-bit sRGB is UNORM codes, mutable to format
+        u32 levels = 1;                                 // mip chain length. 1 is the base level only
 
         bool linear = false;        // stored values are linear (format is not an _SRGB view)
         bool needs_tonemap = false; // scene-linear values can exceed display range
@@ -229,7 +230,11 @@ namespace mango::vulkan
         ~TextureDecoder();
 
         // filename selects the decoder by extension (a bare ".jpg" works too).
-        Texture decode(ConstMemory memory, const std::string& filename, Callback callback);
+        // mipmaps allocates the full chain, decodes the base level into it, and
+        // blits the rest in place. File mip chains (DDS, KTX, PVR) are not
+        // uploaded; the base level is the only source.
+        Texture decode(ConstMemory memory, const std::string& filename, Callback callback,
+                       bool mipmaps = false);
 
         // The callback still fires, with Cancelled. CPU decodes stop early; GPU work
         // already submitted runs to completion before the callback.
@@ -259,6 +264,18 @@ namespace mango::vulkan
     // with SAMPLED) for compute-decoded images: they carry STORAGE usage on a
     // mutable UNORM image that the _SRGB view format cannot express.
     VkImageView createTextureView(VkDevice device, const ImageAllocation& image, const TextureInfo& info);
+
+    // Levels in a full 2D chain, including the base. 1x1 is one level.
+    u32 textureLevelCount(u32 width, u32 height);
+
+    // True when a LINEAR blit can read and write this optimal-tiling format.
+    bool textureFormatCanBlit(VkPhysicalDevice physical, VkFormat format);
+
+    // Level 0 is VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL. Levels 1..levels-1
+    // are UNDEFINED. Every level is left SHADER_READ_ONLY_OPTIMAL. The image
+    // must have been created with at least `levels` and with TRANSFER_SRC and
+    // TRANSFER_DST. A LINEAR blit needs a graphics queue.
+    void generateTextureMipChain(VkCommandBuffer cmd, VkImage image, u32 width, u32 height, u32 levels);
 
     std::string_view getString(TextureStatus status);
     std::string_view getString(TextureDecodePath path);

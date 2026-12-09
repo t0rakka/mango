@@ -515,6 +515,7 @@ struct TextureDecoder::Impl
         bool downscale = false;
         bool jpeg = false;
         bool storage = false;              // image created for compute writes
+        bool mipmaps = false;
         std::string compute_reason;        // set when a JPEG cannot take compute before parsing
 
         ImageAllocation image;
@@ -550,6 +551,7 @@ struct TextureDecoder::Impl
 
     VkPhysicalDevice m_physical_device;
     VkDevice m_device;
+    bool m_graphics = false;
     VkQueue m_queue;
     u32 m_queue_family;
     Allocator& m_allocator;
@@ -603,6 +605,12 @@ struct TextureDecoder::Impl
         VkPhysicalDeviceProperties props = {};
         vkGetPhysicalDeviceProperties(physicalDevice, &props);
         m_max_dimension = props.limits.maxImageDimension2D;
+
+        u32 family_count = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, &family_count, nullptr);
+        std::vector<VkQueueFamilyProperties> families(family_count);
+        vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, &family_count, families.data());
+        m_graphics = family < family_count && (families[family].queueFlags & VK_QUEUE_GRAPHICS_BIT);
 
         VkCommandPoolCreateInfo pool_info =
         {
@@ -706,7 +714,7 @@ struct TextureDecoder::Impl
     // decode (any thread)
     // -----------------------------------------------------------------------
 
-    Texture decode(ConstMemory memory, const std::string& filename, Callback callback)
+    Texture decode(ConstMemory memory, const std::string& filename, Callback callback, bool mipmaps)
     {
         Texture texture;
 
@@ -736,6 +744,7 @@ struct TextureDecoder::Impl
         job->memory = memory;
         job->extension = lowerExtension(filename);
         job->jpeg = isJpegExtension(job->extension);
+        job->mipmaps = mipmaps;
 
         job->decoder = std::make_unique<ImageDecoder>(memory, filename);
         if (!job->decoder->isDecoder())
@@ -772,6 +781,20 @@ struct TextureDecoder::Impl
         info.image_format = plan.format == VK_FORMAT_R8G8B8A8_SRGB
             ? VK_FORMAT_R8G8B8A8_UNORM
             : plan.format;
+        if (mipmaps)
+        {
+            if (!m_graphics)
+            {
+                texture.error = "mipmaps need a graphics queue";
+                return texture;
+            }
+            if (!textureFormatCanBlit(m_physical_device, info.image_format))
+            {
+                texture.error = "image format cannot be blitted for mipmaps";
+                return texture;
+            }
+            info.levels = textureLevelCount(info.width, info.height);
+        }
         info.linear = plan.convert || plan.format != VK_FORMAT_R8G8B8A8_SRGB;
         info.needs_tonemap = isHdrContent(header, plan);
         info.color = header.color;
@@ -866,7 +889,7 @@ struct TextureDecoder::Impl
             .imageType = VK_IMAGE_TYPE_2D,
             .format = job.plan.format,
             .extent = { job.info.width, job.info.height, 1 },
-            .mipLevels = 1,
+            .mipLevels = job.info.levels,
             .arrayLayers = 1,
             .samples = VK_SAMPLE_COUNT_1_BIT,
             .tiling = VK_IMAGE_TILING_OPTIMAL,
@@ -1335,6 +1358,8 @@ struct TextureDecoder::Impl
         };
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
             0, 0, nullptr, 0, nullptr, 1, &to_read);
+        if (job.info.levels > 1)
+            generateTextureMipChain(cmd, job.image.image, job.info.width, job.info.height, job.info.levels);
     }
 
     // Record a primary command buffer; queue submit is batched in process().
@@ -1387,6 +1412,8 @@ struct TextureDecoder::Impl
                 vkEndCommandBuffer(job.cmd);
                 return false;
             }
+            if (job.info.levels > 1)
+                generateTextureMipChain(job.cmd, job.image.image, job.info.width, job.info.height, job.info.levels);
         }
         else
         {
@@ -1631,9 +1658,9 @@ TextureDecoder::~TextureDecoder()
 {
 }
 
-TextureDecoder::Texture TextureDecoder::decode(ConstMemory memory, const std::string& filename, Callback callback)
+TextureDecoder::Texture TextureDecoder::decode(ConstMemory memory, const std::string& filename, Callback callback, bool mipmaps)
 {
-    return m->decode(memory, filename, std::move(callback));
+    return m->decode(memory, filename, std::move(callback), mipmaps);
 }
 
 void TextureDecoder::cancel(Handle handle)
@@ -1680,13 +1707,103 @@ VkImageView createTextureView(VkDevice device, const ImageAllocation& image, con
         .image = image.image,
         .viewType = VK_IMAGE_VIEW_TYPE_2D,
         .format = info.format,
-        .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+        .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, info.levels ? info.levels : 1u, 0, 1 },
     };
 
     VkImageView view = VK_NULL_HANDLE;
     if (vkCreateImageView(device, &view_info, nullptr, &view) != VK_SUCCESS)
         return VK_NULL_HANDLE;
     return view;
+}
+
+u32 textureLevelCount(u32 width, u32 height)
+{
+    u32 levels = 1;
+    while (width > 1 || height > 1)
+    {
+        width = std::max(1u, width >> 1);
+        height = std::max(1u, height >> 1);
+        ++levels;
+    }
+    return levels;
+}
+
+bool textureFormatCanBlit(VkPhysicalDevice physical, VkFormat format)
+{
+    VkFormatProperties props = {};
+    vkGetPhysicalDeviceFormatProperties(physical, format, &props);
+    const VkFormatFeatureFlags need =
+        VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    return (props.optimalTilingFeatures & need) == need;
+}
+
+void generateTextureMipChain(VkCommandBuffer cmd, VkImage image, u32 width, u32 height, u32 levels)
+{
+    if (!cmd || !image || levels <= 1)
+        return;
+
+    auto range = [] (u32 level, u32 count) -> VkImageSubresourceRange
+    {
+        return { VK_IMAGE_ASPECT_COLOR_BIT, level, count, 0, 1 };
+    };
+    auto barrier = [&] (u32 level, u32 count, VkAccessFlags src_access, VkAccessFlags dst_access,
+                        VkImageLayout old_layout, VkImageLayout new_layout,
+                        VkPipelineStageFlags src_stage, VkPipelineStageFlags dst_stage)
+    {
+        VkImageMemoryBarrier image_barrier =
+        {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = src_access,
+            .dstAccessMask = dst_access,
+            .oldLayout = old_layout,
+            .newLayout = new_layout,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = image,
+            .subresourceRange = range(level, count),
+        };
+        vkCmdPipelineBarrier(cmd, src_stage, dst_stage, 0, 0, nullptr, 0, nullptr, 1, &image_barrier);
+    };
+
+    barrier(0, 1,
+        VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT,
+        VK_ACCESS_TRANSFER_READ_BIT,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+
+    u32 src_w = width;
+    u32 src_h = height;
+    for (u32 level = 1; level < levels; ++level)
+    {
+        const u32 dst_w = std::max(1u, src_w >> 1);
+        const u32 dst_h = std::max(1u, src_h >> 1);
+
+        barrier(level, 1,
+            0, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+
+        VkImageBlit blit = {};
+        blit.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, level - 1, 0, 1 };
+        blit.srcOffsets[1] = { s32(src_w), s32(src_h), 1 };
+        blit.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1 };
+        blit.dstOffsets[1] = { s32(dst_w), s32(dst_h), 1 };
+        vkCmdBlitImage(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+
+        barrier(level, 1,
+            VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+
+        src_w = dst_w;
+        src_h = dst_h;
+    }
+
+    barrier(0, levels,
+        VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT,
+        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
 }
 
 std::string_view getString(TextureStatus status)

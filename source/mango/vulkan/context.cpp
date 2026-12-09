@@ -166,6 +166,10 @@ namespace mango::vulkan
         {
             deviceFeatures.shaderStorageImageWriteWithoutFormat = VK_TRUE;
         }
+        if (supportedFeatures.samplerAnisotropy)
+        {
+            deviceFeatures.samplerAnisotropy = VK_TRUE;
+        }
 
         VkPhysicalDeviceDescriptorIndexingFeatures supportedIndexing
         {
