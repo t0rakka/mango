@@ -124,6 +124,7 @@ u64 pipelineSetKey(int ntables, const JpegComputePush& push)
     h = mixHash(h, u64(push.y_hsf) | (u64(push.y_vsf) << 8) | (u64(push.y_off) << 16));
     h = mixHash(h, u64(push.cb_hsf) | (u64(push.cb_vsf) << 8) | (u64(push.cb_off) << 16));
     h = mixHash(h, u64(push.cr_hsf) | (u64(push.cr_vsf) << 8) | (u64(push.cr_off) << 16));
+    h = mixHash(h, u64(push.reduce < 1 ? 1 : push.reduce));
     return h;
 }
 
@@ -163,6 +164,7 @@ layout(push_constant) uniform Push {
     int cr_hsf, cr_vsf, cr_qt, cr_off;
     int mcusPerGroup;
     int nmcu;
+    int reduce;
 } pc;
 )glsl";
 
@@ -782,6 +784,28 @@ int sample_at(int mcu_local, int first_block, int hsf, int vsf, int lx, int ly)
     return nat[block * BS + spy * RS + spx];
 }
 
+// libjpeg jidctred: an 8-point block scaled to 4, 2, or 1 sample per axis.
+// CONST_BITS 13, PASS1_BITS 2. Outputs are signed until +128 at the last pass.
+#if REDUCE != 1
+int descale(int x, int n)
+{
+    return (x + (1 << (n - 1))) >> n;
+}
+
+int sample_red(int mcu_local, int first_block, int hsf, int vsf, int lx, int ly)
+{
+    const int samp = 8 / REDUCE;
+    int block_w = XB / REDUCE / hsf;
+    int block_h = YB / REDUCE / vsf;
+    int bx = lx / block_w;
+    int by = ly / block_h;
+    int spx = ((lx - bx * block_w) * samp) / block_w;
+    int spy = ((ly - by * block_h) * samp) / block_h;
+    int block = mcu_local * BPM + first_block + by * hsf + bx;
+    return nat[block * BS + spy * RS + spx];
+}
+#endif
+
 void main()
 {
     int lane = int(gl_LocalInvocationIndex);
@@ -811,6 +835,7 @@ void main()
         uint nw = w0 & 0xffffu;
         int dc = dcd[blk];
         dcOnly = nw == 1u && (w0 >> 16) == 0u;
+#if REDUCE == 1
         if (dcOnly)
         {
             int v = clamp_u8((((dc * qt[qbase]) << 2) * 4096 + 0x10000 + (128 << 17)) >> 17);
@@ -818,22 +843,36 @@ void main()
                 nat[dst + col * RS + k] = v;
         }
         else
+#endif
         {
-            uint w4 = uint(col * 4);
-            uvec4 w = w4 < nw ? coef4[uint(blk) * 8u + uint(col)] : uvec4(0u);
-            w = mix(uvec4(0u), w, lessThan(uvec4(w4) + uvec4(0u, 1u, 2u, 3u), uvec4(nw)));
-            for (int k = 0; k < 4; ++k)
+#if REDUCE != 1
+            if (dcOnly)
             {
-                int i = col * 8 + k * 2;
-                int z0 = zigzag[i];
-                int z1 = zigzag[i + 1];
-                nat[dst + z0 + (z0 >> 3)] = i == 0 ? dc : (int(w[k] << 16) >> 16);
-                nat[dst + z1 + (z1 >> 3)] = int(w[k]) >> 16;
+                for (int k = 0; k < 8; ++k)
+                    nat[dst + col * RS + k] = 0;
+                if (col == 0)
+                    nat[dst] = dc;
+            }
+            else
+#endif
+            {
+                uint w4 = uint(col * 4);
+                uvec4 w = w4 < nw ? coef4[uint(blk) * 8u + uint(col)] : uvec4(0u);
+                w = mix(uvec4(0u), w, lessThan(uvec4(w4) + uvec4(0u, 1u, 2u, 3u), uvec4(nw)));
+                for (int k = 0; k < 4; ++k)
+                {
+                    int i = col * 8 + k * 2;
+                    int z0 = zigzag[i];
+                    int z1 = zigzag[i + 1];
+                    nat[dst + z0 + (z0 >> 3)] = i == 0 ? dc : (int(w[k] << 16) >> 16);
+                    nat[dst + z1 + (z1 >> 3)] = int(w[k]) >> 16;
+                }
             }
         }
     }
     barrier();
 
+#if REDUCE == 1
     bool idct = live && !dcOnly;
     int n0 = 0, n1 = 0, n2 = 0, n3 = 0, n4 = 0, n5 = 0, n6 = 0, n7 = 0;
     if (idct)
@@ -954,6 +993,161 @@ void main()
         if (px + 1 < pc.width)
             imageStore(uOut, ivec2(px + 1, py), vec4(vec3(c1), 255.0) * (1.0 / 255.0));
     }
+#else
+#if REDUCE == 8
+    if (live && col == 0)
+        nat[dst] = clamp(descale(nat[dst] * qt[qbase], 3) + 128, 0, 255);
+    barrier();
+#else
+    // Pass 1: one column per lane. 4x4 ignores column 4; 2x2 ignores 2, 4 and 6.
+    bool col_live = live && (REDUCE == 2 ? col != 4 : col != 2 && col != 4 && col != 6);
+    int c0 = 0, c1 = 0, c2 = 0, c3 = 0, c5 = 0, c6 = 0, c7 = 0;
+    if (col_live)
+    {
+        c0 = nat[dst + col];
+        c1 = nat[dst + col + RS];
+        c2 = nat[dst + col + RS * 2];
+        c3 = nat[dst + col + RS * 3];
+        c5 = nat[dst + col + RS * 5];
+        c6 = nat[dst + col + RS * 6];
+        c7 = nat[dst + col + RS * 7];
+    }
+    barrier();
+    if (col_live)
+    {
+        int s0 = c0 * qt[qbase + col];
+        int s1 = c1 * qt[qbase + col + 8];
+        int s2 = c2 * qt[qbase + col + 16];
+        int s3 = c3 * qt[qbase + col + 24];
+        int s5 = c5 * qt[qbase + col + 40];
+        int s6 = c6 * qt[qbase + col + 48];
+        int s7 = c7 * qt[qbase + col + 56];
+#if REDUCE == 2
+        if ((c1 | c2 | c3 | c5 | c6 | c7) == 0)
+        {
+            int dc = s0 << 2;
+            nat[dst + col] = dc;
+            nat[dst + RS + col] = dc;
+            nat[dst + RS * 2 + col] = dc;
+            nat[dst + RS * 3 + col] = dc;
+        }
+        else
+        {
+            int tmp0 = s0 << 14;
+            int tmp2 = s2 * 15137 + s6 * (-6270);
+            int tmp10 = tmp0 + tmp2;
+            int tmp12 = tmp0 - tmp2;
+            int odd0 = s7 * (-1730) + s5 * 11893 + s3 * (-17799) + s1 * 8697;
+            int odd2 = s7 * (-4176) + s5 * (-4926) + s3 * 7373 + s1 * 20995;
+            nat[dst + col] = descale(tmp10 + odd2, 12);
+            nat[dst + RS * 3 + col] = descale(tmp10 - odd2, 12);
+            nat[dst + RS + col] = descale(tmp12 + odd0, 12);
+            nat[dst + RS * 2 + col] = descale(tmp12 - odd0, 12);
+        }
+#else
+        if ((c1 | c3 | c5 | c7) == 0)
+        {
+            int dc = s0 << 2;
+            nat[dst + col] = dc;
+            nat[dst + RS + col] = dc;
+        }
+        else
+        {
+            int tmp10 = s0 << 15;
+            int odd = s7 * (-5906) + s5 * 6967 + s3 * (-10426) + s1 * 29692;
+            nat[dst + col] = descale(tmp10 + odd, 13);
+            nat[dst + RS + col] = descale(tmp10 - odd, 13);
+        }
+#endif
+    }
+    barrier();
+
+    const int nrows = REDUCE == 2 ? 4 : 2;
+    bool row_live = live && col < nrows;
+    int w0 = 0, w1 = 0, w2 = 0, w3 = 0, w5 = 0, w6 = 0, w7 = 0;
+    if (row_live)
+    {
+        int row = col;
+        w0 = nat[dst + row * RS + 0];
+        w1 = nat[dst + row * RS + 1];
+        w2 = nat[dst + row * RS + 2];
+        w3 = nat[dst + row * RS + 3];
+        w5 = nat[dst + row * RS + 5];
+        w6 = nat[dst + row * RS + 6];
+        w7 = nat[dst + row * RS + 7];
+    }
+    barrier();
+    if (row_live)
+    {
+        int row = col;
+        int base = dst + row * RS;
+#if REDUCE == 2
+        if ((w1 | w2 | w3 | w5 | w6 | w7) == 0)
+        {
+            int dc = clamp(descale(w0, 5) + 128, 0, 255);
+            nat[base + 0] = dc;
+            nat[base + 1] = dc;
+            nat[base + 2] = dc;
+            nat[base + 3] = dc;
+        }
+        else
+        {
+            int tmp0 = w0 << 14;
+            int tmp2 = w2 * 15137 + w6 * (-6270);
+            int tmp10 = tmp0 + tmp2;
+            int tmp12 = tmp0 - tmp2;
+            int odd0 = w7 * (-1730) + w5 * 11893 + w3 * (-17799) + w1 * 8697;
+            int odd2 = w7 * (-4176) + w5 * (-4926) + w3 * 7373 + w1 * 20995;
+            nat[base + 0] = clamp(descale(tmp10 + odd2, 19) + 128, 0, 255);
+            nat[base + 3] = clamp(descale(tmp10 - odd2, 19) + 128, 0, 255);
+            nat[base + 1] = clamp(descale(tmp12 + odd0, 19) + 128, 0, 255);
+            nat[base + 2] = clamp(descale(tmp12 - odd0, 19) + 128, 0, 255);
+        }
+#else
+        if ((w1 | w3 | w5 | w7) == 0)
+        {
+            int dc = clamp(descale(w0, 5) + 128, 0, 255);
+            nat[base + 0] = dc;
+            nat[base + 1] = dc;
+        }
+        else
+        {
+            int tmp10 = w0 << 15;
+            int odd = w7 * (-5906) + w5 * 6967 + w3 * (-10426) + w1 * 29692;
+            nat[base + 0] = clamp(descale(tmp10 + odd, 20) + 128, 0, 255);
+            nat[base + 1] = clamp(descale(tmp10 - odd, 20) + 128, 0, 255);
+        }
+#endif
+    }
+    barrier();
+#endif
+    const int out_x = XB / REDUCE;
+    const int out_y = YB / REDUCE;
+    const int area = out_x * out_y;
+    for (int p = lane; p < MPG * area; p += 256)
+    {
+        int mcu_i = p / area;
+        int pix = p - mcu_i * area;
+        if (group0 + mcu_i >= pc.nmcu)
+            continue;
+        int lx = pix % out_x;
+        int ly = pix / out_x;
+        int px = origin[mcu_i].x / REDUCE + lx;
+        int py = origin[mcu_i].y / REDUCE + ly;
+        if (px >= pc.width || py >= pc.height)
+            continue;
+
+        int Y = sample_red(mcu_i, Y_OFF, Y_H, Y_V, lx, ly);
+#if NCOMP == 1
+        ivec3 c = ivec3(Y);
+#else
+        int Cb = sample_red(mcu_i, CB_OFF, CB_H, CB_V, lx, ly) - 128;
+        int Cr = sample_red(mcu_i, CR_OFF, CR_H, CR_V, lx, ly) - 128;
+        ivec3 c = clamp(Y + ivec3((Cr * 91881) >> 16, -((Cb * 22554 + Cr * 46802) >> 16), (Cb * 116130) >> 16), 0, 255);
+#endif
+        imageStore(uOut, ivec2(px, py), vec4(vec3(c), 255.0) * (1.0 / 255.0));
+    }
+#endif
 }
 )glsl";
 
@@ -1048,6 +1242,7 @@ void fillLayout(const image::jpeg::JpegInfo& info, int bpm, JpegComputePush& pus
     setComp(2, push.cr_hsf, push.cr_vsf, push.cr_qt, push.cr_off);
     push.mcus_per_group = std::max(32 / std::max(push.bpm, 1), 1);
     push.nmcu = info.xmcu * info.ymcu;
+    push.reduce = 1;
 }
 
 std::string idctDefines(const JpegComputePush& p)
@@ -1056,11 +1251,13 @@ std::string idctDefines(const JpegComputePush& p)
     {
         return std::string("#define ") + name + " " + std::to_string(v) + "\n";
     };
+    const int reduce = (p.reduce == 2 || p.reduce == 4 || p.reduce == 8) ? p.reduce : 1;
     return d("BPM", p.bpm) + d("XB", p.xblock) + d("YB", p.yblock) + d("NCOMP", p.components)
         + d("MPG", p.mcus_per_group)
         + d("Y_H", p.y_hsf) + d("Y_V", p.y_vsf) + d("Y_OFF", p.y_off)
         + d("CB_H", p.cb_hsf) + d("CB_V", p.cb_vsf) + d("CB_OFF", p.cb_off)
-        + d("CR_H", p.cr_hsf) + d("CR_V", p.cr_vsf) + d("CR_OFF", p.cr_off);
+        + d("CR_H", p.cr_hsf) + d("CR_V", p.cr_vsf) + d("CR_OFF", p.cr_off)
+        + d("REDUCE", reduce);
 }
 
 // Frame layout of a common sampling for pipeline warmup (quant tables come
@@ -1518,7 +1715,8 @@ VkPipeline JpegCompute::compilePipeline(const std::string& key, const std::strin
     return result;
 }
 
-bool JpegCompute::prepare(image::jpeg::JpegDecoder& decoder, JpegComputeJob& job, bool wait_for_pipelines, std::string& error)
+bool JpegCompute::prepare(image::jpeg::JpegDecoder& decoder, JpegComputeJob& job, bool wait_for_pipelines,
+    int reduce, std::string& error)
 {
     const image::jpeg::JpegInfo& info = decoder.info();
 
@@ -1555,6 +1753,14 @@ bool JpegCompute::prepare(image::jpeg::JpegDecoder& decoder, JpegComputeJob& job
     JpegComputePush& push = job.push;
     push = {};
     fillLayout(info, bpm, push);
+    if (reduce != 2 && reduce != 4 && reduce != 8)
+        reduce = 1;
+    push.reduce = reduce;
+    if (reduce > 1)
+    {
+        push.width = (info.width + reduce - 1) / reduce;
+        push.height = (info.height + reduce - 1) / reduce;
+    }
     push.rounds = kSyncWg;
 
     // Natural-order quantisation tables for the IDCT.

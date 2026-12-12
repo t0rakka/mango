@@ -361,6 +361,24 @@ std::string iccDescription(ConstMemory icc)
 // downscale
 // ---------------------------------------------------------------------------
 
+// Smallest of 1, 2, 4, 8 such that ceil(width/factor) and ceil(height/factor)
+// fit in max_dimension. 0 when even a DC-only decode (factor 8) does not fit.
+// A factor of 4 puts any legal JPEG (65535 on a side) inside a 16K texture.
+u32 jpegReduction(u32 width, u32 height, u32 max_dimension)
+{
+    if (max_dimension == 0)
+        return 1;
+    const u32 factors[] = { 1u, 2u, 4u, 8u };
+    for (u32 factor : factors)
+    {
+        const u32 w = (width + factor - 1u) / factor;
+        const u32 h = (height + factor - 1u) / factor;
+        if (w <= max_dimension && h <= max_dimension && w > 0 && h > 0)
+            return factor;
+    }
+    return 0;
+}
+
 void computeDownscaleDimensions(u32 width, u32 height, u32 max_dimension, u32& out_width, u32& out_height)
 {
     out_width = width;
@@ -514,6 +532,7 @@ struct TextureDecoder::Impl
         ImageHeader header;
         ColorPlan plan;
         bool downscale = false;
+        int reduce = 1;                 // JPEG iDCT reduction, 1/2/4/8. 0 = does not fit, CPU scales.
         bool jpeg = false;
         bool storage = false;              // image created for compute writes
         TextureMipmapMode mipmaps = TextureMipmapMode::None;
@@ -772,8 +791,37 @@ struct TextureDecoder::Impl
 
         info.source_width = u32(header.width);
         info.source_height = u32(header.height);
-        computeDownscaleDimensions(info.source_width, info.source_height, m_max_dimension, info.width, info.height);
-        job->downscale = info.width != info.source_width || info.height != info.source_height;
+        // A baseline JPEG that the compute path can colour stays there and is
+        // fitted with a 4x4 / 2x2 / DC iDCT. Other files keep the CPU scaler.
+        const bool jpeg_fit = job->jpeg
+            && m_config.compute
+            && m_storage_supported
+            && !header.format.isFloat()
+            && plan.format == VK_FORMAT_R8G8B8A8_SRGB
+            && !plan.convert;
+        job->reduce = 1;
+        if (jpeg_fit)
+        {
+            const u32 factor = jpegReduction(info.source_width, info.source_height, m_max_dimension);
+            if (factor == 0)
+            {
+                computeDownscaleDimensions(info.source_width, info.source_height, m_max_dimension, info.width, info.height);
+                job->downscale = true;
+                job->reduce = 0;
+            }
+            else
+            {
+                job->reduce = int(factor);
+                info.width = (info.source_width + factor - 1u) / factor;
+                info.height = (info.source_height + factor - 1u) / factor;
+                job->downscale = factor > 1u;
+            }
+        }
+        else
+        {
+            computeDownscaleDimensions(info.source_width, info.source_height, m_max_dimension, info.width, info.height);
+            job->downscale = info.width != info.source_width || info.height != info.source_height;
+        }
 
         info.format = plan.format;
         // 8-bit sRGB is stored as codes in a UNORM image, with an sRGB view on
@@ -835,7 +883,7 @@ struct TextureDecoder::Impl
                 job->compute_reason = "UltraHDR gain map";
             else if (plan.format != VK_FORMAT_R8G8B8A8_SRGB || plan.convert)
                 job->compute_reason = "colour plan needs CPU (" + report.color_source + ")";
-            else if (job->downscale)
+            else if (job->reduce == 0)
                 job->compute_reason = "exceeds maxImageDimension2D";
             else if (pixels < m_config.compute_min_pixels)
                 job->compute_reason = fmt::format("below {:.2f} MP", double(m_config.compute_min_pixels) / 1e6);
@@ -1031,7 +1079,9 @@ struct TextureDecoder::Impl
             // for 16k²) and is what pages extreme/ folders to death.
             const u64 pixels = u64(job.info.source_width) * u64(job.info.source_height);
             const bool wait = m_config.wait_for_pipelines || pixels >= 8ull * 1000ull * 1000ull;
-            const bool prepared = m_compute->prepare(decoder, *compute, wait, error);
+            const bool prepared = m_compute->prepare(decoder, *compute, wait, std::max(job.reduce, 1), error);
+            if (job.reduce > 1)
+                report.source_format += fmt::format(" 1/{}", job.reduce);
             report.prepare_extract_ms = compute->extract_ms;
             report.prepare_unstuff_ms = compute->unstuff_ms;
             report.prepare_tables_ms = compute->tables_ms;

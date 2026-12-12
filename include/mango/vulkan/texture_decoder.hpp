@@ -65,8 +65,10 @@ namespace mango::vulkan
     // decode() parses the header, creates the VkImage and returns it right away;
     // the pixels land asynchronously. Baseline/extended Huffman JPEG decodes with
     // Vulkan compute; everything else decodes on the CPU (ImageDecoder) and is
-    // uploaded with a copy. Images larger than maxImageDimension2D are downscaled
-    // on the CPU so every file produces a texture.
+    // uploaded with a copy. A JPEG that does not fit maxImageDimension2D stays on
+    // the compute path and is decoded with a 4x4, 2x2, or DC-only iDCT (one half,
+    // quarter, or eighth the frame). TextureInfo width and height are that
+    // decoded size. Anything else too large is downscaled on the CPU.
     //
     // The callback fires exactly once per handle from process(), on the thread
     // that calls process(). Status Ready means the image is in
@@ -102,7 +104,7 @@ namespace mango::vulkan
 
     struct TextureInfo
     {
-        u32 width = 0;              // texture dimensions (after downscale)
+        u32 width = 0;              // decoded texture size (JPEG iDCT reduction or CPU downscale)
         u32 height = 0;
         u32 source_width = 0;       // file dimensions
         u32 source_height = 0;

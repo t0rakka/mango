@@ -38,6 +38,7 @@ namespace mango::vulkan::detail
         s32 cr_hsf, cr_vsf, cr_qt, cr_off;
         s32 mcus_per_group;
         s32 nmcu;
+        s32 reduce;                 // 1, 2, 4, or 8. Output is ceil(frame / reduce).
     };
 
     struct JpegComputePipelines
@@ -105,7 +106,10 @@ namespace mango::vulkan::detail
         // staging buffer and compiles missing pipelines.
         // wait_for_pipelines = false fails with "compute pipelines compiling"
         // when a variant is still being built.
-        bool prepare(image::jpeg::JpegDecoder& decoder, JpegComputeJob& job, bool wait_for_pipelines, std::string& error);
+        // reduce is 1, 2, 4, or 8. Above 1 the iDCT writes ceil(width/reduce) by
+        // ceil(height/reduce) and the caller allocates that image.
+        bool prepare(image::jpeg::JpegDecoder& decoder, JpegComputeJob& job, bool wait_for_pipelines,
+                     int reduce, std::string& error);
 
         // Owner thread. Claims a slot; false when all are busy.
         bool acquire(JpegComputeJob& job);
