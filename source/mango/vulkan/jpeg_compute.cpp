@@ -60,15 +60,25 @@ enum Binding : u32
     BindAgg = 16,
 };
 
+// bit* / seg* are absolute bit cursors: lo is the low 32 bits, hi the rest.
+// hi stays <= 31, so a scan up to 16 GiB still has a uint word index.
 struct ChunkGpu
 {
-    u32 bit0;
-    u32 bit1;
-    u32 seg0;
-    u32 seg1;
+    u32 bit0_lo, bit0_hi;
+    u32 bit1_lo, bit1_hi;
+    u32 seg0_lo, seg0_hi;
+    u32 seg1_lo, seg1_hi;
     s32 block0;
     s32 block1;
 };
+
+static_assert(sizeof(ChunkGpu) == 40, "ChunkGpu matches the GLSL Chunk block");
+
+void setBitPos(u32& lo, u32& hi, u64 bits)
+{
+    lo = u32(bits);
+    hi = u32(bits >> 32);
+}
 
 struct SegGpu
 {
@@ -131,7 +141,7 @@ u64 pipelineSetKey(int ntables, const JpegComputePush& push)
 constexpr char kCommon[] = R"glsl(
 #version 450
 layout(std430, binding = 0) readonly buffer Words { uint words[]; };
-struct Chunk { uint bit0; uint bit1; uint seg0; uint seg1; int block0; int block1; };
+struct Chunk { uvec2 bit0; uvec2 bit1; uvec2 seg0; uvec2 seg1; int block0; int block1; };
 layout(std430, binding = 1) readonly buffer Chunks { Chunk chunks[]; };
 struct Seg { int chunk0; int nchunks; int block0; int mcu0; int mcus; };
 layout(std430, binding = 2) readonly buffer Segs { Seg segs[]; };
@@ -192,6 +202,42 @@ void loadTabs()
 
 struct Rd { uint wi; uint a; uint b; };
 
+// Absolute bit cursor. lo is the low 32 bits; hi is the rest and stays <= 31,
+// which addresses 16 GiB of scan. The word index still fits in one uint, so
+// the inner loop never does a 64-bit operation.
+struct Pos { uint lo; uint hi; };
+
+Pos bitPos(uvec2 v)
+{
+    Pos p;
+    p.lo = v.x;
+    p.hi = v.y;
+    return p;
+}
+
+Pos posAdd(Pos p, uint n)
+{
+    uint s = p.lo + n;
+    p.hi += uint(s < p.lo);
+    p.lo = s;
+    return p;
+}
+
+bool posLess(Pos a, Pos b)
+{
+    return a.hi < b.hi || (a.hi == b.hi && a.lo < b.lo);
+}
+
+Pos posMin(Pos a, Pos b)
+{
+    return posLess(a, b) ? a : b;
+}
+
+uint posWord(Pos p)
+{
+    return (p.hi << 27) | (p.lo >> 5);
+}
+
 // Scan bytes are uploaded in file order; the bit reader wants big-endian words.
 uint wordAt(uint i)
 {
@@ -200,23 +246,23 @@ uint wordAt(uint i)
     return (w << 16) | (w >> 16);
 }
 
-void seek(inout Rd r, uint pos)
+void seek(inout Rd r, Pos pos)
 {
-    r.wi = pos >> 5;
+    r.wi = posWord(pos);
     r.a = wordAt(r.wi);
     r.b = wordAt(r.wi + 1u);
 }
 
-uint peek(inout Rd r, uint pos)
+uint peek(inout Rd r, Pos pos)
 {
-    uint at = pos >> 5;
+    uint at = posWord(pos);
     while (r.wi != at)
     {
         r.a = r.b;
         r.wi++;
         r.b = wordAt(r.wi + 1u);
     }
-    uint n = pos & 31u;
+    uint n = pos.lo & 31u;
     return n == 0u ? r.a : ((r.a << n) | (r.b >> (32u - n)));
 }
 
@@ -254,12 +300,12 @@ int tableOf(int c, bool dc)
     return int(((dc ? pc.dcPack : pc.acPack) >> (3u * uint(c))) & 7u);
 }
 
-void stepSkip(inout Rd r, inout uint pos, int c, inout int z)
+void stepSkip(inout Rd r, inout Pos pos, int c, inout int z)
 {
     uint bits = peek(r, pos);
     bool dc = z == 0;
     int h = hent(tableOf(c, dc), bits, dc);
-    pos += uint(h & 31);
+    pos = posAdd(pos, uint(h & 31));
     z += (h >> 9) & 127;
 }
 
@@ -268,9 +314,18 @@ int nextBlock(int c)
     return c + 1 == pc.bpm ? 0 : c + 1;
 }
 
-uvec2 pack(uint pos, int c, int z)
+// hi sits above c and z. Those use the low 12 bits; 5 bits of hi address 16 GiB.
+uvec2 pack(Pos pos, int c, int z)
 {
-    return uvec2(pos, uint((c << 8) | z));
+    return uvec2(pos.lo, uint((c << 8) | z) | (pos.hi << 16));
+}
+
+Pos unpackPos(uvec2 s)
+{
+    Pos p;
+    p.lo = s.x;
+    p.hi = s.y >> 16;
+    return p;
 }
 )glsl";
 
@@ -283,14 +338,14 @@ shared uint anyCh;
 // Walk from (pos, c, z) to end, recording the state at the first symbol
 // boundary past each PIECE_BITS mark. With cmp, stop at the first mark whose
 // state matches this chunk's previous walk and shift the later block counts.
-bool runChunk(inout Rd r, inout uint pos, inout int c, inout int z, uint base, uint end,
+bool runChunk(inout Rd r, inout Pos pos, inout int c, inout int z, Pos base, Pos end,
               uint cpBase, inout int n, bool cmp)
 {
     int done = 0;
     for (int j = 0; j <= NCP; ++j)
     {
-        uint mark = j < NCP ? min(base + uint((j + 1) * PIECE_BITS), end) : end;
-        while (pos < mark)
+        Pos mark = j < NCP ? posMin(posAdd(base, uint((j + 1) * PIECE_BITS)), end) : end;
+        while (posLess(pos, mark))
         {
             stepSkip(r, pos, c, z);
             if (z >= 64)
@@ -328,7 +383,7 @@ void main()
     int tid = int(gl_LocalInvocationID.x);
     int i = int(gl_WorkGroupID.x) * SYNC_WG + tid;
     bool valid = i < pc.nch;
-    bool known = !valid || chunks[i].bit0 == chunks[i].seg0;
+    bool known = !valid || all(equal(chunks[i].bit0, chunks[i].seg0));
     uint cpBase = uint(max(i, 0)) * uint(NCP);
 
     Rd r;
@@ -339,12 +394,13 @@ void main()
     {
         if (pc.pass == 0)
         {
-            uint pos = chunks[i].bit0;
+            Pos origin = bitPos(chunks[i].bit0);
+            Pos pos = origin;
             int c = 0;
             int z = 0;
             myIn = pack(pos, 0, 0);
             seek(r, pos);
-            runChunk(r, pos, c, z, chunks[i].bit0, chunks[i].bit1, cpBase, n, false);
+            runChunk(r, pos, c, z, origin, bitPos(chunks[i].bit1), cpBase, n, false);
             myOut = pack(pos, c, z);
         }
         else
@@ -373,11 +429,11 @@ void main()
             if (want != myIn)
             {
                 myIn = want;
-                uint pos = want.x;
+                Pos pos = unpackPos(want);
                 int c = int((want.y >> 8) & 255u);
                 int z = int(want.y & 255u);
                 seek(r, pos);
-                bool same = runChunk(r, pos, c, z, chunks[i].bit0, chunks[i].bit1, cpBase, n, true);
+                bool same = runChunk(r, pos, c, z, bitPos(chunks[i].bit0), bitPos(chunks[i].bit1), cpBase, n, true);
                 uvec2 e = same ? myOut : pack(pos, c, z);
                 if (e != myOut)
                 {
@@ -499,16 +555,18 @@ void main()
         return;
     Chunk ch = chunks[i];
     uvec2 s = piece == 0 ? stIn[i] : cps[uint(i * NCP + piece - 1)];
-    uint pos = s.x;
+    Pos pos = unpackPos(s);
     int bc = int((s.y >> 8) & 255u);
     int z = int(s.y & 255u);
     int B = firstb[i] + (piece == 0 ? 0 : cpc[i * NCP + piece - 1]);
-    uint mark = piece < NCP ? min(ch.bit0 + uint((piece + 1) * PIECE_BITS), ch.bit1) : ch.bit1;
+    Pos origin = bitPos(ch.bit0);
+    Pos end = bitPos(ch.bit1);
+    Pos mark = piece < NCP ? posMin(posAdd(origin, uint((piece + 1) * PIECE_BITS)), end) : end;
 
     // One loop per symbol, block ends handled inline: a per-block inner loop
     // holds every lane of the subgroup until its longest block is done.
     bool skip = z != 0;
-    if (!skip && !(pos < mark && B < ch.block1))
+    if (!skip && !(posLess(pos, mark) && B < ch.block1))
         return;
     Rd r;
     seek(r, pos);
@@ -550,7 +608,7 @@ void main()
                 pend |= (uint(v) & 0xffffu) << (uint(zi & 1) * 16u);
             }
         }
-        pos += uint(tot);
+        pos = posAdd(pos, uint(tot));
         z += za;
         if (z >= 64)
         {
@@ -567,7 +625,7 @@ void main()
             z = 0;
             bc = nextBlock(bc);
             ++B;
-            if (!(pos < mark && B < ch.block1))
+            if (!(posLess(pos, mark) && B < ch.block1))
                 break;
             base = uint(B) * 32u;
             dcv = 0;
@@ -1314,6 +1372,16 @@ JpegCompute::JpegCompute(VkPhysicalDevice physicalDevice, VkDevice device, Alloc
     VkPhysicalDeviceProperties props = {};
     vkGetPhysicalDeviceProperties(physicalDevice, &props);
     m_tick_ns = props.limits.timestampPeriod;
+    m_unified = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
+        || props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
+
+    VkPhysicalDeviceMemoryProperties memory = {};
+    vkGetPhysicalDeviceMemoryProperties(physicalDevice, &memory);
+    for (u32 i = 0; i < memory.memoryHeapCount; ++i)
+    {
+        if (memory.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+            m_device_heap = std::max(m_device_heap, memory.memoryHeaps[i].size);
+    }
 
     VkDescriptorSetLayoutBinding bindings[kJpegComputeBindings] = {};
     for (u32 i = 0; i < kJpegComputeBindings; ++i)
@@ -1781,12 +1849,69 @@ bool JpegCompute::prepare(image::jpeg::JpegDecoder& decoder, JpegComputeJob& job
     // Packing only shrinks the scan, so its file size bounds the words and the
     // chunk count (each segment adds at most one partial chunk); staging is
     // laid out before the scan is touched.
+    // The bit cursor keeps 5 high bits beside the decoder state. hi <= 31
+    // addresses 16 GiB of scan; a uint word index still covers that.
     const size_t stuffed = stream.scan.size;
     const size_t max_chunks = (stuffed * 8 + kChunkBits - 1) / kChunkBits + nseg;
-    if (stuffed > size_t(std::numeric_limits<u32>::max() / 8) - 64)
+    if (u64(stuffed) >= (32ull << 32) / 8)
     {
         error = "entropy stream too large";
         return false;
+    }
+    if (u64(nmcu) * u64(bpm) > u64(std::numeric_limits<s32>::max()))
+    {
+        error = "frame has too many blocks";
+        return false;
+    }
+
+    // The coefficient slab is sized from the file, not the reduced image.
+    // Refuse before staging when that scratch, plus the texture, would take
+    // more than three quarters of the device-local heap.
+    {
+        auto grown = [] (VkDeviceSize need) -> VkDeviceSize
+        {
+            if (!need)
+                return 0;
+            return std::max<VkDeviceSize>(align16(need + need / 4), 16);
+        };
+        const u64 nblk = u64(nmcu) * u64(bpm);
+        const VkDeviceSize words_b = VkDeviceSize(((stuffed + 3u) & ~size_t(3)) + 32u);
+        const VkDeviceSize chunks_b = VkDeviceSize(max_chunks) * sizeof(ChunkGpu);
+        const VkDeviceSize segs_b = VkDeviceSize(nseg) * sizeof(SegGpu);
+        const VkDeviceSize seg_start_b = (VkDeviceSize(nmcu + 31) / 32 + 1) * 4;
+        const VkDeviceSize agg_b = VkDeviceSize(std::max(dc_groups, 1)) * 2 * 16;
+        const VkDeviceSize image_b = VkDeviceSize(std::max(push.width, 0)) * VkDeviceSize(std::max(push.height, 0)) * 4;
+
+        VkDeviceSize device = 0;
+        device += grown(words_b);
+        device += grown(chunks_b);
+        device += grown(segs_b);
+        device += grown(sizeof(TablesGpu));
+        device += grown(VkDeviceSize(max_chunks) * 8);             // stIn
+        device += grown(VkDeviceSize(max_chunks) * 8);             // stOut
+        device += grown(VkDeviceSize(max_chunks) * 4);             // cnt
+        device += grown(VkDeviceSize(max_chunks) * kNcp * 8);      // cps
+        device += grown(VkDeviceSize(max_chunks) * kNcp * 4);      // cpc
+        device += grown(VkDeviceSize(max_chunks) * 4);             // firstb
+        device += grown(VkDeviceSize(nblk) * 32 * 4);              // coef
+        device += grown(VkDeviceSize(nblk) * 4);                   // dcd
+        device += grown(sizeof(natural_qt));
+        device += grown(seg_start_b);
+        device += grown(agg_b);
+
+        VkDeviceSize peak = device + image_b;
+        if (m_unified)
+        {
+            peak += align16(words_b) + align16(chunks_b) + align16(segs_b)
+                + align16(sizeof(TablesGpu)) + align16(sizeof(natural_qt)) + align16(seg_start_b);
+        }
+        const VkDeviceSize budget = m_device_heap - m_device_heap / 4;
+        if (m_device_heap != 0 && peak > budget)
+        {
+            error = "device memory " + std::to_string(peak >> 20) + " / "
+                + std::to_string(budget >> 20) + " MiB";
+            return false;
+        }
     }
 
     const size_t seg_start_words = size_t(nmcu + 31) / 32 + 1;
@@ -1866,21 +1991,22 @@ bool JpegCompute::prepare(image::jpeg::JpegDecoder& decoder, JpegComputeJob& job
         for (size_t s = 0; s < nseg; ++s)
         {
             const auto& seg = stream.segments[s];
-            const u32 seg_bit = u32(seg.packed_offset) * 8;
-            const u32 seg_end = u32(seg.packed_offset + seg.packed_size) * 8;
+            const u64 seg_bit = u64(seg.packed_offset) * 8ull;
+            const u64 seg_end = seg_bit + u64(seg.packed_size) * 8ull;
 
             SegGpu sg = {};
             sg.chunk0 = int(nch);
             sg.block0 = block;
             sg.mcu0 = mcu;
             sg.mcus = seg.mcus;
-            for (u32 at = seg_bit; at < seg_end; at += kChunkBits)
+            for (u64 at = seg_bit; at < seg_end; at += kChunkBits)
             {
+                const u64 end = std::min(at + u64(kChunkBits), seg_end);
                 ChunkGpu c = {};
-                c.bit0 = at;
-                c.bit1 = std::min(at + kChunkBits, seg_end);
-                c.seg0 = seg_bit;
-                c.seg1 = seg_end;
+                setBitPos(c.bit0_lo, c.bit0_hi, at);
+                setBitPos(c.bit1_lo, c.bit1_hi, end);
+                setBitPos(c.seg0_lo, c.seg0_hi, seg_bit);
+                setBitPos(c.seg1_lo, c.seg1_hi, seg_end);
                 c.block0 = block;
                 c.block1 = block + seg.mcus * bpm;
                 chunks[nch++] = c;

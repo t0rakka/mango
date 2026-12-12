@@ -137,6 +137,145 @@ namespace mango::image::jpeg
         idct<12>(dest, data, qt);
     }
 
+    // libjpeg jidctred. samples is 4, 2, or 1 (reduction by 2, 4, 8).
+    static int idct_descale(int x, int n)
+    {
+        return (x + (1 << (n - 1))) >> n;
+    }
+
+    static int idct_u8(int v)
+    {
+        return v < 0 ? 0 : v > 255 ? 255 : v;
+    }
+
+    static void idct_4x4(u8* dest, const s16* c, const s16* q)
+    {
+        int ws[4 * 8];
+        for (int col = 0; col < 8; ++col)
+        {
+            if (col == 4)
+                continue;
+            const int s0 = c[0 * 8 + col] * q[0 * 8 + col];
+            const int s1 = c[1 * 8 + col] * q[1 * 8 + col];
+            const int s2 = c[2 * 8 + col] * q[2 * 8 + col];
+            const int s3 = c[3 * 8 + col] * q[3 * 8 + col];
+            const int s5 = c[5 * 8 + col] * q[5 * 8 + col];
+            const int s6 = c[6 * 8 + col] * q[6 * 8 + col];
+            const int s7 = c[7 * 8 + col] * q[7 * 8 + col];
+            int o0, o1, o2, o3;
+            if ((c[1 * 8 + col] | c[2 * 8 + col] | c[3 * 8 + col] | c[5 * 8 + col] | c[6 * 8 + col] | c[7 * 8 + col]) == 0)
+            {
+                const int dc = s0 << 2;
+                o0 = o1 = o2 = o3 = dc;
+            }
+            else
+            {
+                const int tmp0 = s0 << 14;
+                const int tmp2 = s2 * 15137 + s6 * -6270;
+                const int tmp10 = tmp0 + tmp2;
+                const int tmp12 = tmp0 - tmp2;
+                const int odd0 = s7 * -1730 + s5 * 11893 + s3 * -17799 + s1 * 8697;
+                const int odd2 = s7 * -4176 + s5 * -4926 + s3 * 7373 + s1 * 20995;
+                o0 = idct_descale(tmp10 + odd2, 12);
+                o3 = idct_descale(tmp10 - odd2, 12);
+                o1 = idct_descale(tmp12 + odd0, 12);
+                o2 = idct_descale(tmp12 - odd0, 12);
+            }
+            ws[0 * 8 + col] = o0;
+            ws[1 * 8 + col] = o1;
+            ws[2 * 8 + col] = o2;
+            ws[3 * 8 + col] = o3;
+        }
+        for (int row = 0; row < 4; ++row)
+        {
+            const int w0 = ws[row * 8 + 0];
+            const int w1 = ws[row * 8 + 1];
+            const int w2 = ws[row * 8 + 2];
+            const int w3 = ws[row * 8 + 3];
+            const int w5 = ws[row * 8 + 5];
+            const int w6 = ws[row * 8 + 6];
+            const int w7 = ws[row * 8 + 7];
+            if ((w1 | w2 | w3 | w5 | w6 | w7) == 0)
+            {
+                const int dc = idct_u8(idct_descale(w0, 5) + 128);
+                dest[row * 4 + 0] = dest[row * 4 + 1] = dest[row * 4 + 2] = dest[row * 4 + 3] = u8(dc);
+            }
+            else
+            {
+                const int tmp0 = w0 << 14;
+                const int tmp2 = w2 * 15137 + w6 * -6270;
+                const int tmp10 = tmp0 + tmp2;
+                const int tmp12 = tmp0 - tmp2;
+                const int odd0 = w7 * -1730 + w5 * 11893 + w3 * -17799 + w1 * 8697;
+                const int odd2 = w7 * -4176 + w5 * -4926 + w3 * 7373 + w1 * 20995;
+                dest[row * 4 + 0] = u8(idct_u8(idct_descale(tmp10 + odd2, 19) + 128));
+                dest[row * 4 + 3] = u8(idct_u8(idct_descale(tmp10 - odd2, 19) + 128));
+                dest[row * 4 + 1] = u8(idct_u8(idct_descale(tmp12 + odd0, 19) + 128));
+                dest[row * 4 + 2] = u8(idct_u8(idct_descale(tmp12 - odd0, 19) + 128));
+            }
+        }
+    }
+
+    static void idct_2x2(u8* dest, const s16* c, const s16* q)
+    {
+        int ws[2 * 8];
+        for (int col = 0; col < 8; ++col)
+        {
+            if (col == 2 || col == 4 || col == 6)
+                continue;
+            const int s0 = c[0 * 8 + col] * q[0 * 8 + col];
+            const int s1 = c[1 * 8 + col] * q[1 * 8 + col];
+            const int s3 = c[3 * 8 + col] * q[3 * 8 + col];
+            const int s5 = c[5 * 8 + col] * q[5 * 8 + col];
+            const int s7 = c[7 * 8 + col] * q[7 * 8 + col];
+            int o0, o1;
+            if ((c[1 * 8 + col] | c[3 * 8 + col] | c[5 * 8 + col] | c[7 * 8 + col]) == 0)
+            {
+                const int dc = s0 << 2;
+                o0 = o1 = dc;
+            }
+            else
+            {
+                const int tmp10 = s0 << 15;
+                const int odd = s7 * -5906 + s5 * 6967 + s3 * -10426 + s1 * 29692;
+                o0 = idct_descale(tmp10 + odd, 13);
+                o1 = idct_descale(tmp10 - odd, 13);
+            }
+            ws[0 * 8 + col] = o0;
+            ws[1 * 8 + col] = o1;
+        }
+        for (int row = 0; row < 2; ++row)
+        {
+            const int w0 = ws[row * 8 + 0];
+            const int w1 = ws[row * 8 + 1];
+            const int w3 = ws[row * 8 + 3];
+            const int w5 = ws[row * 8 + 5];
+            const int w7 = ws[row * 8 + 7];
+            if ((w1 | w3 | w5 | w7) == 0)
+            {
+                const int dc = idct_u8(idct_descale(w0, 5) + 128);
+                dest[row * 2 + 0] = dest[row * 2 + 1] = u8(dc);
+            }
+            else
+            {
+                const int tmp10 = w0 << 15;
+                const int odd = w7 * -5906 + w5 * 6967 + w3 * -10426 + w1 * 29692;
+                dest[row * 2 + 0] = u8(idct_u8(idct_descale(tmp10 + odd, 20) + 128));
+                dest[row * 2 + 1] = u8(idct_u8(idct_descale(tmp10 - odd, 20) + 128));
+            }
+        }
+    }
+
+    void idct_reduced(u8* dest, const s16* data, const s16* qt, int samples)
+    {
+        if (samples == 4)
+            idct_4x4(dest, data, qt);
+        else if (samples == 2)
+            idct_2x2(dest, data, qt);
+        else
+            dest[0] = u8(idct_u8(idct_descale(data[0] * qt[0], 3) + 128));
+    }
+
 #if defined(MANGO_ENABLE_SSE2)
 
     // ------------------------------------------------------------------------------------------------

@@ -105,6 +105,16 @@ namespace mango::image::jpeg
         return m->cached;
     }
 
+    void JpegDecoder::setIdctScale(int scale)
+    {
+        m->parser.base().setIdctScale(scale);
+    }
+
+    int JpegDecoder::idctScale() const
+    {
+        return m->parser.base().idctScale();
+    }
+
     void JpegDecoder::setCoeffOrder(CoeffOrder order)
     {
         m->parser.base().setCoeffOrder(order);

@@ -53,12 +53,11 @@ void process_y_8bit(u8* dest, size_t stride, const u8* spatial, ProcessState* st
 
         for (int y = 0; y < height; ++y)
         {
-            std::memcpy(dest, result + y * 8, width);
+            std::memcpy(dest, result + y * state->samples, size_t(width));
             dest += stride;
         }
     }
 
-    MANGO_UNREFERENCED(state);
 }
 
 void process_y_24bit(u8* dest, size_t stride, const u8* spatial, ProcessState* state, int width, int height, int count, size_t xstride)
@@ -72,7 +71,7 @@ void process_y_24bit(u8* dest, size_t stride, const u8* spatial, ProcessState* s
 
         for (int y = 0; y < height; ++y)
         {
-            const u8* s = result + y * 8;
+            const u8* s = result + y * state->samples;
             u8* d = dest;
 
             for (int x = 0; x < width; ++x)
@@ -88,7 +87,6 @@ void process_y_24bit(u8* dest, size_t stride, const u8* spatial, ProcessState* s
         }
     }
 
-    MANGO_UNREFERENCED(state);
 }
 
 void process_y_32bit(u8* dest, size_t stride, const u8* spatial, ProcessState* state, int width, int height, int count, size_t xstride)
@@ -102,7 +100,7 @@ void process_y_32bit(u8* dest, size_t stride, const u8* spatial, ProcessState* s
 
         for (int y = 0; y < height; ++y)
         {
-            const u8* s = result + y * 8;
+            const u8* s = result + y * state->samples;
             u32* d = reinterpret_cast<u32*>(dest);
 
             for (int x = 0; x < width; ++x)
@@ -115,7 +113,6 @@ void process_y_32bit(u8* dest, size_t stride, const u8* spatial, ProcessState* s
         }
     }
 
-    MANGO_UNREFERENCED(state);
 }
 
 static
@@ -150,7 +147,10 @@ void process_cmyk_rgba(u8* dest, size_t stride, const u8* spatial, ProcessState*
     // first pass: expand channel data
     for (int channel = 0; channel < 4; ++channel)
     {
-        int offset = state->frame[channel].offset * 64;
+        const int S = state->samples;
+        const int SS = S * S;
+        const int row = hmax * S;
+        int offset = state->frame[channel].offset * SS;
         int hsf = state->frame[channel].hsf;
         int vsf = state->frame[channel].vsf;
 
@@ -158,38 +158,38 @@ void process_cmyk_rgba(u8* dest, size_t stride, const u8* spatial, ProcessState*
         {
             for (int xblock = 0; xblock < hsf; ++xblock)
             {
-                const u8* source = result + offset + (yblock * hsf + xblock) * 64;
-                u8* d = temp + channel * JPEG_MAX_SAMPLES_IN_MCU + yblock * 8 * (hmax * 8) + xblock * 8;
+                const u8* source = result + offset + (yblock * hsf + xblock) * SS;
+                u8* d = temp + channel * JPEG_MAX_SAMPLES_IN_MCU + yblock * S * row + xblock * S;
 
                 if (hmax != hsf || vmax != vsf)
                 {
                     int xscale = hmax / hsf;
                     int yscale = vmax / vsf;
 
-                    for (int y = 0; y < 8; ++y)
+                    for (int y = 0; y < S; ++y)
                     {
-                        for (int x = 0; x < 8; ++x)
+                        for (int x = 0; x < S; ++x)
                         {
                             u8 sample = *source++;
                             std::memset(d + x * xscale, sample, xscale);
                         }
 
-                        d += hmax * 8;
+                        d += row;
 
                         for (int s = 1; s < yscale; ++s)
                         {
-                            std::memcpy(d, d - hmax * 8, xscale * 8);
-                            d += hmax * 8;
+                            std::memcpy(d, d - row, size_t(xscale * S));
+                            d += row;
                         }
                     }
                 }
                 else
                 {
-                    for (int y = 0; y < 8; ++y)
+                    for (int y = 0; y < S; ++y)
                     {
-                        std::memcpy(d, source, 8);
-                        source += 8;
-                        d += hmax * 8;
+                        std::memcpy(d, source, size_t(S));
+                        source += S;
+                        d += row;
                     }
                 }
             }
@@ -202,10 +202,10 @@ void process_cmyk_rgba(u8* dest, size_t stride, const u8* spatial, ProcessState*
     // second pass: resolve color
     for (int y = 0; y < height; ++y)
     {
-        u8* source0 = temp + 0 * JPEG_MAX_SAMPLES_IN_MCU + (y * hmax * 8);
-        u8* source1 = temp + 1 * JPEG_MAX_SAMPLES_IN_MCU + (y * hmax * 8);
-        u8* source2 = temp + 2 * JPEG_MAX_SAMPLES_IN_MCU + (y * hmax * 8);
-        u8* source3 = temp + 3 * JPEG_MAX_SAMPLES_IN_MCU + (y * hmax * 8);
+        u8* source0 = temp + 0 * JPEG_MAX_SAMPLES_IN_MCU + (y * hmax * state->samples);
+        u8* source1 = temp + 1 * JPEG_MAX_SAMPLES_IN_MCU + (y * hmax * state->samples);
+        u8* source2 = temp + 2 * JPEG_MAX_SAMPLES_IN_MCU + (y * hmax * state->samples);
+        u8* source3 = temp + 3 * JPEG_MAX_SAMPLES_IN_MCU + (y * hmax * state->samples);
         u32* d = reinterpret_cast<u32*>(dest + y * stride);
 
         for (int x = 0; x < width; ++x)
@@ -277,7 +277,10 @@ void process_cmyk_store_rgba(u8* dest, size_t stride, const u8* spatial, Process
 
     for (int channel = 0; channel < 4; ++channel)
     {
-        int offset = state->frame[channel].offset * 64;
+        const int S = state->samples;
+        const int SS = S * S;
+        const int row = hmax * S;
+        int offset = state->frame[channel].offset * SS;
         int hsf = state->frame[channel].hsf;
         int vsf = state->frame[channel].vsf;
 
@@ -285,38 +288,38 @@ void process_cmyk_store_rgba(u8* dest, size_t stride, const u8* spatial, Process
         {
             for (int xblock = 0; xblock < hsf; ++xblock)
             {
-                const u8* source = result + offset + (yblock * hsf + xblock) * 64;
-                u8* d = temp + channel * JPEG_MAX_SAMPLES_IN_MCU + yblock * 8 * (hmax * 8) + xblock * 8;
+                const u8* source = result + offset + (yblock * hsf + xblock) * SS;
+                u8* d = temp + channel * JPEG_MAX_SAMPLES_IN_MCU + yblock * S * row + xblock * S;
 
                 if (hmax != hsf || vmax != vsf)
                 {
                     int xscale = hmax / hsf;
                     int yscale = vmax / vsf;
 
-                    for (int y = 0; y < 8; ++y)
+                    for (int y = 0; y < S; ++y)
                     {
-                        for (int x = 0; x < 8; ++x)
+                        for (int x = 0; x < S; ++x)
                         {
                             u8 sample = *source++;
                             std::memset(d + x * xscale, sample, xscale);
                         }
 
-                        d += hmax * 8;
+                        d += row;
 
                         for (int s = 1; s < yscale; ++s)
                         {
-                            std::memcpy(d, d - hmax * 8, xscale * 8);
-                            d += hmax * 8;
+                            std::memcpy(d, d - row, size_t(xscale * S));
+                            d += row;
                         }
                     }
                 }
                 else
                 {
-                    for (int y = 0; y < 8; ++y)
+                    for (int y = 0; y < S; ++y)
                     {
-                        std::memcpy(d, source, 8);
-                        source += 8;
-                        d += hmax * 8;
+                        std::memcpy(d, source, size_t(S));
+                        source += S;
+                        d += row;
                     }
                 }
             }
@@ -327,10 +330,10 @@ void process_cmyk_store_rgba(u8* dest, size_t stride, const u8* spatial, Process
 
     for (int y = 0; y < height; ++y)
     {
-        u8* source0 = temp + 0 * JPEG_MAX_SAMPLES_IN_MCU + (y * hmax * 8);
-        u8* source1 = temp + 1 * JPEG_MAX_SAMPLES_IN_MCU + (y * hmax * 8);
-        u8* source2 = temp + 2 * JPEG_MAX_SAMPLES_IN_MCU + (y * hmax * 8);
-        u8* source3 = temp + 3 * JPEG_MAX_SAMPLES_IN_MCU + (y * hmax * 8);
+        u8* source0 = temp + 0 * JPEG_MAX_SAMPLES_IN_MCU + (y * hmax * state->samples);
+        u8* source1 = temp + 1 * JPEG_MAX_SAMPLES_IN_MCU + (y * hmax * state->samples);
+        u8* source2 = temp + 2 * JPEG_MAX_SAMPLES_IN_MCU + (y * hmax * state->samples);
+        u8* source3 = temp + 3 * JPEG_MAX_SAMPLES_IN_MCU + (y * hmax * state->samples);
         u32* d = reinterpret_cast<u32*>(dest + y * stride);
 
         for (int x = 0; x < width; ++x)
@@ -505,30 +508,29 @@ void process_ycbcr_8bit(u8* dest, size_t stride, const u8* spatial, ProcessState
         const u8* result = spatial + m * state->spatialMCUBytes();
 
         // MCU size in blocks
-        int xsize = (width + 7) / 8;
-        int ysize = (height + 7) / 8;
+        const int S = state->samples;
+        int xsize = (width + S - 1) / S;
+        int ysize = (height + S - 1) / S;
 
         for (int yb = 0; yb < ysize; ++yb)
         {
-            const int ymax = std::min(8, height - yb * 8);
+            const int ymax = std::min(S, height - yb * S);
 
             for (int xb = 0; xb < xsize; ++xb)
             {
-                u8* dest_block = dest + yb * 8 * stride + xb * 8 * sizeof(u8);
-                const u8* y_block = result + (yb * xsize + xb) * 64;
-                const int xmax = std::min(8, width - xb * 8);
+                u8* dest_block = dest + yb * S * stride + xb * S * sizeof(u8);
+                const u8* y_block = result + (yb * xsize + xb) * (S * S);
+                const int xmax = std::min(S, width - xb * S);
 
                 for (int y = 0; y < ymax; ++y)
                 {
-                    std::memcpy(dest_block, y_block, xmax);
+                    std::memcpy(dest_block, y_block, size_t(xmax));
                     dest_block += stride;
-                    y_block += 8;
+                    y_block += S;
                 }
             }
         }
     }
-
-    MANGO_UNREFERENCED(state);
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -544,16 +546,18 @@ void process_rgb_bgr(u8* dest, size_t stride, const u8* spatial, ProcessState* s
         dest = origin + m * xstride;
         const u8* result = spatial + m * state->spatialMCUBytes();
 
-        for (int y = 0; y < 8; ++y)
+        const int S = state->samples;
+        const int area = S * S;
+        for (int y = 0; y < S; ++y)
         {
             u8* d = dest + y * stride;
-            const u8* s = result + y * 8;
+            const u8* s = result + y * S;
 
-            for (int x = 0; x < 8; ++x)
+            for (int x = 0; x < S; ++x)
             {
                 u8 r = s[x];
-                u8 g = s[x + 64];
-                u8 b = s[x + 128];
+                u8 g = s[x + area];
+                u8 b = s[x + area * 2];
                 d[x * 3 + 0] = b;
                 d[x * 3 + 1] = g;
                 d[x * 3 + 2] = r;
@@ -561,7 +565,6 @@ void process_rgb_bgr(u8* dest, size_t stride, const u8* spatial, ProcessState* s
         }
     }
 
-    MANGO_UNREFERENCED(state);
     MANGO_UNREFERENCED(width);
     MANGO_UNREFERENCED(height);
 }
@@ -575,16 +578,18 @@ void process_rgb_rgb(u8* dest, size_t stride, const u8* spatial, ProcessState* s
         dest = origin + m * xstride;
         const u8* result = spatial + m * state->spatialMCUBytes();
 
-        for (int y = 0; y < 8; ++y)
+        const int S = state->samples;
+        const int area = S * S;
+        for (int y = 0; y < S; ++y)
         {
             u8* d = dest + y * stride;
-            const u8* s = result + y * 8;
+            const u8* s = result + y * S;
 
-            for (int x = 0; x < 8; ++x)
+            for (int x = 0; x < S; ++x)
             {
                 u8 r = s[x];
-                u8 g = s[x + 64];
-                u8 b = s[x + 128];
+                u8 g = s[x + area];
+                u8 b = s[x + area * 2];
                 d[x * 3 + 0] = r;
                 d[x * 3 + 1] = g;
                 d[x * 3 + 2] = b;
@@ -592,7 +597,6 @@ void process_rgb_rgb(u8* dest, size_t stride, const u8* spatial, ProcessState* s
         }
     }
 
-    MANGO_UNREFERENCED(state);
     MANGO_UNREFERENCED(width);
     MANGO_UNREFERENCED(height);
 }
@@ -606,16 +610,18 @@ void process_rgb_bgra(u8* dest, size_t stride, const u8* spatial, ProcessState* 
         dest = origin + m * xstride;
         const u8* result = spatial + m * state->spatialMCUBytes();
 
-        for (int y = 0; y < 8; ++y)
+        const int S = state->samples;
+        const int area = S * S;
+        for (int y = 0; y < S; ++y)
         {
             u8* d = dest + y * stride;
-            const u8* s = result + y * 8;
+            const u8* s = result + y * S;
 
-            for (int x = 0; x < 8; ++x)
+            for (int x = 0; x < S; ++x)
             {
                 u8 r = s[x];
-                u8 g = s[x + 64];
-                u8 b = s[x + 128];
+                u8 g = s[x + area];
+                u8 b = s[x + area * 2];
                 d[x * 4 + 0] = b;
                 d[x * 4 + 1] = g;
                 d[x * 4 + 2] = r;
@@ -624,7 +630,6 @@ void process_rgb_bgra(u8* dest, size_t stride, const u8* spatial, ProcessState* 
         }
     }
 
-    MANGO_UNREFERENCED(state);
     MANGO_UNREFERENCED(width);
     MANGO_UNREFERENCED(height);
 }
@@ -638,16 +643,18 @@ void process_rgb_rgba(u8* dest, size_t stride, const u8* spatial, ProcessState* 
         dest = origin + m * xstride;
         const u8* result = spatial + m * state->spatialMCUBytes();
 
-        for (int y = 0; y < 8; ++y)
+        const int S = state->samples;
+        const int area = S * S;
+        for (int y = 0; y < S; ++y)
         {
             u8* d = dest + y * stride;
-            const u8* s = result + y * 8;
+            const u8* s = result + y * S;
 
-            for (int x = 0; x < 8; ++x)
+            for (int x = 0; x < S; ++x)
             {
                 u8 r = s[x];
-                u8 g = s[x + 64];
-                u8 b = s[x + 128];
+                u8 g = s[x + area];
+                u8 b = s[x + area * 2];
                 d[x * 4 + 0] = r;
                 d[x * 4 + 1] = g;
                 d[x * 4 + 2] = b;
@@ -656,7 +663,6 @@ void process_rgb_rgba(u8* dest, size_t stride, const u8* spatial, ProcessState* 
         }
     }
 
-    MANGO_UNREFERENCED(state);
     MANGO_UNREFERENCED(width);
     MANGO_UNREFERENCED(height);
 }

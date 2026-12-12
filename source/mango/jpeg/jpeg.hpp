@@ -352,6 +352,9 @@ namespace mango::image::jpeg
 
     struct ProcessState;
 
+    // samples is 4, 2, or 1. Coefficients stay 64; dest receives samples*samples.
+    void idct_reduced(u8* dest, const s16* data, const s16* qt, int samples);
+
     using ColorFunc = void (*)(u8* dest, size_t stride, const u8* spatial, ProcessState* state, int width, int height, int count, size_t xstride);
 
     struct ProcessState
@@ -365,6 +368,8 @@ namespace mango::image::jpeg
 
         ColorSpace colorspace = ColorSpace::CMYK; // default
 
+        int samples = 8; // iDCT output block: 8, 4, 2, or 1
+
         void (*idct) (u8* dest, const s16* data, const s16* qt);
         // Counted linear 8x8s: dest/src step 64 samples, qt[idx + k] (table duplicated to 2*blocks).
         void (*idct1)(u8* dest, const s16* src, const s16* const* qt, int blocks, int idx, int count) = nullptr;
@@ -374,11 +379,19 @@ namespace mango::image::jpeg
 
         size_t spatialMCUBytes() const
         {
-            return size_t(blocks) * 64;
+            return size_t(blocks) * size_t(samples) * size_t(samples);
         }
 
         void idctMCU(u8* spatial, const s16* data) const
         {
+            if (samples != 8)
+            {
+                const int area = samples * samples;
+                for (int i = 0; i < blocks; ++i)
+                    idct_reduced(spatial + i * area, data + i * 64, block[i].qt, samples);
+                return;
+            }
+
             for (int i = 0; i < blocks; ++i)
             {
                 idct(spatial + i * 64, data + i * 64, block[i].qt);
@@ -387,6 +400,21 @@ namespace mango::image::jpeg
 
         void idctSpan(u8* dest, const s16* data, int count) const
         {
+            if (samples != 8)
+            {
+                const int area = samples * samples;
+                int idx = 0;
+                for (int i = 0; i < count; ++i)
+                {
+                    idct_reduced(dest, data, block[idx].qt, samples);
+                    dest += area;
+                    data += 64;
+                    if (++idx == blocks)
+                        idx = 0;
+                }
+                return;
+            }
+
             // idx stays in [0, blocks). AVX-512 reads qt[idx + 0 .. +3], so keep
             // three wraparound slots after the MCU pattern (Y-only is blocks==1).
             const s16* qt[JPEG_MAX_BLOCKS_IN_MCU + 3];
@@ -606,6 +634,12 @@ namespace mango::image::jpeg
 
         ConstMemory getCmykIcc() const;
 
+        int m_idct_scale = 1; // 1, 2, 4, 8. Applied to the output geometry.
+        int m_file_width = 0;
+        int m_file_height = 0;
+        int m_file_xblock = 0;
+        int m_file_yblock = 0;
+
         int m_precision; // 8 or 12 bits
         int m_components; // 1..4
 
@@ -792,6 +826,10 @@ namespace mango::image::jpeg
         const Frame* componentFrames() const { return processState.frame; }
         const QuantTable* quantizationTables() const { return quantTable; }
         const s16* spectralQuantTable(int index) const;
+
+        void setIdctScale(int scale);
+        int idctScale() const { return m_idct_scale; }
+        void applyOutputScale();
 
         void setCoeffOrder(CoeffOrder order);
         CoeffOrder coeffOrder() const { return m_coeff_order; }

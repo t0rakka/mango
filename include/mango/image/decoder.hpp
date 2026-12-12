@@ -110,6 +110,10 @@ namespace mango::image
         bool multithread = true;
         bool jpeg_colorspace_rgb = false; // assumes channel data is RGB instead of YCbCr
 
+        // JPEG only. 1 is the full 8x8 iDCT. 2, 4 and 8 request a 4x4, 2x2, or
+        // DC-only iDCT; the destination is then ceil(width/scale) by ceil(height/scale).
+        int jpeg_idct_scale = 1;
+
         // Requested GPU block format for supercompressed sources (Basis/UASTC).
         // TextureCompression::NONE: return native GPU texel data when the file stores
         // block-compressed levels (BC/ASTC/UASTC, etc.) without expanding to RGBA/float.

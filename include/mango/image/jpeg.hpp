@@ -192,6 +192,12 @@ namespace mango::image::jpeg
         // samples is ymcu * xmcu * blocks_in_mcu * 64. Not used by decodePixels().
         void setCoeffStorage(s16* data, size_t samples);
 
+        // 1 keeps the 8x8 iDCT. 2, 4 and 8 decode with a 4x4, 2x2, or DC-only
+        // iDCT. decodePixels then writes ceil(width/scale) by ceil(height/scale).
+        // Any other value selects 1. Lossless and 12-bit frames stay full size.
+        void setIdctScale(int scale);
+        int idctScale() const;
+
         // Full CPU decode into a Surface (existing ImageDecoder behaviour).
         ImageDecodeStatus decodePixels(const Surface& dest,
             const ImageDecodeOptions& options = ImageDecodeOptions());

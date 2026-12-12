@@ -19,10 +19,13 @@ void FUNCTION_GENERIC(u8* dest, size_t stride, const u8* spatial, ProcessState* 
 
         u8 temp[JPEG_MAX_SAMPLES_IN_MCU * 3];
 
-        // first pass: expand channel data
+        // first pass: expand channel data. samples is 8 for a full iDCT.
+        const int S = state->samples;
+        const int SS = S * S;
+        const int row = hmax * S;
         for (int channel = 0; channel < 3; ++channel)
         {
-            int offset = state->frame[channel].offset * 64;
+            int offset = state->frame[channel].offset * SS;
             int hsf = state->frame[channel].hsf;
             int vsf = state->frame[channel].vsf;
 
@@ -30,38 +33,38 @@ void FUNCTION_GENERIC(u8* dest, size_t stride, const u8* spatial, ProcessState* 
             {
                 for (int xblock = 0; xblock < hsf; ++xblock)
                 {
-                    const u8* source = result + offset + (yblock * hsf + xblock) * 64;
-                    u8* d = temp + channel * JPEG_MAX_SAMPLES_IN_MCU + yblock * 8 * (hmax * 8) + xblock * 8;
+                    const u8* source = result + offset + (yblock * hsf + xblock) * SS;
+                    u8* d = temp + channel * JPEG_MAX_SAMPLES_IN_MCU + yblock * S * row + xblock * S;
 
                     if (hmax != hsf || vmax != vsf)
                     {
                         int xscale = hmax / hsf;
                         int yscale = vmax / vsf;
 
-                        for (int y = 0; y < 8; ++y)
+                        for (int y = 0; y < S; ++y)
                         {
-                            for (int x = 0; x < 8; ++x)
+                            for (int x = 0; x < S; ++x)
                             {
                                 u8 sample = *source++;
                                 std::memset(d + x * xscale, sample, xscale);
                             }
 
-                            d += hmax * 8;
+                            d += row;
 
                             for (int s = 1; s < yscale; ++s)
                             {
-                                std::memcpy(d, d - hmax * 8, xscale * 8);
-                                d += hmax * 8;
+                                std::memcpy(d, d - row, size_t(xscale * S));
+                                d += row;
                             }
                         }
                     }
                     else
                     {
-                        for (int y = 0; y < 8; ++y)
+                        for (int y = 0; y < S; ++y)
                         {
-                            std::memcpy(d, source, 8);
-                            source += 8;
-                            d += hmax * 8;
+                            std::memcpy(d, source, size_t(S));
+                            source += S;
+                            d += row;
                         }
                     }
                 }
@@ -71,9 +74,9 @@ void FUNCTION_GENERIC(u8* dest, size_t stride, const u8* spatial, ProcessState* 
         // second pass: resolve color
         for (int y = 0; y < height; ++y)
         {
-            u8* source0 = temp + 0 * JPEG_MAX_SAMPLES_IN_MCU + (y * hmax * 8);
-            u8* source1 = temp + 1 * JPEG_MAX_SAMPLES_IN_MCU + (y * hmax * 8);
-            u8* source2 = temp + 2 * JPEG_MAX_SAMPLES_IN_MCU + (y * hmax * 8);
+            u8* source0 = temp + 0 * JPEG_MAX_SAMPLES_IN_MCU + (y * row);
+            u8* source1 = temp + 1 * JPEG_MAX_SAMPLES_IN_MCU + (y * row);
+            u8* source2 = temp + 2 * JPEG_MAX_SAMPLES_IN_MCU + (y * row);
             u8* d = dest + y * stride;
 
             for (int x = 0; x < width; ++x)

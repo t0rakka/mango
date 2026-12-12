@@ -210,6 +210,35 @@ namespace mango::image::jpeg
         m_coeff_pool.clear();
     }
 
+    void StreamDecoder::setIdctScale(int scale)
+    {
+        m_idct_scale = (scale == 2 || scale == 4 || scale == 8) ? scale : 1;
+    }
+
+    void StreamDecoder::applyOutputScale()
+    {
+        const int scale = (m_idct_scale == 2 || m_idct_scale == 4 || m_idct_scale == 8) ? m_idct_scale : 1;
+        if (scale == 1 || is_lossless || m_precision != 8 || m_file_width <= 0 || m_file_xblock < scale || m_file_yblock < scale)
+        {
+            processState.samples = 8;
+            return;
+        }
+
+        processState.samples = 8 / scale;
+        m_width = (m_file_width + scale - 1) / scale;
+        m_height = (m_file_height + scale - 1) / scale;
+        xblock = m_file_xblock / scale;
+        yblock = m_file_yblock / scale;
+
+        const int xmask = xblock - 1;
+        const int ymask = yblock - 1;
+        m_aligned_width = (m_width + xmask) & ~xmask;
+        m_aligned_height = (m_height + ymask) & ~ymask;
+        xmcu = m_aligned_width / xblock;
+        ymcu = m_aligned_height / yblock;
+        mcus = xmcu * ymcu;
+    }
+
     void StreamDecoder::setCoeffOrder(CoeffOrder order)
     {
         m_coeff_order = order;
@@ -2133,6 +2162,11 @@ namespace mango::image::jpeg
             return;
         }
 
+        m_file_width = m_width;
+        m_file_height = m_height;
+        m_file_xblock = xblock;
+        m_file_yblock = yblock;
+
         printLine(Print::Debug, "  Blocks in MCU: {}", blocks_in_mcu);
         printLine(Print::Debug, "  MCU: {} x {}", xblock, yblock);
 
@@ -2147,12 +2181,13 @@ namespace mango::image::jpeg
         ymcu = m_aligned_height / yblock;
         mcus = xmcu * ymcu;
 
+        // Header stays the file size. A reduced iDCT only changes where decode writes.
+        header.width = m_file_width;
+        header.height = m_file_height;
+        applyOutputScale();
+
         printLine(Print::Debug, "  {} MCUs ({} x {}) -> ({} x {})", mcus, xmcu, ymcu, xmcu * xblock, ymcu * yblock);
         printLine(Print::Debug, "  Image: {} x {}", m_width, m_height);
-
-        // configure header (matches decode() storage: 8-bit L8 or RGBA)
-        header.width  = m_width;
-        header.height = m_height;
         header.format = m_components > 1
             ? Format(32, Format::UNORM, Format::RGBA, 8, 8, 8, 8)
             : LuminanceFormat(8, Format::UNORM, 8, 0);
@@ -3101,6 +3136,16 @@ namespace mango::image::jpeg
         }
 #endif
 
+        if (processState.samples != 8)
+        {
+            processState.idct = idct8;
+            processState.idct1 = nullptr;
+            processState.idct2 = nullptr;
+            processState.idct4 = nullptr;
+            m_idct_name = processState.samples == 4 ? "scalar 4x4"
+                : processState.samples == 2 ? "scalar 2x2" : "scalar 1x1";
+        }
+
         if (m_precision == 12)
         {
             // Force 12 bit idct
@@ -3343,8 +3388,8 @@ namespace mango::image::jpeg
                 processState.color = color_ycbcr;
                 id = "YCbCr";
 
-                // detect optimized cases
-                if (blocks_in_mcu <= 6)
+                // The 8-wide kernels read 8x8 blocks. A reduced iDCT uses the generic path.
+                if (processState.samples == 8 && blocks_in_mcu <= 6)
                 {
                     if (xblock == 8 && yblock == 8)
                     {
@@ -3428,6 +3473,10 @@ namespace mango::image::jpeg
             m_decode_status.setError(header.info);
             return m_decode_status;
         }
+
+        if (options.jpeg_idct_scale == 2 || options.jpeg_idct_scale == 4 || options.jpeg_idct_scale == 8)
+            m_idct_scale = options.jpeg_idct_scale;
+        applyOutputScale();
 
         // determine if we need a full-surface temporary storage
         if (is_progressive || is_multiscan)

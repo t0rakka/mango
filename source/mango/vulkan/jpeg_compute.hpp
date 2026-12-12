@@ -187,6 +187,8 @@ namespace mango::vulkan::detail
         Allocator& m_allocator;
         StagingArena& m_staging;
         bool m_supported = false;
+        bool m_unified = false;             // integrated / CPU: staging shares the device heap
+        VkDeviceSize m_device_heap = 0;     // largest DEVICE_LOCAL heap
         float m_tick_ns = 0.0f;
 
         VkDescriptorSetLayout m_set_layout = VK_NULL_HANDLE;

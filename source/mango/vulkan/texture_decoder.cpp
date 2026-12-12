@@ -791,11 +791,10 @@ struct TextureDecoder::Impl
 
         info.source_width = u32(header.width);
         info.source_height = u32(header.height);
-        // A baseline JPEG that the compute path can colour stays there and is
-        // fitted with a 4x4 / 2x2 / DC iDCT. Other files keep the CPU scaler.
+        // An 8-bit sRGB JPEG is fitted with a 4x4 / 2x2 / DC iDCT, on the
+        // compute path when that is available and on the CPU path otherwise.
+        // Other files keep the CPU scaler.
         const bool jpeg_fit = job->jpeg
-            && m_config.compute
-            && m_storage_supported
             && !header.format.isFloat()
             && plan.format == VK_FORMAT_R8G8B8A8_SRGB
             && !plan.convert;
@@ -1178,11 +1177,21 @@ struct TextureDecoder::Impl
         u64 t = Time::us();
         std::unique_ptr<Bitmap> bitmap;
         image::ImageDecodeStatus status;
+        image::ImageDecodeOptions options;
+        const bool jpeg_idct = job.jpeg && (job.reduce == 2 || job.reduce == 4 || job.reduce == 8);
+        if (jpeg_idct)
+        {
+            options.jpeg_idct_scale = job.reduce;
+            if (report.source_format.find(" 1/") == std::string::npos)
+                report.source_format += fmt::format(" 1/{}", job.reduce);
+        }
         try
         {
-            bitmap = std::make_unique<Bitmap>(header.width, header.height, plan.bitmap_format);
+            const int bw = jpeg_idct ? int(job.info.width) : int(header.width);
+            const int bh = jpeg_idct ? int(job.info.height) : int(header.height);
+            bitmap = std::make_unique<Bitmap>(bw, bh, plan.bitmap_format);
             track(ptrdiff_t(surfaceBytes(*bitmap)));
-            status = job.decoder->decode(*bitmap);
+            status = job.decoder->decode(*bitmap, options);
         }
         catch (const std::exception& e)
         {
@@ -1206,7 +1215,8 @@ struct TextureDecoder::Impl
         std::unique_ptr<Bitmap> current = std::move(bitmap);
 
         // Downscale before linearize: the bake then runs on the small image.
-        if (job.downscale)
+        // A JPEG iDCT scale already wrote the fitted size. Other formats still scale here.
+        if (job.downscale && !jpeg_idct)
         {
             t = Time::us();
             auto scaled = std::make_unique<Bitmap>(int(job.info.width), int(job.info.height), current->format);
