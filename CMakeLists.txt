@@ -936,6 +936,7 @@ set(IMPORT3D_HEADERS
     ${MANGO_INCLUDE_DIR}/import3d/import_gltf.hpp
     ${MANGO_INCLUDE_DIR}/import3d/import_lwo.hpp
     ${MANGO_INCLUDE_DIR}/import3d/import_obj.hpp
+    ${MANGO_INCLUDE_DIR}/import3d/import_usd.hpp
     ${MANGO_INCLUDE_DIR}/import3d/mesh.hpp
 )
 
@@ -995,6 +996,10 @@ set(IMPORT3D_SOURCES
     ${MANGO_SOURCE_DIR}/import3d/import_gltf.cpp
     ${MANGO_SOURCE_DIR}/import3d/import_lwo.cpp
     ${MANGO_SOURCE_DIR}/import3d/import_obj.cpp
+    ${MANGO_SOURCE_DIR}/import3d/import_usd.cpp
+    ${MANGO_SOURCE_DIR}/import3d/usd/usd_text.cpp
+    ${MANGO_SOURCE_DIR}/import3d/usd/usd_crate.cpp
+    ${MANGO_SOURCE_DIR}/import3d/usd/usd_compose.cpp
     ${MANGO_SOURCE_DIR}/import3d/mesh.cpp
 )
 

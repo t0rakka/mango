@@ -13,6 +13,7 @@
 #include <mango/import3d/import_lwo.hpp>
 #include <mango/import3d/import_fbx.hpp>
 #include <mango/import3d/import_gltf.hpp>
+#include <mango/import3d/import_usd.hpp>
 #include <mango/import3d/import_bvh.hpp>
 
 namespace mango::import3d
@@ -20,6 +21,7 @@ namespace mango::import3d
 
     // Load a scene by filename extension:
     //   .gltf / .glb → ImportGLTF
+    //   .usd / .usda / .usdc / .usdz → ImportUSD
     //   .fbx         → ImportFBX
     //   .obj         → ImportOBJ
     //   .3ds         → Import3DS

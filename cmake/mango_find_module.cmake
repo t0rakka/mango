@@ -816,4 +816,11 @@ function (mango_link_libraries)
             find_harfbuzz(mango-vulkan PRIVATE OPTIONAL)
         endif ()
     endif ()
+
+    # Crate files compress their structural tables with LZ4. The library is
+    # already optional for mango-core; the importer uses the same one.
+    if (TARGET mango-import3d AND TARGET LZ4::lz4)
+        target_link_libraries(mango-import3d PRIVATE LZ4::lz4)
+        target_compile_definitions(mango-import3d PRIVATE MANGO_IMPORT3D_LZ4=1)
+    endif ()
 endfunction()

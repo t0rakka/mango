@@ -379,6 +379,14 @@ namespace mango::import3d
         std::optional<u32> skin; // glTF: skin lives on the node that instances the mesh
     };
 
+    // Compact PointInstancer (etc.) draws: many transforms, one mesh.
+    // Prefer this over millions of Node entries — same layout, far less RAM.
+    struct MeshInstances
+    {
+        u32 mesh = 0;
+        std::vector<matrix4x4> transforms; // already in world space
+    };
+
     struct SceneResources
     {
         filesystem::Path path { "./" };
@@ -412,6 +420,7 @@ namespace mango::import3d
         std::vector<Animation> animations;
         std::vector<Node> nodes;
         std::vector<u32> roots;
+        std::vector<MeshInstances> meshInstances;
     };
 
     // -----------------------------------------------------------------------

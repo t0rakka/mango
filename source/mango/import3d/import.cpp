@@ -19,6 +19,8 @@ namespace mango::import3d
 
         if (ext == ".gltf" || ext == ".glb")
             return std::make_shared<ImportGLTF>(scenePath, file);
+        if (ext == ".usd" || ext == ".usda" || ext == ".usdc" || ext == ".usdz")
+            return std::make_shared<ImportUSD>(scenePath, file);
         if (ext == ".fbx")
             return std::make_shared<ImportFBX>(scenePath, file);
         if (ext == ".obj")
@@ -28,7 +30,7 @@ namespace mango::import3d
         if (ext == ".lwo")
             return std::make_shared<ImportLWO>(scenePath, file);
 
-        MANGO_EXCEPTION("[import3d] Unsupported format '{}' (expected .gltf/.glb/.fbx/.obj/.3ds/.lwo).", ext);
+        MANGO_EXCEPTION("[import3d] Unsupported format '{}' (expected .gltf/.glb/.usd/.usda/.usdc/.usdz/.fbx/.obj/.3ds/.lwo).", ext);
     }
 
 } // namespace mango::import3d
