@@ -2,6 +2,7 @@
     MANGO Multimedia Development Platform
     Copyright (C) 2012-2026 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
+#include <bit>
 #include <cmath>
 #include <algorithm>
 #include <cstring>
@@ -93,45 +94,13 @@ namespace mango::image::jpeg
 
     void BitBuffer::fill()
     {
-        // Six entropy bytes. A 0x00 is the second half of a stuffed 0xFF00, and a
-        // 0xFF starts either that pair or a marker (RST). The slow path leaves ptr
-        // on the marker so the caller can skip it. Swallowing 0xFF here steps past
-        // the marker and the next seek lands on the one after, so every other MCU
-        // row is dropped inside a restart task.
-#if defined(MANGO_CPU_64BIT) && defined(MANGO_ENABLE_SSE2)
-        if (ptr + 8 <= end)
+#if defined(MANGO_CPU_64BIT)
+        u64 bits;
+        if (read48(bits))
         {
-            u64 x = uload64(ptr);
-            const __m128i bytes = _mm_set_epi64x(0, x);
-            const __m128i special = _mm_or_si128(
-                _mm_cmpeq_epi8(bytes, _mm_setzero_si128()),
-                _mm_cmpeq_epi8(bytes, _mm_set1_epi8(char(0xff))));
-            const u32 mask = _mm_movemask_epi8(special) & 0x3f;
-            if (!mask)
-            {
-                data = (data << 48) | (byteswap(x) >> 16);
-                remain += 48;
-                ptr += 6;
-                return;
-            }
-        }
-#elif defined(MANGO_CPU_64BIT) && defined(MANGO_ENABLE_NEON)
-        if (ptr + 8 <= end)
-        {
-            const u64 x = uload64(ptr);
-            constexpr u64 a = 0x0101010101010101ull;
-            constexpr u64 m = 0x8080808080808080ull;
-            constexpr u64 consumed = 0x0000ffffffffffffull;
-            const u64 low = x & consumed;
-            const u64 has0 = (low - a) & ~low & m;
-            const u64 hasFF = ((~x) - a) & x & m & consumed;
-            if (!(has0 | hasFF))
-            {
-                data = (data << 48) | (byteswap(x) >> 16);
-                remain += 48;
-                ptr += 6;
-                return;
-            }
+            data = (data << 48) | bits;
+            remain += 48;
+            return;
         }
 #endif
 
@@ -4467,25 +4436,32 @@ namespace mango::image::jpeg
         }
     }
 
+    static const u8* unstuffToMarker(u8*& out, const u8* p, const u8* end);
+
     void StreamDecoder::decodeSequentialMT(int N)
     {
+        std::vector<const u8*> rows;
         ConcurrentQueue queue("jpeg.sequential");
 
-        if (!m_restart_offsets.empty())
+        if (m_restart_offsets.empty() && restartInterval && restartInterval != xmcu)
         {
-            // -----------------------------------------------------------------
-            // custom mango encoded file (APP14:'Mango1' chunk present)
-            // -----------------------------------------------------------------
+            // Restart intervals crossing row boundaries need the serial decoder.
+            decodeSequentialST();
+            return;
+        }
 
+        if (!m_restart_offsets.empty() || restartInterval)
+        {
             const size_t stride = m_sink.surface->stride;
             const size_t bytes_per_pixel = m_sink.surface->format.bytes();
             const size_t xstride = bytes_per_pixel * xblock;
             const size_t ystride = stride * yblock;
 
             const u8* p = decodeState.buffer.ptr;
+            const u8* end = decodeState.buffer.end;
             u8* image = m_sink.surface->image;
-
-            const u32* offsets = m_restart_offsets.data();
+            rows.resize(ymcu + 1);
+            rows[0] = p;
 
             // Precompute constants
             const int xmcu_last = xmcu - 1;
@@ -4506,24 +4482,76 @@ namespace mango::image::jpeg
                 int y0 = y;
                 int y1 = std::min(y + N, ymcu);
 
-                // enqueue task
-                queue.enqueue([=, this]
+                // Resolve each boundary once. Start workers while the owner
+                // continues walking the remaining DRI markers.
+                for (int i = y0; i < y1; ++i)
                 {
+                    if (!m_restart_offsets.empty())
+                    {
+                        if (size_t(i) >= m_restart_offsets.size() || m_restart_offsets[i] > m_memory.size ||
+                            m_memory.address + m_restart_offsets[i] <= p || m_memory.address + m_restart_offsets[i] > end)
+                        {
+                            queue.cancel();
+                            queue.wait();
+                            header.setError("Invalid Mango1 row offset.");
+                            return;
+                        }
+                        p = m_memory.address + m_restart_offsets[i];
+                    }
+                    else
+                    {
+                        p = seekMarker(p, end);
+                        if (end - p >= 2 && isRestartMarker(p))
+                            p += 2;
+                        else if (i + 1 != ymcu)
+                        {
+                            queue.cancel();
+                            queue.wait();
+                            header.setError("Missing JPEG restart marker.");
+                            return;
+                        }
+                    }
+                    rows[i + 1] = p;
+                }
+
+                queue.enqueue([=, &rows, this]
+                {
+                    std::vector<u8> scratch;
                     AlignedStorage<s16> data(JPEG_MCU_TILE * JPEG_MAX_SAMPLES_IN_MCU);
                     const int mcu_data_size = blocks_in_mcu * 64;
-
-                    const u8* ptr = p;
+                    DecodeState state = decodeState;
 
                     for (int i = y0; i < y1; ++i)
                     {
                         if (m_interface->cancelled)
-                        {
                             return;
-                        }
 
-                        DecodeState state = decodeState;
-                        state.buffer.ptr = ptr;
-                        ptr = m_memory.address + offsets[i];
+                        if (state.is_arithmetic)
+                            state = decodeState;
+                        else
+                        {
+                            state.huffman.restart();
+                            state.buffer.restart();
+                        }
+                        state.buffer.ptr = rows[i];
+                        state.buffer.end = state.is_arithmetic ? end : rows[i + 1];
+                        state.decode = decodeState.decode;
+#if defined(MANGO_CPU_64BIT) && !defined(JPEG_ENABLE_IGJ_HUFFMAN)
+                        const size_t bytes = size_t(state.buffer.end - state.buffer.ptr);
+                        if (state.decode == huff_decode_mcu && bytes >= 1024 && bytes <= 256 * 1024)
+                        {
+                            // A refill may advance five bytes beyond the last
+                            // entropy byte and then read eight bytes of zeroes.
+                            if (scratch.size() < bytes + 16)
+                                scratch.resize(bytes + 16);
+                            u8* out = scratch.data();
+                            unstuffToMarker(out, state.buffer.ptr, state.buffer.end);
+                            std::memset(out, 0, 16);
+                            state.buffer.ptr = scratch.data();
+                            state.buffer.end = out;
+                            state.decode = huff_decode_mcu_unstuffed;
+                        }
+#endif
 
                         u8* dest = image + i * ystride;
                         const int height = (i == ymcu_last) ? yblock_last : yblock;
@@ -4556,135 +4584,12 @@ namespace mango::image::jpeg
                     blit_and_update(rect);
                 });
 
-                // use last offset in the range
-                p = m_memory.address + offsets[y1 - 1];
             }
-
-            // update parser pointer
-            decodeState.buffer.ptr = p;
-        }
-        else if (restartInterval)
-        {
-            // ---------------------------------------------------------------
-            // standard jpeg with DRI marker present
-            // ---------------------------------------------------------------
-
-            //if (restartInterval < xmcu || restartInterval % xmcu)
-            if (restartInterval != xmcu)
-            {
-                // restart markers are in middle of MCU scan which is against the specification
-                // we can still handle this in sequential code
-                decodeSequentialST();
-                return;
-            }
-
-            const u8* p = decodeState.buffer.ptr;
-
-            const size_t stride = m_sink.surface->stride;
-            const size_t bytes_per_pixel = m_sink.surface->format.bytes();
-            const size_t xstride = bytes_per_pixel * xblock;
-            const size_t ystride = stride * yblock;
-
-            u8* image = m_sink.surface->image;
-
-            // Precompute constants
-            const int xmcu_last = xmcu - 1;
-            const int ymcu_last = ymcu - 1;
-            const int xclip = m_width  % xblock;
-            const int yclip = m_height % yblock;
-            const int xblock_last = xclip ? xclip : xblock;
-            const int yblock_last = yclip ? yclip : yblock;
-
-            for (int y = 0; y < ymcu; y += N)
-            {
-                if (m_interface->cancelled)
-                {
-                    queue.cancel();
-                    break;
-                }
-
-                int y0 = y;
-                int y1 = std::min(y + N, ymcu);
-
-                // enqueue task
-                queue.enqueue([=, this] (const u8* p_start)
-                {
-                    AlignedStorage<s16> data(JPEG_MCU_TILE * JPEG_MAX_SAMPLES_IN_MCU);
-                    const int mcu_data_size = blocks_in_mcu * 64;
-                    const u8* p = p_start;
-
-                    for (int y = y0; y < y1; ++y)
-                    {
-                        if (m_interface->cancelled)
-                        {
-                            return;
-                        }
-
-                        DecodeState state = decodeState;
-                        state.buffer.ptr = p;
-
-                        u8* dest = image + y * ystride;
-                        const int height = (y == ymcu_last) ? yblock_last : yblock;
-
-                        for (int x = 0; x < xmcu_last; )
-                        {
-                            const int n = std::min(JPEG_MCU_TILE, xmcu_last - x);
-                            for (int k = 0; k < n; ++k)
-                            {
-                                state.decode(data + k * mcu_data_size, &state);
-                            }
-                            process_span(dest, stride, data, n, xblock, height);
-                            dest += size_t(n) * xstride;
-                            x += n;
-                        }
-
-                        // last column
-                        state.decode(data, &state);
-                        process_and_clip(dest, stride, data, xblock_last, height);
-
-                        p = seekMarker(state.buffer.ptr, state.buffer.end);
-                        if (isRestartMarker(p))
-                        {
-                            p += 2;
-                        }
-
-                        if (p >= state.buffer.end)
-                        {
-                            // out of data
-                            return;
-                        }
-                    }
-
-                    ImageDecodeRect rect;
-
-                    rect.x = 0;
-                    rect.y = y0 * yblock;
-                    rect.width = m_width;
-                    rect.height = std::min(m_height, y1 * yblock) - y0 * yblock;
-                    rect.progress = float(rect.height) / m_height;
-
-                    blit_and_update(rect);
-                }, p);
-
-                // skip N restart intervals (handled by the task queue)
-                p = skipRestartMarkers(p, decodeState.buffer.end, y1 - y0);
-                if (p >= decodeState.buffer.end)
-                {
-                    // out of data
-                    break;
-                }
-            }
-
-            // update parser pointer
-            p = seekMarker(p - 12, decodeState.buffer.end);
+            queue.wait();
             decodeState.buffer.ptr = p;
         }
         else
         {
-            // ---------------------------------------------------------------
-            // standard jpeg - Huffman/Arithmetic decoder must be serial
-            // ---------------------------------------------------------------
-
             const int mcu_data_size = blocks_in_mcu * 64;
 
             for (int y = 0; y < ymcu; y += N)
@@ -5453,19 +5358,28 @@ namespace mango::image::jpeg
         }
 #elif defined(MANGO_ENABLE_NEON64)
         const uint8x16_t ff = vdupq_n_u8(0xff);
+        const uint8x16_t lanes = { 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15 };
         while (end - p >= 17)
         {
             const uint8x16_t v = vld1q_u8(p);
-            vst1q_u8(out, v);
             const uint8x16_t hit = vceqq_u8(v, ff);
-            const u64 mask = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(hit), 4)), 0);
-            if (!mask)
+            // One bit per nibble. Handle zero or one interior FF 00 pair
+            // with a shuffle. Split pairs, multiple hits and markers fall through.
+            const auto nibbles = vshrn_n_u16(vreinterpretq_u16_u8(hit), 4);
+            const u64 mask = vget_lane_u64(vreinterpret_u64_u8(nibbles), 0) & 0x1111111111111111ull;
+            const uint8x16_t special = vandq_u8(hit, vld1q_u8(p + 1));
+            if (!((mask & (mask - 1)) | (mask >> 60) | vmaxvq_u8(special))) [[likely]]
             {
+                // For mask == 0, pos is 16 and the shuffle is the identity.
+                const u8 pos = u8(std::countr_zero(mask) >> 2);
+                const auto idx = vsubq_u8(lanes, vcgtq_u8(lanes, vdupq_n_u8(pos)));
+                vst1q_u8(out, vqtbl1q_u8(v, idx));
                 p += 16;
-                out += 16;
+                out += 16 - (mask != 0);
                 continue;
             }
 
+            vst1q_u8(out, v);
             const int n = int(u64_tzcnt(mask) >> 2);
             const u8 next = p[n + 1];
             if (next != 0x00 && next != 0xff)

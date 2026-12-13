@@ -4,6 +4,7 @@
 */
 #include "core_test.hpp"
 
+#include <mango/image/jpeg.hpp>
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -67,6 +68,70 @@ namespace
         return true;
     }
 
+    bool test_entropy_boundaries()
+    {
+        const Format rgba(32, Format::UNORM, Format::RGBA, 8, 8, 8, 8);
+        Bitmap bitmap(1025, 73, rgba);
+        u32 seed = 42;
+        for (int y = 0; y < bitmap.height; ++y)
+        {
+            for (int x = 0; x < bitmap.width * 4; ++x)
+            {
+                seed = seed * 1664525u + 1013904223u;
+                bitmap.image[y * bitmap.stride + x] = u8(seed >> 24);
+            }
+        }
+
+        MemoryStream encoded;
+        ImageEncoder encoder("jpg");
+        ImageEncodeOptions options;
+        options.quality = 0.96f;
+        CHECK(encoder.encode(encoded, bitmap, options));
+        ConstMemory jpg = encoded;
+
+        // Compare direct reads with independently unstuffed restart rows.
+        Bitmap serial(bitmap.width, bitmap.height, rgba);
+        Bitmap parallel(bitmap.width, bitmap.height, rgba);
+        ImageDecodeOptions decode;
+        decode.multithread = false;
+        CHECK(ImageDecoder(jpg, "serial.jpg").decode(serial, decode));
+        decode.multithread = true;
+        CHECK(ImageDecoder(jpg, "parallel.jpg").decode(parallel, decode));
+        for (int y = 0; y < bitmap.height; ++y)
+        {
+            CHECK(std::memcmp(serial.image + y * serial.stride,
+                              parallel.image + y * parallel.stride, bitmap.width * 4) == 0);
+        }
+
+        // Move both stuffed bytes and the terminating marker across vector lanes.
+        jpeg::JpegDecoder decoder(jpg);
+        for (int offset = 0; offset < 32; ++offset)
+        {
+            std::vector<u8> expected;
+            std::vector<u8> input;
+            for (int i = 0; i < 64 + offset; ++i)
+            {
+                const u8 byte = (i == offset || i == offset + 24 || i == offset + 25) ? 0xff : u8(i);
+                expected.push_back(byte);
+                input.push_back(byte);
+                if (byte == 0xff)
+                    input.push_back(0);
+            }
+            input.insert(input.end(), { 0xff, 0xd9 });
+            input.resize(input.size() + 32, 0x42);
+            jpeg::EntropyStream stream;
+            stream.ok = true;
+            stream.scan = ConstMemory(input.data(), input.size());
+            stream.segments.resize(1);
+            std::vector<u8> output(input.size() + 1, 0xa5);
+            CHECK(decoder.packEntropy(stream, output.data()));
+            CHECK(stream.packed_bytes == expected.size());
+            CHECK(std::memcmp(output.data(), expected.data(), expected.size()) == 0);
+            CHECK(output.back() == 0xa5);
+        }
+        return true;
+    }
+
     bool test_roundtrip()
     {
         const Format rgba(32, Format::UNORM, Format::RGBA, 8, 8, 8, 8);
@@ -109,6 +174,7 @@ int main(int argc, char* argv[])
         { "DQT length past end", test_dqt_length_past_eof },
         { "truncated SOF", test_truncated_sof },
         { "short APP2", test_short_app2 },
+        { "entropy boundaries", test_entropy_boundaries },
         { "roundtrip", test_roundtrip },
     };
 

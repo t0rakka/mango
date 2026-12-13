@@ -162,8 +162,7 @@ namespace mango::image::jpeg
 
         for (int i = 0; i < JPEG_HUFF_LOOKUP_SIZE; i++)
         {
-            lookupSize[i] = JPEG_HUFF_LOOKUP_BITS + 1;
-            lookupValue[i] = 0;
+            combined[i] = 0;
         }
 
         p = 0;
@@ -173,7 +172,6 @@ namespace mango::image::jpeg
             int ishift = JPEG_HUFF_LOOKUP_BITS - bits;
             int isize = size[bits];
 
-            u8 current_size = u8(bits);
 
             for (int i = 1; i <= isize; ++i)
             {
@@ -192,8 +190,7 @@ namespace mango::image::jpeg
                         return false;
                     }
 
-                    lookupSize[x] = current_size;
-                    lookupValue[x] = current_value;
+                    combined[x] = (current_value << 8) | (bits + (current_value & 15));
                 }
             }
         }
@@ -233,13 +230,15 @@ namespace mango::image::jpeg
         buffer.ensure();
 
         int index = buffer.peekBits(JPEG_HUFF_LOOKUP_BITS);
-        int c_size = lookupSize[index];
+        const int entry = combined[index];
+        int c_size = JPEG_HUFF_LOOKUP_BITS + 1;
 
         int symbol;
 
-        if (c_size <= JPEG_HUFF_LOOKUP_BITS)
+        if (entry)
         {
-            symbol = lookupValue[index];
+            symbol = entry >> 8;
+            c_size = (entry & 255) - (symbol & 15);
         }
         else
         {
@@ -312,37 +311,23 @@ namespace mango::image::jpeg
 #define JPEG_HUFF_NOINLINE __attribute__((noinline))
 #endif
 
-        inline int huff_extend(int value, int nbits)
-        {
-            // Unsigned so the mask stays 32-bit. The signed form collapsed
-            // to a 16-bit variable shift on the AC path.
-            const unsigned v = unsigned(value);
-            const unsigned mask = mango::u32_extract_bits(~0u, 0, unsigned(nbits));
-            const unsigned top = v >> (unsigned(nbits) - 1u);
-            return int(v - (mask & (top - 1u)));
-        }
-
-        // Next bits sit at the top of the register, so a 9-bit peek is a constant
-        // shift. remain == 0 and remain == 64 would shift by 64, which is undefined.
-        // Out of line: inlined, the 0 and 64 live in callee-saved registers for the
-        // whole MCU and push a lookup pointer onto the stack.
-        JPEG_HUFF_NOINLINE
-        HuffmanType huff_align(HuffmanType data, int remain)
+        // A left-justified window makes the lookup a constant shift.
+        // Handle empty and full windows without shifting by the register width.
+        inline HuffmanType huff_align(HuffmanType data, int remain)
         {
             if (remain <= 0 || remain >= JPEG_REGISTER_BITS)
                 return remain == JPEG_REGISTER_BITS ? data : 0;
             return data << (JPEG_REGISTER_BITS - remain);
         }
 
-        JPEG_HUFF_NOINLINE
-        HuffmanType huff_realign(HuffmanType top, int remain)
+        inline HuffmanType huff_realign(HuffmanType top, int remain)
         {
             if (remain <= 0 || remain >= JPEG_REGISTER_BITS)
                 return remain == JPEG_REGISTER_BITS ? top : 0;
             return top >> (JPEG_REGISTER_BITS - remain);
         }
 
-        // ptr stays in the buffer: only fill() advances it. Writes buffer.remain.
+        // Handle stuffed bytes, markers and short tails in the regular reader.
         JPEG_HUFF_NOINLINE
         HuffmanType huff_refill(BitBuffer& buffer, HuffmanType top, int remain)
         {
@@ -352,7 +337,7 @@ namespace mango::image::jpeg
             return huff_align(buffer.data, buffer.remain);
         }
 
-        // Codes longer than the 9-bit lookup. Out of line so maxcode and valueOffset
+        // Codes longer than the lookup width. Out of line so maxcode and valueOffset
         // are not live on the fast path. top is already left-justified.
         // Returns the symbol in bits 0..7 and the code length in bits 8..15.
         JPEG_HUFF_NOINLINE
@@ -375,16 +360,70 @@ namespace mango::image::jpeg
             return symbol | (size << 8);
         }
 
-#define JPEG_HUFF_REFILL()                         \
-        do                                         \
-        {                                          \
-            top = huff_refill(buffer, top, remain); \
-            remain = buffer.remain;                \
-        } while (0)
+        template <bool Unstuffed>
+        inline void refill(BitBuffer& buffer, HuffmanType& top, int& remain)
+        {
+#if defined(MANGO_CPU_64BIT)
+            if constexpr (Unstuffed)
+            {
+                const u64 word = bigEndian::uload64(buffer.ptr);
+                top |= (word >> 16) << (16 - remain);
+                remain += 48;
+                if (buffer.ptr < buffer.end)
+                    buffer.ptr += 6;
+                return;
+            }
+            u64 bits;
+            if (buffer.read48(bits)) [[likely]]
+            {
+                top |= bits << (16 - remain);
+                remain += 48;
+                return;
+            }
+#endif
+            top = huff_refill(buffer, top, remain);
+            remain = buffer.remain;
+        }
+
+        template <bool Unstuffed>
+        inline int nextCoefficient(const HuffmanTable& table, BitBuffer& buffer,
+                                   HuffmanType& top, int& remain, int& symbol)
+        {
+            if (remain < 16) [[unlikely]]
+                refill<Unstuffed>(buffer, top, remain);
+
+            const int index = int(top >> (JPEG_REGISTER_BITS - JPEG_HUFF_LOOKUP_BITS));
+            const int entry = table.combined[index];
+            int size = entry & 255;
+            symbol = entry >> 8;
+            if (!entry) [[unlikely]]
+            {
+                const int packed = huff_decode_long(table, top, JPEG_HUFF_LOOKUP_BITS + 1);
+                symbol = packed & 255;
+                size = (packed >> 8) + (symbol & 15);
+            }
+
+            const int bits = symbol & 15;
+            if (remain < size) [[unlikely]]
+            {
+                // The code fits, but its magnitude straddles the refill.
+                top <<= size - bits;
+                remain -= size - bits;
+                refill<Unstuffed>(buffer, top, remain);
+                size = bits;
+            }
+
+            const unsigned raw = unsigned(top >> (JPEG_REGISTER_BITS - size));
+            top <<= size;
+            remain -= size;
+            const unsigned mask = (1u << bits) - 1;
+            const int value = int(raw & mask);
+            return value - (unsigned(value) <= (mask >> 1) ? int(mask) : 0);
+        }
 
 #endif
 
-        template <bool Spectral>
+        template <bool Spectral, bool Unstuffed = false>
         void huff_decode_mcu_t(s16* output, DecodeState* state)
         {
             HuffmanDecoder& huffman = state->huffman;
@@ -473,8 +512,6 @@ namespace mango::image::jpeg
                 output += 64;
             }
 #else
-            // Left-justified window. A 9-bit peek is "top >> 55", and fill() runs
-            // only when fewer than 16 bits remain, the same edge ensure() used.
             int remain = buffer.remain;
             HuffmanType top = huff_align(buffer.data, remain);
 
@@ -484,104 +521,23 @@ namespace mango::image::jpeg
                 const int dcIndex = block->dc;
                 const int acIndex = block->ac;
                 const int pred = block->pred;
-                const u8* dcSize = huffman.table[0][dcIndex].lookupSize;
-                const u8* dcValue = huffman.table[0][dcIndex].lookupValue;
-                const u8* acSize = huffman.table[1][acIndex].lookupSize;
-                const u8* acValue = huffman.table[1][acIndex].lookupValue;
-
-                // DC
-                if (remain < 16) [[unlikely]]
-                {
-                    JPEG_HUFF_REFILL();
-                }
-
-                int index = int(top >> (JPEG_REGISTER_BITS - JPEG_HUFF_LOOKUP_BITS));
-                int size = dcSize[index];
                 int symbol;
+                int dc = nextCoefficient<Unstuffed>(huffman.table[0][dcIndex], buffer, top, remain, symbol);
+                dc += huffman.last_dc_value[pred];
+                huffman.last_dc_value[pred] = dc;
+                output[0] = s16(dc);
 
-                if (size <= JPEG_HUFF_LOOKUP_BITS) [[likely]]
-                {
-                    symbol = dcValue[index];
-                }
-                else
-                {
-                    const int packed = huff_decode_long(huffman.table[0][dcIndex], top, size);
-                    symbol = packed & 0xff;
-                    size = packed >> 8;
-                }
-
-                top <<= unsigned(size);
-                remain -= size;
-
-                if (symbol)
-                {
-                    if (remain < symbol) [[unlikely]]
-                    {
-                        JPEG_HUFF_REFILL();
-                    }
-
-                    const int magnitude = int(top >> (JPEG_REGISTER_BITS - symbol));
-                    top <<= unsigned(symbol);
-                    remain -= symbol;
-                    symbol = huff_extend(magnitude, symbol);
-                }
-
-                symbol += huffman.last_dc_value[pred];
-                huffman.last_dc_value[pred] = symbol;
-
-                output[0] = s16(symbol);
-
-                // AC. The two byte loads are independent, so they overlap.
                 for (int i = 1; i < 64; )
                 {
-                    if (remain < 16) [[unlikely]]
-                    {
-                        JPEG_HUFF_REFILL();
-                    }
-
-                    index = int(top >> (JPEG_REGISTER_BITS - JPEG_HUFF_LOOKUP_BITS));
-                    size = acSize[index];
-
-                    if (size <= JPEG_HUFF_LOOKUP_BITS) [[likely]]
-                    {
-                        symbol = acValue[index];
-                    }
-                    else
-                    {
-                        const int packed = huff_decode_long(huffman.table[1][acIndex], top, size);
-                        symbol = packed & 0xff;
-                        size = packed >> 8;
-                    }
-
-                    top <<= unsigned(size);
-                    remain -= size;
-
+                    const int magnitude = nextCoefficient<Unstuffed>(huffman.table[1][acIndex], buffer, top, remain, symbol);
                     if (!symbol)
-                    {
-                        // EOB (End of Block)
                         break;
-                    }
-
-                    const int bits = symbol & 15;
-                    if (!bits)
+                    if (!(symbol & 15))
                     {
-                        // ZRL (sixteen zeroes)
                         i += 16;
                         continue;
                     }
-
                     i += symbol >> 4;
-
-                    if (remain < bits) [[unlikely]]
-                    {
-                        JPEG_HUFF_REFILL();
-                    }
-
-                    int magnitude = int(top >> (JPEG_REGISTER_BITS - bits));
-                    top <<= unsigned(bits);
-                    remain -= bits;
-                    magnitude = huff_extend(magnitude, bits);
-
                     // Keep stream aligned; drop coefficient if run past block.
                     if (i >= 64)
                         break;
@@ -605,7 +561,6 @@ namespace mango::image::jpeg
         }
 
 #if !defined(JPEG_ENABLE_IGJ_HUFFMAN)
-#undef JPEG_HUFF_REFILL
 #undef JPEG_HUFF_NOINLINE
 #endif
 
@@ -616,6 +571,13 @@ namespace mango::image::jpeg
         // write coefficients in linear order
         huff_decode_mcu_t<false>(output, state);
     }
+
+#if defined(MANGO_CPU_64BIT) && !defined(JPEG_ENABLE_IGJ_HUFFMAN)
+    void huff_decode_mcu_unstuffed(s16* output, DecodeState* state)
+    {
+        huff_decode_mcu_t<false, true>(output, state);
+    }
+#endif
 
     void huff_decode_mcu_spectral(s16* output, DecodeState* state)
     {

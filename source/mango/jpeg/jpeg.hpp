@@ -150,7 +150,7 @@ namespace mango::image::jpeg
     static constexpr int JPEG_NUM_ARITH_TBLS     = 16;  // Arith-coding tables are numbered 0..15
     static constexpr int JPEG_DC_STAT_BINS       = 64;  // ...
     static constexpr int JPEG_AC_STAT_BINS       = 256; // ...
-    static constexpr int JPEG_HUFF_LOOKUP_BITS   = 9;   // Huffman look-ahead table log2 size
+    static constexpr int JPEG_HUFF_LOOKUP_BITS   = 10;   // Huffman look-ahead table log2 size
     static constexpr int JPEG_HUFF_LOOKUP_SIZE   = (1 << JPEG_HUFF_LOOKUP_BITS);
 
     static
@@ -206,6 +206,24 @@ namespace mango::image::jpeg
         void restart();
         void fill();
 
+#if defined(MANGO_CPU_64BIT)
+        // 0xff introduces a stuffed pair or a marker. Ordinary zeroes are
+        // entropy data. Inspect only the six bytes that we will consume.
+        bool read48(u64& bits)
+        {
+            if (end - ptr < 8)
+                return false;
+            const u64 x = littleEndian::uload64(ptr);
+            constexpr u64 ones = 0x0101010101010101ull;
+            constexpr u64 high = 0x0000808080808080ull;
+            if (((~x) - ones) & x & high)
+                return false;
+            ptr += 6;
+            bits = byteswap(x) >> 16;
+            return true;
+        }
+#endif
+
         void ensure()
         {
             if (remain < 16)
@@ -251,8 +269,9 @@ namespace mango::image::jpeg
 #else
         HuffmanType maxcode[18];
         HuffmanType valueOffset[19];
-        u8 lookupSize[JPEG_HUFF_LOOKUP_SIZE];
-        u8 lookupValue[JPEG_HUFF_LOOKUP_SIZE];
+        // High byte holds the symbol, low byte counts code + magnitude bits.
+        // Zero selects the long-code decoder.
+        u16 combined[JPEG_HUFF_LOOKUP_SIZE];
 #endif
 
         bool configure();
@@ -929,6 +948,9 @@ namespace mango::image::jpeg
 
     void huff_decode_mcu_lossless       (s32* output, DecodeState* state);
     void huff_decode_mcu                (s16* output, DecodeState* state);
+#if defined(MANGO_CPU_64BIT) && !defined(JPEG_ENABLE_IGJ_HUFFMAN)
+    void huff_decode_mcu_unstuffed(s16* output, DecodeState* state);
+#endif
     void huff_decode_mcu_spectral       (s16* output, DecodeState* state);
     void huff_decode_dc_first           (s16* output, DecodeState* state);
     void huff_decode_dc_refine          (s16* output, DecodeState* state);
