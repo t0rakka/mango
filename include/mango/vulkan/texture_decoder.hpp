@@ -50,10 +50,15 @@ namespace mango::vulkan
         struct State;
         std::unique_ptr<State> m;
 
+        friend class TextureCompressor;
+        void retireViews();
+        VkImageView levelView(u32 index) const;
+
         friend bool generateTextureMipChain(VkDevice device, VkCommandBuffer cmd, VkImage image,
             VkFormat format, u32 width, u32 height, u32 levels, TextureMipmapMode mode, TextureMipChainKeep& keep);
-        friend bool generateTiledMipChain(VkDevice device, VkCommandBuffer cmd, VkImage image,
-            VkFormat format, u32 width, u32 height, u32 levels, TextureMipChainKeep& keep);
+        friend bool drawTextureMipChain(VkDevice device, VkCommandBuffer cmd, VkImage image,
+            VkFormat format, u32 width, u32 height, u32 levels, TextureMipChainKeep& keep,
+            VkImageView baseView, TextureMipmapMode mode);
     };
 
     // -------------------------------------------------------------------

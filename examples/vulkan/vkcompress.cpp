@@ -32,36 +32,6 @@ namespace
         bool cpu = false;
     };
 
-    bool isSrgbFormat(VkFormat format)
-    {
-        return getString(format).find("SRGB") != std::string_view::npos;
-    }
-
-    VkImageView createSampleView(VkDevice device, VkImage image, VkFormat format)
-    {
-        VkImageViewUsageCreateInfo usage =
-        {
-            .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
-            .usage = VK_IMAGE_USAGE_SAMPLED_BIT,
-        };
-        VkImageViewCreateInfo info =
-        {
-            .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-            .pNext = &usage,
-            .image = image,
-            .viewType = VK_IMAGE_VIEW_TYPE_2D,
-            .format = format,
-            .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
-        };
-        VkImageView view = VK_NULL_HANDLE;
-        if (vkCreateImageView(device, &info, nullptr, &view) != VK_SUCCESS)
-            return VK_NULL_HANDLE;
-        return view;
-    }
-
-    // Colour blocks start on the sRGB format. Stored codes are sampled directly
-    // when the image has them; otherwise sourceLinear asks the compressor to
-    // write the sRGB OETF. UNORM blocks stay one step away in the format list.
     VkFormat chooseFormat(const std::string& name, const TextureInfo& info)
     {
         if (name.empty() || name == "auto")
@@ -254,6 +224,7 @@ protected:
     bool m_formatChosen = false;
     bool m_fast = false;
     bool m_uniform = false;
+    TextureMipmapMode m_mips = TextureMipmapMode::Clamp;
     u64 m_generation = 0;
     TextureCompressor::Handle m_compressHandle = 0;
 
@@ -401,11 +372,11 @@ protected:
                 .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
                 .magFilter = filter,
                 .minFilter = filter,
-                .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+                .mipmapMode = i ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST,
                 .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
                 .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
                 .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-                .maxLod = 0.0f,
+                .maxLod = VK_LOD_CLAMP_NONE,
             };
             vkCreateSampler(device(), &samplerInfo, nullptr, &m_samplers[i]);
         }
@@ -519,13 +490,8 @@ protected:
             return;
 
         const VkFormat format = m_formats[m_formatIndex];
-        // Stored codes, when the image has them, encode without a round trip.
-        // Otherwise the decoder view is linear light and sourceLinear asks the
-        // compressor to write sRGB codes for an sRGB block.
+        // Filter sRGB sources in linear light before encoding each mip.
         VkImageView sample = m_source.decoderView;
-        const bool codes = isSrgbFormat(format) && m_source.codeView;
-        if (codes)
-            sample = m_source.codeView;
         const u64 generation = ++m_generation;
         if (m_compressHandle)
             m_compressor->cancel(m_compressHandle);
@@ -538,10 +504,15 @@ protected:
         request.height = m_source.info.height;
         request.source = m_source.image.image;
         request.sourceView = sample;
-        request.sourceLinear = !codes;
+        request.sourceCodeView = m_source.codeView;
+        request.sourceLinear = true;
+        request.mipmaps = m_mips;
+        request.pixelFormat = m_source.info.format;
+        if (!textureFormatCanDraw(physicalDevice(), request.pixelFormat))
+            request.pixelFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 
         CompressResult queued = m_compressor->compress(request,
-            [this, generation, tonemap = m_source.info.needs_tonemap && !codes] (const CompressResult& compressed)
+            [this, generation, tonemap = m_source.info.needs_tonemap] (const CompressResult& compressed)
             {
                 if (generation != m_generation)
                 {
@@ -597,23 +568,15 @@ protected:
             return;
         }
 
-        VkImageView codeView = VK_NULL_HANDLE;
-        if (result.info.image_format != result.info.format)
-        {
-            codeView = createSampleView(device(), result.image.image, result.info.image_format);
-            if (!codeView)
-            {
-                printLine("{}: could not create a view of the stored format", filename);
-                vkDestroyImageView(device(), decoderView, nullptr);
-                m_allocator->destroyImage(result.image);
-                return;
-            }
-        }
-
         releaseSource(m_source);
         m_source.image = result.image;
         m_source.decoderView = decoderView;
-        m_source.codeView = codeView;
+        if (result.info.format == VK_FORMAT_R8G8B8A8_SRGB && result.info.image_format == VK_FORMAT_R8G8B8A8_UNORM)
+        {
+            TextureInfo codes = result.info;
+            codes.format = codes.image_format;
+            m_source.codeView = createTextureView(device(), result.image, codes);
+        }
         m_source.info = result.info;
         m_source.name = filename;
 
@@ -899,6 +862,13 @@ public:
                 m_fast = !m_fast;
                 compressCurrent();
                 break;
+            case KEYCODE_T:
+                m_mips = m_mips == TextureMipmapMode::Clamp ? TextureMipmapMode::Tile :
+                         m_mips == TextureMipmapMode::Tile ? TextureMipmapMode::None : TextureMipmapMode::Clamp;
+                printLine("mipmaps   : {}", m_mips == TextureMipmapMode::Tile ? "tile" :
+                                           m_mips == TextureMipmapMode::Clamp ? "clamp" : "none");
+                compressCurrent();
+                break;
             case KEYCODE_M:
                 m_uniform = !m_uniform;
                 compressCurrent();
@@ -933,7 +903,7 @@ int mangoMain(const mango::CommandLine& commands)
     if (args.files.empty())
     {
         printLine("usage: compress [--high] [--format name] file [file ...]");
-        printLine("  keys: left/right = format, E = fast/high, M = perceptual/uniform, space/R = recompress, page up/down = file");
+        printLine("  keys: left/right = format, E = fast/high, M = perceptual/uniform, T = clamp/tile/none, space/R = recompress, page up/down = file");
         printLine("        1/2 = nearest/linear, F = fullscreen, Esc = quit");
         return 1;
     }

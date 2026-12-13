@@ -43,9 +43,63 @@ namespace mango::vulkan
 namespace
 {
 
-    static const char* kBc7Source =
-R"GLSL(
+    static const std::string kBc7Common = R"GLSL(
 #version 450
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(binding = 0) uniform sampler2D uSrc;
+layout(binding = 2) uniform sampler2D uMips;
+
+vec4 readPixel(ivec2 p, int lod)
+{
+    return lod == 0 ? texelFetch(uSrc, p, 0) : texelFetch(uMips, p, lod - 1);
+}
+
+layout(std430, binding = 1) writeonly buffer Blocks {
+    uvec4 blocks[];
+};
+
+layout(push_constant) uniform Push {
+    uint width;
+    uint height;
+    uint levels;
+    uint alignment;
+    uint uniformMetric; // mode 6; bc7f is always uniform
+} u;
+
+// Level zero uses the original grid. Pack subsequent grids consecutively
+// after it. Offsets and alignment are in 16-byte BC7 blocks.
+bool locateBlock(out ivec2 base, out ivec2 last, out int lod, out uint index)
+{
+    uvec2 size = uvec2(u.width, u.height);
+    uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    uint offset = 0u;
+    for (uint level = 0u; level < u.levels; ++level)
+    {
+        uvec2 count = (size + 3u) / 4u;
+        uvec2 grid = (count + 7u) / 8u;
+        uint groups = grid.x * grid.y;
+        if (group < groups)
+        {
+            uvec2 tile = level == 0u ? gl_WorkGroupID.xy : uvec2(group % grid.x, group / grid.x);
+            uvec2 block = tile * 8u + gl_LocalInvocationID.xy;
+            if (any(greaterThanEqual(block, count)))
+                return false;
+            base = ivec2(block * 4u);
+            last = ivec2(size) - 1;
+            lod = int(level);
+            index = offset + block.y * count.x + block.x;
+            return true;
+        }
+        group -= groups;
+        size = max(size >> 1u, uvec2(1));
+        offset += (count.x * count.y + u.alignment - 1u) & ~(u.alignment - 1u);
+    }
+    return false;
+}
+)GLSL";
+
+    static const std::string kBc7Source = kBc7Common + R"GLSL(
 /*
     BC7 mode-6 compute encoder.
 
@@ -54,28 +108,15 @@ R"GLSL(
 
     One thread per 4x4 block. RGBA8 UNORM source → 16-byte BC7 blocks.
 */
-layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
-
-layout(binding = 0) uniform sampler2D uSrc;
-layout(std430, binding = 1) writeonly buffer Blocks {
-    uvec4 blocks[];
-};
-
-layout(push_constant) uniform Push {
-    uint width;
-    uint height;
-    uint blocksX;
-    uint uniformMetric; // mode 6; bc7f is always uniform
-} u;
 
 // Pixel i as 0..255 float4 (ArmorPaint/bc7enc convention).
-vec4 loadPixel(ivec2 base, int i)
+vec4 loadPixel(ivec2 base, ivec2 last, int lod, int i)
 {
     int x = i & 3;
     int y = i >> 2;
     ivec2 p = clamp(base + ivec2(x, y), ivec2(0),
-                    ivec2(int(u.width) - 1, int(u.height) - 1));
-    return texelFetch(uSrc, p, 0) * 255.0;
+                    last);
+    return readPixel(p, lod) * 255.0;
 }
 
 // 7-bit endpoint with p-bit → reconstructed 8-bit value (ep << 1 | p).
@@ -133,22 +174,18 @@ uint bitsInWord(uint val, int ofs, int word)
 
 void main()
 {
-    uint bx = gl_GlobalInvocationID.x;
-    uint by = gl_GlobalInvocationID.y;
-    if (bx >= u.blocksX)
+    ivec2 base, last;
+    int lod;
+    uint index;
+    if (!locateBlock(base, last, lod, index))
         return;
-    uint blocksY = (u.height + 3u) / 4u;
-    if (by >= blocksY)
-        return;
-
-    ivec2 base = ivec2(int(bx) * 4, int(by) * 4);
 
     bool hasAlpha = false;
     vec4 meanSum = vec4(0.0);
     vec4 pix[16];
     for (int i = 0; i < 16; ++i)
     {
-        pix[i] = loadPixel(base, i);
+        pix[i] = loadPixel(base, last, lod, i);
         if (pix[i].w < 255.0)
             hasAlpha = true;
         meanSum += pix[i];
@@ -344,15 +381,13 @@ void main()
         block[w] = word;
     }
 
-    blocks[by * u.blocksX + bx] = block;
+    blocks[index] = block;
 }
 
 )GLSL"
     ;
 
-    static const char* kBc7fSource =
-R"GLSL(
-#version 450
+    static const std::string kBc7fSource = kBc7Common + R"GLSL(
 /*
     BC7 all-mode analytical compute encoder (High effort).
 
@@ -367,20 +402,6 @@ R"GLSL(
     PARTIAL 0 fits only the predicted winner.
 */
 #define PARTIAL 1
-
-layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
-
-layout(binding = 0) uniform sampler2D uSrc;
-layout(std430, binding = 1) writeonly buffer Blocks {
-    uvec4 blocks[];
-};
-
-layout(push_constant) uniform Push {
-    uint width;
-    uint height;
-    uint blocksX;
-    uint uniformMetric; // mode 6; bc7f is always uniform
-} u;
 
 const uint candidateSectionBit[64] = uint[](
     0xCCCCu, 0x8888u, 0xEEEEu, 0xECC8u, 0xC880u, 0xFEECu, 0xFEC8u, 0xEC80u,
@@ -866,18 +887,16 @@ uvec4 encodeBlock(Choice c, out float sse)
 
 void main()
 {
-    uint bx = gl_GlobalInvocationID.x;
-    uint by = gl_GlobalInvocationID.y;
-    uint blocksY = (u.height + 3u) / 4u;
-    if (bx >= u.blocksX || by >= blocksY)
+    ivec2 base, last;
+    int lod;
+    uint index;
+    if (!locateBlock(base, last, lod, index))
         return;
 
-    ivec2 base = ivec2(int(bx) * 4, int(by) * 4);
-    ivec2 last = ivec2(int(u.width) - 1, int(u.height) - 1);
     for (int i = 0; i < 16; ++i)
     {
         ivec2 p = clamp(base + ivec2(i & 3, i >> 2), ivec2(0), last);
-        px[i] = round(texelFetch(uSrc, p, 0) * 255.0);
+        px[i] = round(readPixel(p, lod) * 255.0);
     }
 
     Choice a, b;
@@ -893,7 +912,7 @@ void main()
             block = trial;
     }
 #endif
-    blocks[by * u.blocksX + bx] = block;
+    blocks[index] = block;
 }
 
 )GLSL"
@@ -903,7 +922,8 @@ void main()
     {
         u32 width;
         u32 height;
-        u32 blocksX;
+        u32 levels;
+        u32 alignment;
         u32 uniformMetric;
     };
 
@@ -941,56 +961,14 @@ void main()
         m_shader_high = VK_NULL_HANDLE;
         m_device = VK_NULL_HANDLE;
         m_physical = VK_NULL_HANDLE;
-        m_submitter = nullptr;
-        m_pool = VK_NULL_HANDLE;
-    }
-
-    u32 Bc7Compute::findMemoryType(u32 typeBits, VkMemoryPropertyFlags props) const
-    {
-        VkPhysicalDeviceMemoryProperties memProps;
-        vkGetPhysicalDeviceMemoryProperties(m_physical, &memProps);
-        for (u32 i = 0; i < memProps.memoryTypeCount; ++i)
-            if ((typeBits & (1u << i)) && (memProps.memoryTypes[i].propertyFlags & props) == props)
-                return i;
-        return 0;
-    }
-
-    void Bc7Compute::createBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
-                                   VkMemoryPropertyFlags props,
-                                   VkBuffer& buffer, VkDeviceMemory& memory) const
-    {
-        VkBufferCreateInfo info { .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size, .usage = usage, .sharingMode = VK_SHARING_MODE_EXCLUSIVE };
-        vkCreateBuffer(m_device, &info, nullptr, &buffer);
-        VkMemoryRequirements req;
-        vkGetBufferMemoryRequirements(m_device, buffer, &req);
-        VkMemoryAllocateInfo alloc { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = req.size, .memoryTypeIndex = findMemoryType(req.memoryTypeBits, props) };
-        vkAllocateMemory(m_device, &alloc, nullptr, &memory);
-        vkBindBufferMemory(m_device, buffer, memory, 0);
-    }
-
-    VkResult Bc7Compute::submitOneTime(const std::function<void(VkCommandBuffer)>& record) const
-    {
-        VkCommandBufferAllocateInfo alloc { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = m_pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1 };
-        VkCommandBuffer cmd = VK_NULL_HANDLE;
-        vkAllocateCommandBuffers(m_device, &alloc, &cmd);
-        VkCommandBufferBeginInfo begin { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
-        vkBeginCommandBuffer(cmd, &begin);
-        record(cmd);
-        vkEndCommandBuffer(cmd);
-        const VkResult submitted = m_submitter->submitAndWait(cmd);
-        vkFreeCommandBuffers(m_device, m_pool, 1, &cmd);
-        return submitted;
     }
 
     bool Bc7Compute::create(VkPhysicalDevice physical, VkDevice device,
-                             QueueSubmitter& submitter, VkCommandPool pool, Allocator& allocator, std::string& error)
+                             std::string& error)
     {
         destroy();
         m_physical = physical;
         m_device = device;
-        m_submitter = &submitter;
-        m_pool = pool;
-        m_allocator = &allocator;
 
         Compiler compiler;
         Shader shader = compiler.compile(kBc7Source, ShaderStage::Compute);
@@ -1011,11 +989,12 @@ void main()
         }
         m_shader_high = Compiler::createShaderModule(m_device, shaderHigh);
 
-        VkDescriptorSetLayoutBinding bindings[2] = {
+        VkDescriptorSetLayoutBinding bindings[3] = {
+            { 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
             { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
             { 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
         };
-        VkDescriptorSetLayoutCreateInfo setInfo { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 2, .pBindings = bindings };
+        VkDescriptorSetLayoutCreateInfo setInfo { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 3, .pBindings = bindings };
         if (vkCreateDescriptorSetLayout(m_device, &setInfo, nullptr, &m_set_layout) != VK_SUCCESS)
         {
             error = "BC7: set layout failed";
@@ -1048,13 +1027,13 @@ void main()
         }
 
         VkDescriptorPoolSize poolSizes[2] = {
-            { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1 },
-            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1 },
+            { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 64 },
+            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 32 },
         };
         VkDescriptorPoolCreateInfo poolInfo {
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
             .flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
-            .maxSets = 1, .poolSizeCount = 2, .pPoolSizes = poolSizes,
+            .maxSets = 32, .poolSizeCount = 2, .pPoolSizes = poolSizes,
         };
         if (vkCreateDescriptorPool(m_device, &poolInfo, nullptr, &m_desc_pool) != VK_SUCCESS)
         {
@@ -1070,7 +1049,7 @@ void main()
             .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
             .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
             .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-            .maxLod = 1.0f,
+            .maxLod = VK_LOD_CLAMP_NONE,
         };
         if (vkCreateSampler(m_device, &samplerInfo, nullptr, &m_sampler) != VK_SUCCESS)
         {
@@ -1081,12 +1060,11 @@ void main()
         return true;
     }
 
-    Bc7ComputeEncodeResult Bc7Compute::encodeFromImage(
-        VkImage /*src_image*/, VkImageView src_view,
+    Bc7ComputeEncodeResult Bc7Compute::record(
+        VkImageView src_view,
         u32 width, u32 height,
-        VkFormat bc_format, bool high, bool uniform_metric,
-        ImageAllocation* out_alloc, VkImageView* out_view,
-        u8* out_blocks, u64 out_bytes)
+        bool high, bool uniform_metric,
+        BlockBatch& batch, VkImageView mipView, u32 levels, u32 alignment)
     {
         Bc7ComputeEncodeResult result;
         if (!ready())
@@ -1095,171 +1073,43 @@ void main()
             return result;
         }
 
-        TextureCompression tc(TextureCompression::BC7_UNORM);
-        const u64 need = tc.getBlockBytes(int(width), int(height));
-        if (out_blocks && out_bytes < need)
+        const u32 columns = (width + 31u) / 32u;
+        u32 groups = 0;
+        for (u32 level = 0; level < levels; ++level)
         {
-            result.error = "BC7: output buffer too small";
+            const u32 w = std::max(1u, width >> level);
+            const u32 h = std::max(1u, height >> level);
+            groups += ((w + 31) / 32) * ((h + 31) / 32);
+        }
+
+        VkCommandBuffer cmd = batch.cmd;
+        VkDescriptorSet descSet = batch.allocate(m_desc_pool, m_set_layout);
+        if (!descSet)
+        {
+            result.error = "compress: descriptor allocation failed";
             return result;
         }
 
-        const u32 blocksX = (width + 3u) / 4u;
-        const u32 blocksY = (height + 3u) / 4u;
-        const VkDeviceSize blockSize = need;
-
-        VkBuffer blockBuf = VK_NULL_HANDLE;
-        VkDeviceMemory blockMem = VK_NULL_HANDLE;
-        createBuffer(blockSize,
-            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, blockBuf, blockMem);
-
-        VkImage bcImage = VK_NULL_HANDLE;
-        ImageAllocation bcAlloc;
-        VkDeviceMemory bcMem = VK_NULL_HANDLE;
-        VkImageView bcView = VK_NULL_HANDLE;
-        if (out_alloc && sampledBlockImageSupported(m_physical, bc_format))
-        {
-            VkImageCreateInfo imageInfo {
-                .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-                .imageType = VK_IMAGE_TYPE_2D,
-                .format = bc_format,
-                .extent = { width, height, 1 },
-                .mipLevels = 1, .arrayLayers = 1,
-                .samples = VK_SAMPLE_COUNT_1_BIT,
-                .tiling = VK_IMAGE_TILING_OPTIMAL,
-                .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-                .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
-                .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-            };
-            bcAlloc = m_allocator->createImage(imageInfo, MemoryUsage::GpuOnly);
-            if (!bcAlloc)
-            {
-                result.error = "block image allocation failed";
-                return result;
-            }
-            bcImage = bcAlloc.image;
-            VkImageViewCreateInfo viewInfo {
-                .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-                .image = bcImage, .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = bc_format,
-                .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
-            };
-            vkCreateImageView(m_device, &viewInfo, nullptr, &bcView);
-        }
-
-        VkDescriptorSet descSet = VK_NULL_HANDLE;
-        VkDescriptorSetAllocateInfo dsAlloc { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = m_desc_pool, .descriptorSetCount = 1, .pSetLayouts = &m_set_layout };
-        vkAllocateDescriptorSets(m_device, &dsAlloc, &descSet);
-
         VkDescriptorImageInfo imageInfo { .sampler = m_sampler, .imageView = src_view, .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-        VkDescriptorBufferInfo bufferInfo { .buffer = blockBuf, .offset = 0, .range = blockSize };
-        VkWriteDescriptorSet writes[2] = {
+        const VkDescriptorBufferInfo& bufferInfo = batch.output;
+        VkDescriptorImageInfo mipInfo = imageInfo;
+        if (mipView)
+            mipInfo.imageView = mipView;
+        VkWriteDescriptorSet writes[3] = {
+            { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = descSet, .dstBinding = 2, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &mipInfo },
             { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = descSet, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &imageInfo },
             { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = descSet, .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bufferInfo },
         };
-        vkUpdateDescriptorSets(m_device, 2, writes, 0, nullptr);
+        vkUpdateDescriptorSets(m_device, 3, writes, 0, nullptr);
 
-        PushConstants push { .width = width, .height = height, .blocksX = blocksX, .uniformMetric = uniform_metric ? 1u : 0u };
+        PushConstants push { .width = width, .height = height, .levels = levels, .alignment = alignment, .uniformMetric = uniform_metric ? 1u : 0u };
 
-        const u64 t0 = Time::us();
-        VkResult submitted = submitOneTime([&](VkCommandBuffer cmd)
-        {
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, high ? m_pipeline_high : m_pipeline);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeline_layout, 0, 1, &descSet, 0, nullptr);
-            vkCmdPushConstants(cmd, m_pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
-            vkCmdDispatch(cmd, (blocksX + 7u) / 8u, (blocksY + 7u) / 8u, 1);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, high ? m_pipeline_high : m_pipeline);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeline_layout, 0, 1, &descSet, 0, nullptr);
+        vkCmdPushConstants(cmd, m_pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+        vkCmdDispatch(cmd, columns, (groups + columns - 1) / columns, 1);
 
-            VkBufferMemoryBarrier blockBarrier {
-                .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
-                .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
-                .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
-                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .buffer = blockBuf, .offset = 0, .size = blockSize,
-            };
-            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                0, 0, nullptr, 1, &blockBarrier, 0, nullptr);
-
-            if (bcImage)
-            {
-            VkImageMemoryBarrier bcToDst {
-                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-                .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-                .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-                .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .image = bcImage,
-                .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
-            };
-            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                0, 0, nullptr, 0, nullptr, 1, &bcToDst);
-
-            VkBufferImageCopy region { .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .imageExtent = { width, height, 1 } };
-            vkCmdCopyBufferToImage(cmd, blockBuf, bcImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-
-            VkImageMemoryBarrier bcToSample = bcToDst;
-            bcToSample.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            bcToSample.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
-            bcToSample.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-            bcToSample.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
-                0, 0, nullptr, 0, nullptr, 1, &bcToSample);
-            }
-        });
-        result.encode_ms = double(Time::us() - t0) / 1000.0;
-
-        if (out_blocks && submitted == VK_SUCCESS)
-        {
-            VkBuffer blockRead = VK_NULL_HANDLE;
-            VkDeviceMemory blockReadMem = VK_NULL_HANDLE;
-            createBuffer(blockSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                blockRead, blockReadMem);
-            submitted = submitOneTime([&](VkCommandBuffer cmd)
-            {
-                VkBufferCopy bc { .size = blockSize };
-                vkCmdCopyBuffer(cmd, blockBuf, blockRead, 1, &bc);
-                VkBufferMemoryBarrier hostBarrier {
-                    .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
-                    .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-                    .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
-                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                    .buffer = blockRead, .offset = 0, .size = blockSize,
-                };
-                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
-                    0, 0, nullptr, 1, &hostBarrier, 0, nullptr);
-            });
-            void* mapped = nullptr;
-            vkMapMemory(m_device, blockReadMem, 0, blockSize, 0, &mapped);
-            if (submitted == VK_SUCCESS)
-                std::memcpy(out_blocks, mapped, size_t(blockSize));
-            vkUnmapMemory(m_device, blockReadMem);
-            vkDestroyBuffer(m_device, blockRead, nullptr);
-            vkFreeMemory(m_device, blockReadMem, nullptr);
-        }
-
-        vkFreeDescriptorSets(m_device, m_desc_pool, 1, &descSet);
-        vkDestroyBuffer(m_device, blockBuf, nullptr);
-        vkFreeMemory(m_device, blockMem, nullptr);
-
-        if (submitted != VK_SUCCESS)
-        {
-            if (bcView)
-                vkDestroyImageView(m_device, bcView, nullptr);
-            m_allocator->destroyImage(bcAlloc);
-            result.error = "submit failed: VkResult " + std::to_string(int(submitted));
-            return result;
-        }
-
-        if (out_view)
-            *out_view = bcView;
-        if (out_alloc)
-            *out_alloc = bcAlloc;
-        result.success = bcImage != VK_NULL_HANDLE || out_blocks != nullptr;
-        if (!result.success && result.error.empty())
-            result.error = "format cannot be sampled on this device";
+        result.success = true;
         return result;
     }
 

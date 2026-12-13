@@ -8,6 +8,7 @@
 #include <mango/image/compression.hpp>
 
 #include <algorithm>
+#include <mango/core/timer.hpp>
 #include <cstring>
 #include <deque>
 #include <functional>
@@ -237,39 +238,6 @@ namespace mango::vulkan
             return tc.getBlockBytes(int(width), int(height));
         }
 
-        template <typename CodecResult>
-        CompressResult pack(u64 handle, const CodecResult& codec, ImageAllocation image, VkImageView view,
-                            std::vector<u8> blocks, VkFormat written, VkFormat requested, u32 width, u32 height, u32 levels)
-        {
-            CompressResult result;
-            result.handle = handle;
-            result.requested = requested;
-            result.format = written;
-            result.width = width;
-            result.height = height;
-            result.levels = levels;
-            result.encode_ms = codec.encode_ms;
-            result.error = codec.error;
-            if (codec.success && image)
-            {
-                result.status = TextureStatus::Ready;
-                result.image = image;
-                result.view = view;
-            }
-            else if (codec.success && !blocks.empty())
-            {
-                result.status = TextureStatus::Ready;
-                result.blocks = std::move(blocks);
-            }
-            else
-            {
-                result.status = TextureStatus::Failed;
-                if (result.error.empty())
-                    result.error = "encode failed";
-            }
-            return result;
-        }
-
     } // namespace
 
     struct TextureCompressor::Impl
@@ -282,6 +250,10 @@ namespace mango::vulkan
         TextureCompressorConfig config;
         QueueSubmitter submitter;
         VkCommandPool pool = VK_NULL_HANDLE;
+        TextureMipChainKeep keep;
+        BufferAllocation scratch;
+        VkDeviceSize capacity = 0;
+        VkPhysicalDeviceLimits limits {};
         std::string initError; // set when construction failed; every compress then fails
 
         // Linear light -> sRGB codes, sampled by the block encoders.
@@ -355,6 +327,9 @@ namespace mango::vulkan
                 initError = "compress: fence creation failed";
             }
 
+            VkPhysicalDeviceProperties props {};
+            vkGetPhysicalDeviceProperties(physical, &props);
+            limits = props.limits;
             u32 family_count = 0;
             vkGetPhysicalDeviceQueueFamilyProperties(physical, &family_count, nullptr);
             std::vector<VkQueueFamilyProperties> families(family_count);
@@ -364,6 +339,8 @@ namespace mango::vulkan
 
         ~Impl()
         {
+            if (scratch)
+                allocator.destroyBuffer(scratch);
             if (srgbSampler)
                 vkDestroySampler(device, srgbSampler, nullptr);
             if (srgbPipeline)
@@ -394,7 +371,12 @@ namespace mango::vulkan
         {
             if (ready)
                 return true;
-            if (!codec.create(physical, device, submitter, pool, allocator, error))
+            bool created;
+            if constexpr (std::is_same_v<Codec, AstcArmCompute>)
+                created = codec.create(physical, device, submitter, pool, allocator, error);
+            else
+                created = codec.create(physical, device, error);
+            if (!created)
             {
                 if (error.empty())
                     error = std::string(name) + " pipeline failed";
@@ -420,41 +402,6 @@ namespace mango::vulkan
             if (up.staging)
                 allocator.destroyBuffer(up.staging);
             up = {};
-        }
-
-        bool submitWait(const std::function<void(VkCommandBuffer)>& record, std::string& error)
-        {
-            VkCommandBufferAllocateInfo alloc
-            {
-                .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-                .commandPool = pool,
-                .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-                .commandBufferCount = 1,
-            };
-            VkCommandBuffer cmd = VK_NULL_HANDLE;
-            if (vkAllocateCommandBuffers(device, &alloc, &cmd) != VK_SUCCESS || !cmd)
-            {
-                error = "compress: command buffer allocation failed";
-                return false;
-            }
-
-            VkCommandBufferBeginInfo begin
-            {
-                .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-                .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-            };
-            vkBeginCommandBuffer(cmd, &begin);
-            record(cmd);
-            vkEndCommandBuffer(cmd);
-
-            const VkResult submitted = submitter.submitAndWait(cmd);
-            vkFreeCommandBuffers(device, pool, 1, &cmd);
-            if (submitted != VK_SUCCESS)
-            {
-                error = "compress: upload submit failed";
-                return false;
-            }
-            return true;
         }
 
         bool ensureSrgbEncode(std::string& error)
@@ -558,14 +505,14 @@ namespace mango::vulkan
 
             VkDescriptorPoolSize sizes[2] =
             {
-                { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1 },
-                { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1 },
+                { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 32 },
+                { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 32 },
             };
             VkDescriptorPoolCreateInfo poolInfo =
             {
                 .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
                 .flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
-                .maxSets = 1,
+                .maxSets = 32,
                 .poolSizeCount = 2,
                 .pPoolSizes = sizes,
             };
@@ -594,7 +541,7 @@ namespace mango::vulkan
         }
 
         // Writes sRGB codes into a UNORM image the block encoder can sample.
-        bool encodeSrgbCodes(VkImageView sourceView, u32 width, u32 height, Uploaded& out, std::string& error)
+        bool encodeSrgbCodes(BlockBatch& batch, VkImageView sourceView, u32 width, u32 height, Uploaded& out, std::string& error)
         {
             if (!ensureSrgbEncode(error))
                 return false;
@@ -634,15 +581,8 @@ namespace mango::vulkan
                 return false;
             }
 
-            VkDescriptorSet set = VK_NULL_HANDLE;
-            VkDescriptorSetAllocateInfo allocInfo =
-            {
-                .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-                .descriptorPool = srgbPool,
-                .descriptorSetCount = 1,
-                .pSetLayouts = &srgbSetLayout,
-            };
-            if (vkAllocateDescriptorSets(device, &allocInfo, &set) != VK_SUCCESS)
+            VkDescriptorSet set = batch.allocate(srgbPool, srgbSetLayout);
+            if (!set)
             {
                 error = "compress: sRGB code descriptors failed";
                 return false;
@@ -680,42 +620,39 @@ namespace mango::vulkan
             };
             vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
 
-            const bool submitted = submitWait([&] (VkCommandBuffer cmd)
+            VkCommandBuffer cmd = batch.cmd;
+            VkImageMemoryBarrier toStore =
             {
-                VkImageMemoryBarrier toStore =
-                {
-                    .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-                    .dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
-                    .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-                    .newLayout = VK_IMAGE_LAYOUT_GENERAL,
-                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                    .image = out.image.image,
-                    .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
-                };
-                vkCmdPipelineBarrier(cmd,
-                    VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                    0, 0, nullptr, 0, nullptr, 1, &toStore);
+                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                .dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+                .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = out.image.image,
+                .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+            };
+            vkCmdPipelineBarrier(cmd,
+                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                0, 0, nullptr, 0, nullptr, 1, &toStore);
 
-                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, srgbPipeline);
-                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, srgbLayout, 0, 1, &set, 0, nullptr);
-                vkCmdDispatch(cmd, (width + 7u) / 8u, (height + 7u) / 8u, 1);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, srgbPipeline);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, srgbLayout, 0, 1, &set, 0, nullptr);
+            vkCmdDispatch(cmd, (width + 7u) / 8u, (height + 7u) / 8u, 1);
 
-                VkImageMemoryBarrier toSample = toStore;
-                toSample.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-                toSample.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-                toSample.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
-                toSample.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-                vkCmdPipelineBarrier(cmd,
-                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                    0, 0, nullptr, 0, nullptr, 1, &toSample);
-            }, error);
-            vkFreeDescriptorSets(device, srgbPool, 1, &set);
-            return submitted;
+            VkImageMemoryBarrier toSample = toStore;
+            toSample.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            toSample.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            toSample.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+            toSample.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            vkCmdPipelineBarrier(cmd,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                0, 0, nullptr, 0, nullptr, 1, &toSample);
+            return true;
         }
 
         // Host pixels become a sampleable image. The caller releases it.
-        bool uploadPixels(const CompressRequest& req, Uploaded& up, std::string& error)
+        bool uploadPixels(BlockBatch& batch, const CompressRequest& req, Uploaded& up, std::string& error)
         {
             const u32 bpp = texelBytes(req.pixelFormat);
             if (bpp == 0)
@@ -799,65 +736,62 @@ namespace mango::vulkan
                 return false;
             }
 
-            TextureMipChainKeep keep;
             bool mip_ok = true;
-            const bool submitted = submitWait([&] (VkCommandBuffer cmd)
+            VkCommandBuffer cmd = batch.cmd;
+            VkImageMemoryBarrier toDst
             {
-                VkImageMemoryBarrier toDst
-                {
-                    .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-                    .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-                    .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-                    .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                    .image = up.image.image,
-                    .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
-                };
-                vkCmdPipelineBarrier(cmd,
-                    VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    0, 0, nullptr, 0, nullptr, 1, &toDst);
+                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = up.image.image,
+                .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+            };
+            vkCmdPipelineBarrier(cmd,
+                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                0, 0, nullptr, 0, nullptr, 1, &toDst);
 
-                VkBufferImageCopy region
-                {
-                    .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
-                    .imageExtent = { req.width, req.height, 1 },
-                };
-                vkCmdCopyBufferToImage(cmd, up.staging.buffer, up.image.image,
-                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-
-                VkPipelineStageFlags next = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-                VkAccessFlags next_access = VK_ACCESS_SHADER_READ_BIT;
-                if (req.mipmaps == TextureMipmapMode::Clamp)
-                {
-                    next |= VK_PIPELINE_STAGE_TRANSFER_BIT;
-                    next_access |= VK_ACCESS_TRANSFER_READ_BIT;
-                }
-                if (req.mipmaps == TextureMipmapMode::Tile)
-                    next |= VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-
-                VkImageMemoryBarrier toSample = toDst;
-                toSample.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-                toSample.dstAccessMask = next_access;
-                toSample.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-                toSample.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-                vkCmdPipelineBarrier(cmd,
-                    VK_PIPELINE_STAGE_TRANSFER_BIT, next,
-                    0, 0, nullptr, 0, nullptr, 1, &toSample);
-                if (mipChain(req.mipmaps))
-                {
-                    mip_ok = generateTextureMipChain(device, cmd, up.image.image, req.pixelFormat,
-                        req.width, req.height, textureLevelCount(req.width, req.height), req.mipmaps, keep);
-                }
-            }, error);
-            keep = {};
-            if (!submitted || !mip_ok)
+            VkBufferImageCopy region
             {
-                if (submitted && !mip_ok)
-                    error = "compress: mipmap generation failed";
-                return false;
+                .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+                .imageExtent = { req.width, req.height, 1 },
+            };
+            vkCmdCopyBufferToImage(cmd, up.staging.buffer, up.image.image,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+
+            VkPipelineStageFlags next = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+            VkAccessFlags next_access = VK_ACCESS_SHADER_READ_BIT;
+            if (req.mipmaps == TextureMipmapMode::Clamp)
+            {
+                next |= VK_PIPELINE_STAGE_TRANSFER_BIT;
+                next_access |= VK_ACCESS_TRANSFER_READ_BIT;
             }
-            return true;
+            if (req.mipmaps == TextureMipmapMode::Tile)
+                next |= VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+
+            VkImageMemoryBarrier toSample = toDst;
+            toSample.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            toSample.dstAccessMask = next_access;
+            toSample.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            toSample.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            vkCmdPipelineBarrier(cmd,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, next,
+                0, 0, nullptr, 0, nullptr, 1, &toSample);
+            if (req.mipmaps == TextureMipmapMode::Tile && (req.width > 1 || req.height > 1))
+            {
+                mip_ok = drawTextureMipChain(device, cmd, up.image.image, req.pixelFormat,
+                    req.width, req.height, textureLevelCount(req.width, req.height), keep, VK_NULL_HANDLE, req.mipmaps);
+            }
+            else if (req.mipmaps == TextureMipmapMode::Clamp)
+            {
+                mip_ok = generateTextureMipChain(device, cmd, up.image.image, req.pixelFormat,
+                    req.width, req.height, textureLevelCount(req.width, req.height), req.mipmaps, keep);
+            }
+            if (!mip_ok)
+                error = "compress: mipmap generation failed";
+            return mip_ok;
         }
 
         CompressResult run(const Job& job)
@@ -883,14 +817,14 @@ namespace mango::vulkan
                 failed.error = "compress: size, and either a source image or host pixels, are required";
                 return failed;
             }
-            if (mipChain(req.mipmaps) && hostSource && !graphics)
+            if (mipChain(req.mipmaps) && !graphics)
             {
                 failed.error = "compress: mipmaps need a graphics queue";
                 return failed;
             }
             if (mipChain(req.mipmaps) && req.pixelFormat == VK_FORMAT_UNDEFINED)
             {
-                failed.error = "compress: mipmaps need pixelFormat set to the source image format";
+                failed.error = "compress: mipmaps need a working pixelFormat";
                 return failed;
             }
             if (req.mipmaps == TextureMipmapMode::Clamp && hostSource && !textureFormatCanBlit(physical, req.pixelFormat))
@@ -898,9 +832,9 @@ namespace mango::vulkan
                 failed.error = "compress: source format cannot be blitted for mipmaps";
                 return failed;
             }
-            if (req.mipmaps == TextureMipmapMode::Tile && hostSource && !textureFormatCanDraw(physical, req.pixelFormat))
+            if ((req.mipmaps == TextureMipmapMode::Tile || (deviceSource && mipChain(req.mipmaps))) && !textureFormatCanDraw(physical, req.pixelFormat))
             {
-                failed.error = "compress: source format cannot be drawn for tiled mipmaps";
+                failed.error = "compress: source format cannot be drawn for mipmaps";
                 return failed;
             }
             if (!isSupported(req.format))
@@ -921,8 +855,6 @@ namespace mango::vulkan
                 return failed;
             }
 
-            ImageAllocation image;
-            VkImageView view = VK_NULL_HANDLE;
             const int effort = refinePasses(req.effort);
             const bool uniformMetric = req.metric == CompressMetric::Uniform;
             std::string error;
@@ -939,422 +871,400 @@ namespace mango::vulkan
                 return failed;
             }
 
-            Uploaded uploaded;
-            struct SourceGuard
+            auto recordLevel = [&] (BlockBatch& batch, VkImageView encView, u32 encW, u32 encH)
             {
-                Impl* impl = nullptr;
-                Uploaded* up = nullptr;
-                ~SourceGuard()
+                auto finish = [&] (const auto& codec)
                 {
-                    if (impl && up)
-                        impl->releaseUploaded(*up);
-                }
-            } guard { this, &uploaded };
-
-            VkImage sourceImage = req.source;
-            VkImageView sourceView = req.sourceView;
-            if (hostSource)
-            {
-                if (!uploadPixels(req, uploaded, error))
-                    return failCodec(error);
-                sourceImage = uploaded.image.image;
-                sourceView = uploaded.view;
-            }
-
-            const u32 levelCount = mipChain(req.mipmaps) ? textureLevelCount(req.width, req.height) : 1u;
-            ImageAllocation chain;
-            if (mipChain(req.mipmaps) && req.output == CompressOutput::Image)
-            {
-                VkImageCreateInfo chainInfo
-                {
-                    .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-                    .imageType = VK_IMAGE_TYPE_2D,
-                    .format = written,
-                    .extent = { req.width, req.height, 1 },
-                    .mipLevels = levelCount,
-                    .arrayLayers = 1,
-                    .samples = VK_SAMPLE_COUNT_1_BIT,
-                    .tiling = VK_IMAGE_TILING_OPTIMAL,
-                    .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-                    .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
-                    .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                    error = codec.error;
+                    return codec.success;
                 };
-                chain = allocator.createImage(chainInfo, MemoryUsage::GpuOnly);
-                if (!chain)
+                switch (written)
                 {
-                    failed.error = "compress: mip image allocation failed";
-                    return failed;
+                    case VK_FORMAT_BC1_RGB_UNORM_BLOCK:
+                    case VK_FORMAT_BC1_RGB_SRGB_BLOCK:
+                    case VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
+                    case VK_FORMAT_BC1_RGBA_SRGB_BLOCK:
+                    {
+                        if (!ensure(bc1, bc1Ready, "BC1", error))
+                            return false;
+                        const bool punch = written == VK_FORMAT_BC1_RGBA_UNORM_BLOCK ||
+                                           written == VK_FORMAT_BC1_RGBA_SRGB_BLOCK;
+                        Bc1ComputeEncodeResult codec = bc1.record(
+                            encView, encW, encH, punch, effort,
+                            batch);
+                        return finish(codec);
+                    }
+                    case VK_FORMAT_BC3_UNORM_BLOCK:
+                    case VK_FORMAT_BC3_SRGB_BLOCK:
+                    {
+                        if (!ensure(bc4, bc4Ready, "BC3", error))
+                            return false;
+                        Bc4ComputeEncodeResult codec = bc4.record(
+                            Bc4Mode::BC3, encView, encW, encH,
+                            0, effort, batch);
+                        return finish(codec);
+                    }
+                    case VK_FORMAT_BC4_UNORM_BLOCK:
+                    {
+                        if (!ensure(bc4, bc4Ready, "BC4", error))
+                            return false;
+                        Bc4ComputeEncodeResult codec = bc4.record(
+                            Bc4Mode::BC4, encView, encW, encH,
+                            0, effort, batch);
+                        return finish(codec);
+                    }
+                    case VK_FORMAT_BC5_UNORM_BLOCK:
+                    {
+                        if (!ensure(bc4, bc4Ready, "BC5", error))
+                            return false;
+                        Bc4ComputeEncodeResult codec = bc4.record(
+                            Bc4Mode::BC5, encView, encW, encH,
+                            0, effort, batch);
+                        return finish(codec);
+                    }
+                    case VK_FORMAT_BC6H_UFLOAT_BLOCK:
+                    {
+                        if (!ensure(bc6h, bc6hReady, "BC6H", error))
+                            return false;
+                        Bc6hComputeEncodeResult codec = bc6h.record(
+                            encView, encW, encH,
+                            uniformMetric, batch);
+                        return finish(codec);
+                    }
+                    case VK_FORMAT_BC7_UNORM_BLOCK:
+                    case VK_FORMAT_BC7_SRGB_BLOCK:
+                    {
+                        if (!ensure(bc7, bc7Ready, "BC7", error))
+                            return false;
+                        Bc7ComputeEncodeResult codec = bc7.record(
+                            encView, encW, encH,
+                            req.effort == CompressEffort::High, uniformMetric,
+                            batch);
+                        return finish(codec);
+                    }
+                    case VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK:
+                    case VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK:
+                    {
+                        if (!ensure(etc2, etc2Ready, "ETC2", error))
+                            return false;
+                        Etc2ComputeEncodeResult codec = etc2.record(
+                            encView, encW, encH,
+                            uniformMetric, batch);
+                        return finish(codec);
+                    }
+                    case VK_FORMAT_ETC2_R8G8B8A1_UNORM_BLOCK:
+                    case VK_FORMAT_ETC2_R8G8B8A1_SRGB_BLOCK:
+                    {
+                        if (!ensure(etc2a1, etc2a1Ready, "ETC2 A1", error))
+                            return false;
+                        Etc2A1ComputeEncodeResult codec = etc2a1.record(
+                            encView, encW, encH,
+                            uniformMetric, batch);
+                        return finish(codec);
+                    }
+                    case VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK:
+                    case VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK:
+                    {
+                        if (!ensure(etc2rgba, etc2rgbaReady, "ETC2 RGBA", error))
+                            return false;
+                        Etc2RgbaComputeEncodeResult codec = etc2rgba.record(
+                            encView, encW, encH,
+                            uniformMetric, batch);
+                        return finish(codec);
+                    }
+                    case VK_FORMAT_EAC_R11_UNORM_BLOCK:
+                    case VK_FORMAT_EAC_R11_SNORM_BLOCK:
+                    {
+                        if (!ensure(eac, eacReady, "EAC", error))
+                            return false;
+                        const u32 signedMode = written == VK_FORMAT_EAC_R11_SNORM_BLOCK ? 1u : 0u;
+                        EacComputeEncodeResult codec = eac.record(
+                            encView, encW, encH, 0, signedMode,
+                            batch);
+                        return finish(codec);
+                    }
+                    case VK_FORMAT_EAC_R11G11_UNORM_BLOCK:
+                    case VK_FORMAT_EAC_R11G11_SNORM_BLOCK:
+                    {
+                        if (!ensure(eacrg, eacrgReady, "EAC RG", error))
+                            return false;
+                        const u32 signedMode = written == VK_FORMAT_EAC_R11G11_SNORM_BLOCK ? 1u : 0u;
+                        EacRgComputeEncodeResult codec = eacrg.record(
+                            encView, encW, encH, signedMode,
+                            batch);
+                        return finish(codec);
+                    }
+                    default:
+                        break;
                 }
-            }
 
-            auto destroyChain = [&] ()
-            {
-                if (chain)
-                    allocator.destroyImage(chain);
-                chain = {};
-            };
-
-            std::vector<u8> packed;
-            double mip_ms = 0.0;
-
-            for (u32 level = 0; level < levelCount; ++level)
-            {
-            const u32 encW = std::max(1u, req.width >> level);
-            const u32 encH = std::max(1u, req.height >> level);
-            VkImage encImage = sourceImage;
-            VkImageView encView = sourceView;
-            VkImageView ownedView = VK_NULL_HANDLE;
-            if (mipChain(req.mipmaps))
-            {
-                VkImageViewCreateInfo levelView
-                {
-                    .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-                    .image = sourceImage,
-                    .viewType = VK_IMAGE_VIEW_TYPE_2D,
-                    .format = req.pixelFormat,
-                    .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, level, 1, 0, 1 },
-                };
-                if (vkCreateImageView(device, &levelView, nullptr, &ownedView) != VK_SUCCESS)
-                {
-                    destroyChain();
-                    failed.error = "compress: mip source view failed";
-                    return failed;
-                }
-                encView = ownedView;
-            }
-            struct ViewGuard
-            {
-                VkDevice device = VK_NULL_HANDLE;
-                VkImageView view = VK_NULL_HANDLE;
-                ~ViewGuard()
-                {
-                    if (view)
-                        vkDestroyImageView(device, view, nullptr);
-                }
-            } viewGuard { device, ownedView };
-
-            Uploaded coded;
-            SourceGuard codedGuard { this, &coded };
-            if (req.sourceLinear && isSrgbBlock(written))
-            {
-                if (!encodeSrgbCodes(encView, encW, encH, coded, error))
-                {
-                    destroyChain();
-                    return failCodec(error);
-                }
-                encImage = coded.image.image;
-                encView = coded.view;
-            }
-
-            std::vector<u8> levelBlocks;
-            u8* blockData = nullptr;
-            u64 blockBytes = 0;
-            ImageAllocation* imageOut = nullptr;
-            VkImageView* viewOut = nullptr;
-            if (mipChain(req.mipmaps) || req.output == CompressOutput::Blocks)
-            {
-                blockBytes = blockByteCount(written, encW, encH);
-                if (blockBytes == 0)
-                {
-                    destroyChain();
-                    failed.error = "compress: block size is unknown";
-                    return failed;
-                }
-                levelBlocks.resize(size_t(blockBytes));
-                blockData = levelBlocks.data();
-            }
-            if (!mipChain(req.mipmaps) && req.output == CompressOutput::Image)
-            {
-                imageOut = &image;
-                viewOut = &view;
-            }
-
-            auto finish = [&] (const auto& codec) -> CompressResult
-            {
-                if (req.output == CompressOutput::Blocks)
-                {
-                    if (view)
-                        vkDestroyImageView(device, view, nullptr);
-                    if (image)
-                        allocator.destroyImage(image);
-                    view = VK_NULL_HANDLE;
-                    image = {};
-                }
-                return pack(job.handle, codec, image, view, std::move(levelBlocks),
-                    written, req.format, encW, encH, levelCount);
-            };
-
-            CompressResult encoded;
-            switch (written)
-            {
-                case VK_FORMAT_BC1_RGB_UNORM_BLOCK:
-                case VK_FORMAT_BC1_RGB_SRGB_BLOCK:
-                case VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
-                case VK_FORMAT_BC1_RGBA_SRGB_BLOCK:
-                {
-                    if (!ensure(bc1, bc1Ready, "BC1", error))
-                        return failCodec(error);
-                    const bool punch = written == VK_FORMAT_BC1_RGBA_UNORM_BLOCK ||
-                                       written == VK_FORMAT_BC1_RGBA_SRGB_BLOCK;
-                    Bc1ComputeEncodeResult codec = bc1.encodeFromImage(
-                        encImage, encView, encW, encH, punch, effort,
-                        written, imageOut, viewOut, blockData, blockBytes);
-                    encoded = finish(codec);
-                    break;
-                }
-                case VK_FORMAT_BC3_UNORM_BLOCK:
-                case VK_FORMAT_BC3_SRGB_BLOCK:
-                {
-                    if (!ensure(bc4, bc4Ready, "BC3", error))
-                        return failCodec(error);
-                    Bc4ComputeEncodeResult codec = bc4.encodeFromImage(
-                        Bc4Mode::BC3, encImage, encView, encW, encH,
-                        0, effort, written, imageOut, viewOut, blockData, blockBytes);
-                    encoded = finish(codec);
-                    break;
-                }
-                case VK_FORMAT_BC4_UNORM_BLOCK:
-                {
-                    if (!ensure(bc4, bc4Ready, "BC4", error))
-                        return failCodec(error);
-                    Bc4ComputeEncodeResult codec = bc4.encodeFromImage(
-                        Bc4Mode::BC4, encImage, encView, encW, encH,
-                        0, effort, written, imageOut, viewOut, blockData, blockBytes);
-                    encoded = finish(codec);
-                    break;
-                }
-                case VK_FORMAT_BC5_UNORM_BLOCK:
-                {
-                    if (!ensure(bc4, bc4Ready, "BC5", error))
-                        return failCodec(error);
-                    Bc4ComputeEncodeResult codec = bc4.encodeFromImage(
-                        Bc4Mode::BC5, encImage, encView, encW, encH,
-                        0, effort, written, imageOut, viewOut, blockData, blockBytes);
-                    encoded = finish(codec);
-                    break;
-                }
-                case VK_FORMAT_BC6H_UFLOAT_BLOCK:
-                {
-                    if (!ensure(bc6h, bc6hReady, "BC6H", error))
-                        return failCodec(error);
-                    Bc6hComputeEncodeResult codec = bc6h.encodeFromImage(
-                        encImage, encView, encW, encH,
-                        written, uniformMetric, imageOut, viewOut, blockData, blockBytes);
-                    encoded = finish(codec);
-                    break;
-                }
-                case VK_FORMAT_BC7_UNORM_BLOCK:
-                case VK_FORMAT_BC7_SRGB_BLOCK:
-                {
-                    if (!ensure(bc7, bc7Ready, "BC7", error))
-                        return failCodec(error);
-                    Bc7ComputeEncodeResult codec = bc7.encodeFromImage(
-                        encImage, encView, encW, encH,
-                        written, req.effort == CompressEffort::High, uniformMetric,
-                        imageOut, viewOut, blockData, blockBytes);
-                    encoded = finish(codec);
-                    break;
-                }
-                case VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK:
-                case VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK:
-                {
-                    if (!ensure(etc2, etc2Ready, "ETC2", error))
-                        return failCodec(error);
-                    Etc2ComputeEncodeResult codec = etc2.encodeFromImage(
-                        encImage, encView, encW, encH,
-                        written, uniformMetric, imageOut, viewOut, blockData, blockBytes);
-                    encoded = finish(codec);
-                    break;
-                }
-                case VK_FORMAT_ETC2_R8G8B8A1_UNORM_BLOCK:
-                case VK_FORMAT_ETC2_R8G8B8A1_SRGB_BLOCK:
-                {
-                    if (!ensure(etc2a1, etc2a1Ready, "ETC2 A1", error))
-                        return failCodec(error);
-                    Etc2A1ComputeEncodeResult codec = etc2a1.encodeFromImage(
-                        encImage, encView, encW, encH,
-                        written, uniformMetric, imageOut, viewOut, blockData, blockBytes);
-                    encoded = finish(codec);
-                    break;
-                }
-                case VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK:
-                case VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK:
-                {
-                    if (!ensure(etc2rgba, etc2rgbaReady, "ETC2 RGBA", error))
-                        return failCodec(error);
-                    Etc2RgbaComputeEncodeResult codec = etc2rgba.encodeFromImage(
-                        encImage, encView, encW, encH,
-                        written, uniformMetric, imageOut, viewOut, blockData, blockBytes);
-                    encoded = finish(codec);
-                    break;
-                }
-                case VK_FORMAT_EAC_R11_UNORM_BLOCK:
-                case VK_FORMAT_EAC_R11_SNORM_BLOCK:
-                {
-                    if (!ensure(eac, eacReady, "EAC", error))
-                        return failCodec(error);
-                    const u32 signedMode = written == VK_FORMAT_EAC_R11_SNORM_BLOCK ? 1u : 0u;
-                    EacComputeEncodeResult codec = eac.encodeFromImage(
-                        encImage, encView, encW, encH, 0, signedMode,
-                        written, imageOut, viewOut, blockData, blockBytes);
-                    encoded = finish(codec);
-                    break;
-                }
-                case VK_FORMAT_EAC_R11G11_UNORM_BLOCK:
-                case VK_FORMAT_EAC_R11G11_SNORM_BLOCK:
-                {
-                    if (!ensure(eacrg, eacrgReady, "EAC RG", error))
-                        return failCodec(error);
-                    const u32 signedMode = written == VK_FORMAT_EAC_R11G11_SNORM_BLOCK ? 1u : 0u;
-                    EacRgComputeEncodeResult codec = eacrg.encodeFromImage(
-                        encImage, encView, encW, encH, signedMode,
-                        written, imageOut, viewOut, blockData, blockBytes);
-                    encoded = finish(codec);
-                    break;
-                }
-                default:
-                    break;
-            }
-
-            if (encoded.status == TextureStatus::Failed && encoded.error.empty())
-            {
                 if (!astc)
                 {
-                    destroyChain();
-                    return failCodec("compress: format is not supported");
+                    error = "compress: format is not supported";
+                    return false;
                 }
 
                 if (req.effort == CompressEffort::Fast)
                 {
                     if (!ensure(astcFast, astcFastReady, "ASTC", error))
                     {
-                        destroyChain();
-                        return failCodec(error);
+                        return false;
                     }
-                    AstcNieppComputeEncodeResult codec = astcFast.encodeFromImage(
-                        encImage, encView, encW, encH,
-                        written, imageOut, viewOut, blockData, blockBytes);
-                    encoded = finish(codec);
+                    AstcNieppComputeEncodeResult codec = astcFast.record(
+                        encView, encW, encH,
+                        batch);
+                    return finish(codec);
                 }
                 else
                 {
                     if (!ensure(astcHigh, astcHighReady, "ASTC", error))
                     {
-                        destroyChain();
-                        return failCodec(error);
+                        return false;
                     }
-                    AstcArmComputeEncodeResult codec = astcHigh.encodeFromImage(
-                        encImage, encView, encW, encH,
-                        foot.w, foot.h, 0, written, imageOut, viewOut, blockData, blockBytes);
-                    encoded = finish(codec);
+                    AstcArmComputeEncodeResult codec = astcHigh.record(
+                        encView, encW, encH,
+                        foot.w, foot.h, 0, batch);
+                    return finish(codec);
                 }
-            }
-
-            if (encoded.status != TextureStatus::Ready)
-            {
-                destroyChain();
-                return encoded;
-            }
-            if (!mipChain(req.mipmaps))
-                return encoded;
-
-            mip_ms += encoded.encode_ms;
-            if (req.output == CompressOutput::Blocks)
-                packed.insert(packed.end(), encoded.blocks.begin(), encoded.blocks.end());
-            if (chain && !copyBlocksToMip(chain.image, level, encW, encH, encoded.blocks, error))
-            {
-                destroyChain();
-                return failCodec(error);
-            }
-            }
-
-            CompressResult done;
-            done.handle = job.handle;
-            done.requested = req.format;
-            done.format = written;
-            done.width = req.width;
-            done.height = req.height;
-            done.levels = levelCount;
-            done.encode_ms = mip_ms;
-            done.status = TextureStatus::Ready;
-            if (req.output == CompressOutput::Blocks)
-            {
-                done.blocks = std::move(packed);
-                return done;
-            }
-
-            VkImageViewCreateInfo chainViewInfo
-            {
-                .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-                .image = chain.image,
-                .viewType = VK_IMAGE_VIEW_TYPE_2D,
-                .format = written,
-                .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, levelCount, 0, 1 },
             };
-            if (vkCreateImageView(device, &chainViewInfo, nullptr, &done.view) != VK_SUCCESS)
-            {
-                destroyChain();
-                failed.error = "compress: mip image view failed";
-                return failed;
-            }
-            done.image = chain;
-            return done;
-        }
 
-        bool copyBlocksToMip(VkImage image, u32 level, u32 width, u32 height,
-                             const std::vector<u8>& blocks, std::string& error)
-        {
-            if (blocks.empty())
+            const u32 levels = mipChain(req.mipmaps) ? textureLevelCount(req.width, req.height) : 1;
+            const bool convert = req.sourceLinear && isSrgbBlock(written);
+            const bool mipCodes = deviceSource && convert && req.pixelFormat == VK_FORMAT_R8G8B8A8_SRGB;
+            const bool render = req.output == CompressOutput::Image;
+            Uploaded source;
+            std::vector<Uploaded> coded(levels);
+            BlockBatch batch { device };
+            batch.cleanup.emplace_back([&]
             {
-                error = "compress: empty mip block buffer";
-                return false;
-            }
-            BufferAllocation staging = allocator.createBuffer(blocks.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                MemoryUsage::Upload, true);
-            if (!staging || !staging.mapped)
-            {
-                error = "compress: mip upload allocation failed";
-                return false;
-            }
-            std::memcpy(staging.mapped, blocks.data(), blocks.size());
-            allocator.flush(staging.allocation, 0, blocks.size());
+                keep.retireViews();
+                for (auto& level : coded)
+                    releaseUploaded(level);
+                releaseUploaded(source);
+            });
 
-            const bool copied = submitWait([&] (VkCommandBuffer cmd)
+            VkCommandBufferAllocateInfo alloc {
+                .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+                .commandPool = pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1,
+            };
+            if (vkAllocateCommandBuffers(device, &alloc, &batch.cmd) != VK_SUCCESS)
+                return failCodec("compress: command buffer allocation failed");
+            const VkCommandBuffer cmd = batch.cmd;
+            batch.cleanup.emplace_back([this, cmd] { vkFreeCommandBuffers(device, pool, 1, &cmd); });
+            VkCommandBufferBeginInfo begin {
+                .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+                .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+            };
+            if (vkBeginCommandBuffer(cmd, &begin) != VK_SUCCESS)
+                return failCodec("compress: command buffer begin failed");
+
+            if (hostSource)
             {
-                VkImageMemoryBarrier toDst
+                if (!uploadPixels(batch, req, source, error))
+                    return failCodec(error);
+            }
+            else if (levels > 1)
+            {
+                VkImageCreateInfo info {
+                    .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                    .flags = mipCodes ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : VkImageCreateFlags(0),
+                    .imageType = VK_IMAGE_TYPE_2D, .format = req.pixelFormat,
+                    .extent = { std::max(1u, req.width >> 1), std::max(1u, req.height >> 1), 1 },
+                    .mipLevels = levels - 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
+                    .tiling = VK_IMAGE_TILING_OPTIMAL,
+                    .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                };
+                source.image = allocator.createImage(info, MemoryUsage::GpuOnly);
+                if (!source.image || !drawTextureMipChain(device, cmd, source.image.image, req.pixelFormat,
+                    req.width, req.height, levels, keep, req.sourceView, req.mipmaps))
+                    return failCodec("compress: source mip generation failed");
+            }
+
+            // Each dispatch writes an aligned SSBO slice. Only the file copy
+            // removes alignment padding, so the file layout is device independent.
+            std::vector<VkBufferImageCopy> regions(levels);
+            std::vector<VkBufferCopy> slices(levels);
+            VkDeviceSize bytes = 0;
+            VkDeviceSize packed = 0;
+            const VkDeviceSize alignment = std::max<VkDeviceSize>(16, limits.minStorageBufferOffsetAlignment);
+            for (u32 level = 0; level < levels; ++level)
+            {
+                const u32 w = std::max(1u, req.width >> level);
+                const u32 h = std::max(1u, req.height >> level);
+                const VkDeviceSize size = blockByteCount(written, w, h);
+                if (!size || size > limits.maxStorageBufferRange)
+                    return failCodec("compress: unsupported block buffer size");
+                bytes = (bytes + alignment - 1) & ~(alignment - 1);
+                regions[level] = {
+                    .bufferOffset = bytes,
+                    .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1 },
+                    .imageExtent = { w, h, 1 },
+                };
+                slices[level] = { bytes, packed, size };
+                bytes += size;
+                packed += size;
+            }
+            if (capacity < bytes)
+            {
+                if (scratch)
+                    allocator.destroyBuffer(scratch);
+                capacity = 0;
+                scratch = allocator.createBuffer(bytes,
+                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, MemoryUsage::GpuOnly);
+                if (!scratch)
+                    return failCodec("compress: block buffer allocation failed");
+                capacity = bytes;
+            }
+
+            const bool bc7Chain = deviceSource && levels > 1 && (!convert || mipCodes) &&
+                (written == VK_FORMAT_BC7_SRGB_BLOCK || written == VK_FORMAT_BC7_UNORM_BLOCK) &&
+                bytes <= limits.maxStorageBufferRange;
+            auto mipView = [&](u32 level, u32 count)
+            {
+                if (count == 1 && !mipCodes && (deviceSource || req.mipmaps == TextureMipmapMode::Tile))
+                    return keep.levelView(deviceSource ? level - 1 : level);
+
+                VkImageViewUsageCreateInfo usage {
+                    .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO, .usage = VK_IMAGE_USAGE_SAMPLED_BIT,
+                };
+                VkImageViewCreateInfo info {
+                    .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+                    .pNext = &usage,
+                    .image = source.image.image, .viewType = VK_IMAGE_VIEW_TYPE_2D,
+                    .format = mipCodes ? VK_FORMAT_R8G8B8A8_UNORM : req.pixelFormat,
+                    .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, deviceSource ? level - 1 : level, count, 0, 1 },
+                };
+                VkImageView view = VK_NULL_HANDLE;
+                if (vkCreateImageView(device, &info, nullptr, &view) == VK_SUCCESS)
+                    batch.cleanup.emplace_back([this, view] { vkDestroyImageView(device, view, nullptr); });
+                else
+                    view = VK_NULL_HANDLE;
+                return view;
+            };
+
+            // Filtering uses the sRGB view. The UNORM alias exposes the
+            // stored codes directly, without a second OETF or an RGBA copy.
+            VkImageView baseView = deviceSource ? req.sourceView : source.view;
+            const bool baseCodes = deviceSource && convert && req.sourceCodeView;
+            if (baseCodes)
+                baseView = req.sourceCodeView;
+            for (u32 level = 0; level < levels; ++level)
+            {
+                VkImageView view = level ? mipView(level, 1) : baseView;
+                if (!view)
+                    return failCodec("compress: source mip view failed");
+                const bool codes = level ? mipCodes : baseCodes;
+                const auto extent = regions[level].imageExtent;
+                if (convert && !codes)
                 {
+                    if (!encodeSrgbCodes(batch, view, extent.width, extent.height, coded[level], error))
+                        return failCodec(error);
+                    view = coded[level].view;
+                }
+                if (bc7Chain)
+                {
+                    if (!ensure(bc7, bc7Ready, "BC7", error))
+                        return failCodec(error);
+                    VkImageView mips = mipView(1, levels - 1);
+                    if (!mips)
+                        return failCodec("compress: BC7 mip view failed");
+                    batch.output = { scratch.buffer, 0, bytes };
+                    auto result = bc7.record(view, req.width, req.height,
+                        req.effort == CompressEffort::High, uniformMetric, batch, mips, levels, u32(alignment / 16));
+                    if (!result.success)
+                        return failCodec(result.error);
+                    break;
+                }
+                batch.output = { scratch.buffer, slices[level].srcOffset, slices[level].size };
+                if (!recordLevel(batch, view, extent.width, extent.height))
+                    return failCodec(error);
+            }
+
+            VkMemoryBarrier ready {
+                .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+            };
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                0, 1, &ready, 0, nullptr, 0, nullptr);
+
+            CompressResult done = failed;
+            BufferAllocation readback;
+            if (render)
+            {
+                VkImageCreateInfo info {
+                    .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                    .imageType = VK_IMAGE_TYPE_2D, .format = written,
+                    .extent = { req.width, req.height, 1 },
+                    .mipLevels = levels, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
+                    .tiling = VK_IMAGE_TILING_OPTIMAL,
+                    .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                };
+                done.image = allocator.createImage(info, MemoryUsage::GpuOnly);
+                if (!done.image)
+                    return failCodec("compress: image allocation failed");
+                VkImageViewCreateInfo view {
+                    .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+                    .image = done.image.image, .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = written,
+                    .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1 },
+                };
+                if (vkCreateImageView(device, &view, nullptr, &done.view) != VK_SUCCESS)
+                {
+                    allocator.destroyImage(done.image);
+                    return failCodec("compress: image view failed");
+                }
+                VkImageMemoryBarrier barrier {
                     .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
                     .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-                    .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-                    .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                    .image = image,
-                    .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, level, 1, 0, 1 },
+                    .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = done.image.image, .subresourceRange = view.subresourceRange,
                 };
-                vkCmdPipelineBarrier(cmd,
-                    VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    0, 0, nullptr, 0, nullptr, 1, &toDst);
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    0, 0, nullptr, 0, nullptr, 1, &barrier);
+                vkCmdCopyBufferToImage(cmd, scratch.buffer, done.image.image,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels, regions.data());
+                barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+                barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    0, 0, nullptr, 0, nullptr, 1, &barrier);
+            }
+            else
+            {
+                readback = allocator.createBuffer(packed, VK_BUFFER_USAGE_TRANSFER_DST_BIT, MemoryUsage::Readback, true);
+                batch.cleanup.emplace_back([this, readback] { if (readback) allocator.destroyBuffer(readback); });
+                if (!readback.mapped)
+                    return failCodec("compress: readback allocation failed");
+                vkCmdCopyBuffer(cmd, scratch.buffer, readback.buffer, levels, slices.data());
+                ready.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                ready.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                    0, 1, &ready, 0, nullptr, 0, nullptr);
+            }
 
-                VkBufferImageCopy region
-                {
-                    .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1 },
-                    .imageExtent = { width, height, 1 },
-                };
-                vkCmdCopyBufferToImage(cmd, staging.buffer, image,
-                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-
-                VkImageMemoryBarrier toSample = toDst;
-                toSample.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-                toSample.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
-                toSample.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-                toSample.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-                vkCmdPipelineBarrier(cmd,
-                    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                    0, 0, nullptr, 0, nullptr, 1, &toSample);
-            }, error);
-            allocator.destroyBuffer(staging);
-            return copied;
+            const u64 start = Time::us();
+            if (vkEndCommandBuffer(cmd) != VK_SUCCESS || submitter.submitAndWait(cmd) != VK_SUCCESS)
+            {
+                if (done.view)
+                    vkDestroyImageView(device, done.view, nullptr);
+                if (done.image)
+                    allocator.destroyImage(done.image);
+                return failCodec("compress: submission failed");
+            }
+            done.encode_ms = double(Time::us() - start) / 1000.0;
+            for (auto& diagnostic : batch.diagnostics)
+                diagnostic();
+            if (readback)
+            {
+                allocator.invalidate(readback.allocation, 0, packed);
+                const u8* data = static_cast<const u8*>(readback.mapped);
+                done.blocks.assign(data, data + packed);
+            }
+            done.levels = levels;
+            done.format = written;
+            done.status = TextureStatus::Ready;
+            return done;
         }
 
         void process()

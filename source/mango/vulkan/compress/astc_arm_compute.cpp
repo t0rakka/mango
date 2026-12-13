@@ -5104,10 +5104,9 @@ static const u16 kModePercentile[28672] =
         if (m_device == VK_NULL_HANDLE)
             return;
         if (m_desc_pool) vkDestroyDescriptorPool(m_device, m_desc_pool, nullptr);
-        if (m_tables) vkDestroyBuffer(m_device, m_tables, nullptr);
-        if (m_tables_memory) vkFreeMemory(m_device, m_tables_memory, nullptr);
-        m_tables = VK_NULL_HANDLE;
-        m_tables_memory = VK_NULL_HANDLE;
+        if (m_tables)
+            m_allocator->destroyBuffer(m_tables);
+        m_tables = {};
         if (m_sampler) vkDestroySampler(m_device, m_sampler, nullptr);
         for (auto& s : m_sizes)
         {
@@ -5129,29 +5128,6 @@ static const u16 kModePercentile[28672] =
         m_submitter = nullptr;
         m_pool = VK_NULL_HANDLE;
         m_ready = false;
-    }
-
-    u32 AstcArmCompute::findMemoryType(u32 typeBits, VkMemoryPropertyFlags props) const
-    {
-        VkPhysicalDeviceMemoryProperties memProps;
-        vkGetPhysicalDeviceMemoryProperties(m_physical, &memProps);
-        for (u32 i = 0; i < memProps.memoryTypeCount; ++i)
-            if ((typeBits & (1u << i)) && (memProps.memoryTypes[i].propertyFlags & props) == props)
-                return i;
-        return 0;
-    }
-
-    void AstcArmCompute::createBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
-                                   VkMemoryPropertyFlags props,
-                                   VkBuffer& buffer, VkDeviceMemory& memory) const
-    {
-        VkBufferCreateInfo info { .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size, .usage = usage, .sharingMode = VK_SHARING_MODE_EXCLUSIVE };
-        vkCreateBuffer(m_device, &info, nullptr, &buffer);
-        VkMemoryRequirements req;
-        vkGetBufferMemoryRequirements(m_device, buffer, &req);
-        VkMemoryAllocateInfo alloc { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = req.size, .memoryTypeIndex = findMemoryType(req.memoryTypeBits, props) };
-        vkAllocateMemory(m_device, &alloc, nullptr, &memory);
-        vkBindBufferMemory(m_device, buffer, memory, 0);
     }
 
     VkResult AstcArmCompute::submitOneTime(const std::function<void(VkCommandBuffer)>& record) const
@@ -5185,15 +5161,15 @@ static const u16 kModePercentile[28672] =
             return false;
         }
         const VkDeviceSize tableBytes = tables.size() * sizeof(u32);
-        createBuffer(tableBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-            m_tables, m_tables_memory);
+        m_tables = allocator.createBuffer(tableBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, MemoryUsage::Upload, true);
+        if (!m_tables.mapped)
         {
-            void* mapped = nullptr;
-            vkMapMemory(m_device, m_tables_memory, 0, tableBytes, 0, &mapped);
-            std::memcpy(mapped, tables.data(), size_t(tableBytes));
-            vkUnmapMemory(m_device, m_tables_memory);
+            error = "ASTC table allocation failed";
+            destroy();
+            return false;
         }
+        std::memcpy(m_tables.mapped, tables.data(), size_t(tableBytes));
+        allocator.flush(m_tables.allocation, 0, tableBytes);
         m_tables_bytes = tableBytes;
 
         VkDescriptorSetLayoutBinding bindings[10] = {
@@ -5226,13 +5202,13 @@ static const u16 kModePercentile[28672] =
         }
 
         VkDescriptorPoolSize poolSizes[2] = {
-            { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1 },
-            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 9 },
+            { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 32 },
+            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 288 },
         };
         VkDescriptorPoolCreateInfo poolInfo {
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
             .flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
-            .maxSets = 1, .poolSizeCount = 2, .pPoolSizes = poolSizes,
+            .maxSets = 32, .poolSizeCount = 2, .pPoolSizes = poolSizes,
         };
         if (vkCreateDescriptorPool(m_device, &poolInfo, nullptr, &m_desc_pool) != VK_SUCCESS)
         {
@@ -5260,14 +5236,12 @@ static const u16 kModePercentile[28672] =
         return true;
     }
 
-    AstcArmComputeEncodeResult AstcArmCompute::encodeFromImage(
-        VkImage /*src_image*/, VkImageView src_view,
+    AstcArmComputeEncodeResult AstcArmCompute::record(
+        VkImageView src_view,
         u32 width, u32 height,
         int block_w, int block_h,
         int effort,
-        VkFormat bc_format,
-        ImageAllocation* out_alloc, VkImageView* out_view,
-        u8* out_blocks, u64 out_bytes)
+        BlockBatch& batch)
     {
         AstcArmComputeEncodeResult result;
         if (!ready())
@@ -5289,88 +5263,21 @@ static const u16 kModePercentile[28672] =
             return result;
         const SizePipe& pipe = m_sizes[si];
 
-        // Match mango TextureCompression for this footprint (any UNORM size works for byte count).
-        u32 tc_id = TextureCompression::ASTC_UNORM_4x4;
-        static const u32 kTc[kSizeCount] = {
-            TextureCompression::ASTC_UNORM_4x4,
-            TextureCompression::ASTC_UNORM_5x4,
-            TextureCompression::ASTC_UNORM_5x5,
-            TextureCompression::ASTC_UNORM_6x5,
-            TextureCompression::ASTC_UNORM_6x6,
-            TextureCompression::ASTC_UNORM_8x5,
-            TextureCompression::ASTC_UNORM_8x6,
-            TextureCompression::ASTC_UNORM_8x8,
-            TextureCompression::ASTC_UNORM_10x5,
-            TextureCompression::ASTC_UNORM_10x6,
-            TextureCompression::ASTC_UNORM_10x8,
-            TextureCompression::ASTC_UNORM_10x10,
-            TextureCompression::ASTC_UNORM_12x10,
-            TextureCompression::ASTC_UNORM_12x12,
-        };
-        TextureCompression tc(kTc[si]);
-        const u64 need = tc.getBlockBytes(int(width), int(height));
-        if (out_blocks && out_bytes < need)
+        const u32 blocksX = (width + u32(block_w) - 1u) / u32(block_w);
+        const u32 blocksY = (height + u32(block_h) - 1u) / u32(block_h);
+
+        VkCommandBuffer cmd = batch.cmd;
+        VkDescriptorSet descSet = batch.allocate(m_desc_pool, m_set_layout);
+        if (!descSet)
         {
-            result.error = "ASTC arm: output buffer too small";
+            result.error = "compress: descriptor allocation failed";
             return result;
         }
 
-        const u32 blocksX = (width + u32(block_w) - 1u) / u32(block_w);
-        const u32 blocksY = (height + u32(block_h) - 1u) / u32(block_h);
-        const VkDeviceSize blockSize = need;
-
-        VkBuffer blockBuf = VK_NULL_HANDLE;
-        VkDeviceMemory blockMem = VK_NULL_HANDLE;
-        createBuffer(blockSize,
-            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, blockBuf, blockMem);
-
-        VkImage bcImage = VK_NULL_HANDLE;
-        ImageAllocation bcAlloc;
-        VkDeviceMemory bcMem = VK_NULL_HANDLE;
-        VkImageView bcView = VK_NULL_HANDLE;
-        if (out_alloc && sampledBlockImageSupported(m_physical, bc_format))
-        {
-            VkImageCreateInfo imageInfo {
-                .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-                .imageType = VK_IMAGE_TYPE_2D,
-                .format = bc_format,
-                .extent = { width, height, 1 },
-                .mipLevels = 1, .arrayLayers = 1,
-                .samples = VK_SAMPLE_COUNT_1_BIT,
-                .tiling = VK_IMAGE_TILING_OPTIMAL,
-                .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-                .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
-                .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-            };
-            bcAlloc = m_allocator->createImage(imageInfo, MemoryUsage::GpuOnly);
-            if (!bcAlloc)
-            {
-                result.error = "block image allocation failed";
-                return result;
-            }
-            bcImage = bcAlloc.image;
-            VkImageViewCreateInfo viewInfo {
-                .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-                .image = bcImage, .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = bc_format,
-                .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
-            };
-            vkCreateImageView(m_device, &viewInfo, nullptr, &bcView);
-        }
-
-        VkDescriptorSet descSet = VK_NULL_HANDLE;
-        VkDescriptorSetAllocateInfo dsAlloc { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = m_desc_pool, .descriptorSetCount = 1, .pSetLayouts = &m_set_layout };
-        vkAllocateDescriptorSets(m_device, &dsAlloc, &descSet);
-
         VkDescriptorImageInfo imageInfo { .sampler = m_sampler, .imageView = src_view, .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-        VkDescriptorBufferInfo bufferInfo { .buffer = blockBuf, .offset = 0, .range = blockSize };
+        const VkDescriptorBufferInfo& bufferInfo = batch.output;
         const bool debug = std::getenv("ASTC_ARM_DEBUG") != nullptr;
         const VkDeviceSize debugBytes = VkDeviceSize(blocksX) * blocksY * sizeof(float);
-        VkBuffer debugBuf = VK_NULL_HANDLE;
-        VkDeviceMemory debugMem = VK_NULL_HANDLE;
-        createBuffer(debug ? debugBytes : 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, debugBuf, debugMem);
-
         // Scratch per block: candidate records, sweep partials, ranked candidate words, refined results.
         const u32 ntex = u32(block_w * block_h);
         const u32 recWords = 25 + (ntex + 31) / 32 + ntex;
@@ -5400,27 +5307,68 @@ static const u16 kModePercentile[28672] =
         const u64 maxChunk = std::min<u64>(kChunkBytes / perBlock, 65535ull * 64 / ntop) / 64 * 64;
         const u32 chunk = u32(std::clamp<u64>(maxChunk, 64, (totalBlocks + 63) / 64 * 64));
 
-        VkBuffer candBuf = VK_NULL_HANDLE;
-        VkDeviceMemory candMem = VK_NULL_HANDLE;
-        VkBuffer resultBuf = VK_NULL_HANDLE;
-        VkDeviceMemory resultMem = VK_NULL_HANDLE;
-        VkBuffer recBuf = VK_NULL_HANDLE;
-        VkDeviceMemory recMem = VK_NULL_HANDLE;
-        VkBuffer partialBuf = VK_NULL_HANDLE;
-        VkDeviceMemory partialMem = VK_NULL_HANDLE;
-        createBuffer(u64(chunk) * ntop * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, candBuf, candMem);
-        createBuffer(u64(chunk) * ntop * 32, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, resultBuf, resultMem);
-        createBuffer(u64(chunk) * recBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, recBuf, recMem);
-        createBuffer(u64(chunk) * partialBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, partialBuf, partialMem);
-        constexpr u32 kKeys = 384;     // NKEYS in the embedded shader
-        VkBuffer binBuf = VK_NULL_HANDLE;
-        VkDeviceMemory binMem = VK_NULL_HANDLE;
-        VkBuffer orderBuf = VK_NULL_HANDLE;
-        VkDeviceMemory orderMem = VK_NULL_HANDLE;
-        createBuffer((2 * kKeys + 1) * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, binBuf, binMem);
-        createBuffer(u64(chunk) * ntop * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, orderBuf, orderMem);
+        // Levels are recorded largest first. Reuse the chunk workspace after
+        // the preceding level finishes, including any bin accesses.
+        constexpr u32 kKeys = 384;
+        if (!m_scratch[0])
+        {
+            batch.cleanup.emplace_back([this]
+            {
+                for (auto& buffer : m_scratch)
+                {
+                    if (buffer)
+                        m_allocator->destroyBuffer(buffer);
+                    buffer = {};
+                }
+            });
+            const u64 sizes[] = {
+                u64(chunk) * ntop * 4, u64(chunk) * ntop * 32,
+                u64(chunk) * recBytes, u64(chunk) * partialBytes,
+                (2 * kKeys + 1) * 4, u64(chunk) * ntop * 4, 16,
+            };
+            for (u32 i = 0; i < std::size(sizes); ++i)
+            {
+                m_scratch[i] = m_allocator->createBuffer(sizes[i],
+                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, MemoryUsage::GpuOnly);
+                if (!m_scratch[i])
+                {
+                    result.error = "ASTC scratch allocation failed";
+                    return result;
+                }
+            }
+        }
+        else
+        {
+            VkMemoryBarrier reuse {
+                .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+                .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT,
+            };
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                0, 1, &reuse, 0, nullptr, 0, nullptr);
+        }
+        VkBuffer candBuf = m_scratch[0].buffer;
+        VkBuffer resultBuf = m_scratch[1].buffer;
+        VkBuffer recBuf = m_scratch[2].buffer;
+        VkBuffer partialBuf = m_scratch[3].buffer;
+        VkBuffer binBuf = m_scratch[4].buffer;
+        VkBuffer orderBuf = m_scratch[5].buffer;
+        VkBuffer debugBuf = m_scratch[6].buffer;
+        BufferAllocation debugData;
+        if (debug)
+        {
+            debugData = m_allocator->createBuffer(debugBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, MemoryUsage::Readback, true);
+            batch.cleanup.emplace_back([this, debugData] { if (debugData) m_allocator->destroyBuffer(debugData); });
+            if (!debugData.mapped)
+            {
+                result.error = "ASTC debug allocation failed";
+                return result;
+            }
+            debugBuf = debugData.buffer;
+        }
 
-        VkDescriptorBufferInfo tablesInfo { .buffer = m_tables, .offset = 0, .range = m_tables_bytes };
+        VkDescriptorBufferInfo tablesInfo { .buffer = m_tables.buffer, .offset = 0, .range = m_tables_bytes };
         VkDescriptorBufferInfo debugInfo { .buffer = debugBuf, .offset = 0, .range = VK_WHOLE_SIZE };
         VkDescriptorBufferInfo candInfo { .buffer = candBuf, .offset = 0, .range = VK_WHOLE_SIZE };
         VkDescriptorBufferInfo resultInfo { .buffer = resultBuf, .offset = 0, .range = VK_WHOLE_SIZE };
@@ -5450,7 +5398,7 @@ static const u16 kModePercentile[28672] =
             .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT,
             .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
         };
-        auto recordPass = [&](VkCommandBuffer cmd, u32 base, int pass)
+        auto recordPass = [=, this, &pipe](VkCommandBuffer cmd, u32 base, int pass) mutable
         {
             push.blockBase = base;
             push.blockCount = std::min(chunk, totalBlocks - base);
@@ -5466,176 +5414,77 @@ static const u16 kModePercentile[28672] =
             vkCmdDispatch(cmd, (dispatchX[pass] + 63) / 64, dispatchY[pass], dispatchZ[pass]);
         };
 
-        // ASTC_ARM_PROFILE: run every pass as its own submit first and print wall time per pass.
+        // ASTC_ARM_PROFILE: run every pass as its own submit after the batch and print wall time per pass.
         if (std::getenv("ASTC_ARM_PROFILE"))
         {
-            static const char* kPassNames[kPassCount] = { "setup", "sweep", "rank", "scan", "scatter", "refine", "select" };
-            submitOneTime([&](VkCommandBuffer cmd) { vkCmdFillBuffer(cmd, binBuf, 0, VK_WHOLE_SIZE, 0); });
-            double ms[kPassCount] = {};
-            const bool directRefine = (ntop == 1);
-            for (int run = 0; run < 2; ++run)       // first run warms up clocks and caches
-                for (u32 base = 0; base < totalBlocks; base += chunk)
-                    for (int pass = 0; pass < kPassCount; ++pass)
-                    {
-                        if (directRefine && (pass == 3 || pass == 4))
-                            continue;
-                        const u64 p0 = Time::us();
-                        submitOneTime([&](VkCommandBuffer cmd) { recordPass(cmd, base, pass); });
-                        ms[pass] = (run == 0 || base == 0 ? 0.0 : ms[pass]) + double(Time::us() - p0) / 1000.0;
-                    }
-            std::printf("astc_arm passes (%u chunk%s of %u blocks):", nchunks, nchunks > 1 ? "s" : "", chunk);
-            for (int pass = 0; pass < kPassCount; ++pass)
-                std::printf("  %s %.2f", kPassNames[pass], ms[pass]);
-            std::printf(" ms\n");
+            batch.diagnostics.emplace_back([=, this]() mutable
+            {
+                static const char* kPassNames[kPassCount] = { "setup", "sweep", "rank", "scan", "scatter", "refine", "select" };
+                submitOneTime([&](VkCommandBuffer cmd) { vkCmdFillBuffer(cmd, binBuf, 0, VK_WHOLE_SIZE, 0); });
+                double ms[kPassCount] = {};
+                const bool directRefine = (ntop == 1);
+                for (int run = 0; run < 2; ++run)       // first run warms up clocks and caches
+                    for (u32 base = 0; base < totalBlocks; base += chunk)
+                        for (int pass = 0; pass < kPassCount; ++pass)
+                        {
+                            if (directRefine && (pass == 3 || pass == 4))
+                                continue;
+                            const u64 p0 = Time::us();
+                            submitOneTime([&](VkCommandBuffer cmd) { recordPass(cmd, base, pass); });
+                            ms[pass] = (run == 0 || base == 0 ? 0.0 : ms[pass]) + double(Time::us() - p0) / 1000.0;
+                        }
+                std::printf("astc_arm passes (%u chunk%s of %u blocks):", nchunks, nchunks > 1 ? "s" : "", chunk);
+                for (int pass = 0; pass < kPassCount; ++pass)
+                    std::printf("  %s %.2f", kPassNames[pass], ms[pass]);
+                std::printf(" ms\n");
+            });
         }
 
-        const u64 t0 = Time::us();
-        VkResult submitted = submitOneTime([&](VkCommandBuffer cmd)
+        // ntop==1 uses TUNE_DIRECT_REFINE and never reads the sort bins.
+        const bool directRefine = (ntop == 1);
+        if (!directRefine)
         {
-            // ntop==1 uses TUNE_DIRECT_REFINE and never reads the sort bins.
-            const bool directRefine = (ntop == 1);
-            if (!directRefine)
-            {
-                vkCmdFillBuffer(cmd, binBuf, 0, VK_WHOLE_SIZE, 0);
-                VkMemoryBarrier fillBarrier {
-                    .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
-                    .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-                    .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
-                };
-                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                    0, 1, &fillBarrier, 0, nullptr, 0, nullptr);
-            }
-            // Passes: 0 setup, 1 sweep, 2 rank, 3 scan, 4 scatter, 5 refine, 6 select.
-            for (u32 base = 0; base < totalBlocks; base += chunk)
-                for (int pass = 0; pass < kPassCount; ++pass)
-                {
-                    if (directRefine && (pass == 3 || pass == 4))
-                        continue;
-                    if (base > 0 || pass > 0)
-                        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                            0, 1, &passBarrier, 0, nullptr, 0, nullptr);
-                    recordPass(cmd, base, pass);
-                }
-
-            VkBufferMemoryBarrier blockBarrier {
-                .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
-                .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
-                .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
-                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .buffer = blockBuf, .offset = 0, .size = blockSize,
+            vkCmdFillBuffer(cmd, binBuf, 0, VK_WHOLE_SIZE, 0);
+            VkMemoryBarrier fillBarrier {
+                .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
             };
-            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                0, 0, nullptr, 1, &blockBarrier, 0, nullptr);
-
-            if (bcImage)
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                0, 1, &fillBarrier, 0, nullptr, 0, nullptr);
+        }
+        // Passes: 0 setup, 1 sweep, 2 rank, 3 scan, 4 scatter, 5 refine, 6 select.
+        for (u32 base = 0; base < totalBlocks; base += chunk)
+            for (int pass = 0; pass < kPassCount; ++pass)
             {
-            VkImageMemoryBarrier bcToDst {
-                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-                .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-                .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-                .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .image = bcImage,
-                .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
-            };
-            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                0, 0, nullptr, 0, nullptr, 1, &bcToDst);
-
-            VkBufferImageCopy region { .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .imageExtent = { width, height, 1 } };
-            vkCmdCopyBufferToImage(cmd, blockBuf, bcImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-
-            VkImageMemoryBarrier bcToSample = bcToDst;
-            bcToSample.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            bcToSample.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
-            bcToSample.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-            bcToSample.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
-                0, 0, nullptr, 0, nullptr, 1, &bcToSample);
+                if (directRefine && (pass == 3 || pass == 4))
+                    continue;
+                if (base > 0 || pass > 0)
+                    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                        0, 1, &passBarrier, 0, nullptr, 0, nullptr);
+                recordPass(cmd, base, pass);
             }
-        });
-        result.encode_ms = double(Time::us() - t0) / 1000.0;
 
         if (debug)
         {
-            void* mapped = nullptr;
-            vkMapMemory(m_device, debugMem, 0, debugBytes, 0, &mapped);
-            const float* e = static_cast<const float*>(mapped);
-            double sum = 0.0;
-            for (u64 i = 0; i < u64(blocksX) * blocksY; ++i)
-                sum += e[i];
-            vkUnmapMemory(m_device, debugMem);
-            double mse = sum / (double(blocksX) * blocksY * block_w * block_h * 3.0) / (255.0 * 255.0);
-            std::printf("astc_arm predicted: MSE %g  PSNR %.2f dB (block-padded)\n", mse, 10.0 * std::log10(1.0 / mse));
-        }
-        vkDestroyBuffer(m_device, debugBuf, nullptr);
-        vkFreeMemory(m_device, debugMem, nullptr);
-
-        if (out_blocks && submitted == VK_SUCCESS)
-        {
-            VkBuffer blockRead = VK_NULL_HANDLE;
-            VkDeviceMemory blockReadMem = VK_NULL_HANDLE;
-            createBuffer(blockSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                blockRead, blockReadMem);
-            submitted = submitOneTime([&](VkCommandBuffer cmd)
+            VkMemoryBarrier host {
+                .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
+            };
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                0, 1, &host, 0, nullptr, 0, nullptr);
+            batch.diagnostics.emplace_back([=, this]
             {
-                VkBufferCopy bc { .size = blockSize };
-                vkCmdCopyBuffer(cmd, blockBuf, blockRead, 1, &bc);
-                VkBufferMemoryBarrier hostBarrier {
-                    .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
-                    .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-                    .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
-                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                    .buffer = blockRead, .offset = 0, .size = blockSize,
-                };
-                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
-                    0, 0, nullptr, 1, &hostBarrier, 0, nullptr);
+                m_allocator->invalidate(debugData.allocation, 0, debugBytes);
+                const float* e = static_cast<const float*>(debugData.mapped);
+                double sum = 0.0;
+                for (u64 i = 0; i < u64(blocksX) * blocksY; ++i)
+                    sum += e[i];
+                double mse = sum / (double(blocksX) * blocksY * block_w * block_h * 3.0) / (255.0 * 255.0);
+                std::printf("astc_arm predicted: MSE %g  PSNR %.2f dB (block-padded)\n", mse, 10.0 * std::log10(1.0 / mse));
             });
-            void* mapped = nullptr;
-            vkMapMemory(m_device, blockReadMem, 0, blockSize, 0, &mapped);
-            if (submitted == VK_SUCCESS)
-                std::memcpy(out_blocks, mapped, size_t(blockSize));
-            vkUnmapMemory(m_device, blockReadMem);
-            vkDestroyBuffer(m_device, blockRead, nullptr);
-            vkFreeMemory(m_device, blockReadMem, nullptr);
         }
-
-        vkFreeDescriptorSets(m_device, m_desc_pool, 1, &descSet);
-        vkDestroyBuffer(m_device, candBuf, nullptr);
-        vkFreeMemory(m_device, candMem, nullptr);
-        vkDestroyBuffer(m_device, resultBuf, nullptr);
-        vkFreeMemory(m_device, resultMem, nullptr);
-        vkDestroyBuffer(m_device, recBuf, nullptr);
-        vkFreeMemory(m_device, recMem, nullptr);
-        vkDestroyBuffer(m_device, partialBuf, nullptr);
-        vkFreeMemory(m_device, partialMem, nullptr);
-        vkDestroyBuffer(m_device, binBuf, nullptr);
-        vkFreeMemory(m_device, binMem, nullptr);
-        vkDestroyBuffer(m_device, orderBuf, nullptr);
-        vkFreeMemory(m_device, orderMem, nullptr);
-        vkDestroyBuffer(m_device, blockBuf, nullptr);
-        vkFreeMemory(m_device, blockMem, nullptr);
-
-        if (submitted != VK_SUCCESS)
-        {
-            if (bcView)
-                vkDestroyImageView(m_device, bcView, nullptr);
-            m_allocator->destroyImage(bcAlloc);
-            result.error = "submit failed: VkResult " + std::to_string(int(submitted));
-            return result;
-        }
-
-        if (out_view)
-            *out_view = bcView;
-        if (out_alloc)
-            *out_alloc = bcAlloc;
-        result.success = bcImage != VK_NULL_HANDLE || out_blocks != nullptr;
-        if (!result.success && result.error.empty())
-            result.error = "format cannot be sampled on this device";
+        result.success = true;
         return result;
     }
 

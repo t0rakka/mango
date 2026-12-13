@@ -14,6 +14,7 @@
 
 namespace mango::vulkan
 {
+    struct BlockBatch;
 
     using mango::u32;
     using mango::u64;
@@ -31,7 +32,6 @@ namespace mango::vulkan
     {
         bool success = false;
         std::string error;
-        double encode_ms = 0.0;
     };
 
     class Bc7Compute
@@ -44,26 +44,22 @@ namespace mango::vulkan
         Bc7Compute& operator=(const Bc7Compute&) = delete;
 
         bool create(VkPhysicalDevice physical, VkDevice device,
-                    QueueSubmitter& submitter, VkCommandPool pool, Allocator& allocator, std::string& error);
+                    std::string& error);
         void destroy();
         bool ready() const { return m_pipeline != VK_NULL_HANDLE; }
 
         // src: sampleable RGBA8 image in SHADER_READ_ONLY_OPTIMAL.
         // high: bc7f all modes; otherwise mode 6 only.
         // uniform_metric: channels weigh alike (mode 6; bc7f always does).
-        Bc7ComputeEncodeResult encodeFromImage(
-            VkImage src_image, VkImageView src_view,
+        Bc7ComputeEncodeResult record(
+            VkImageView src_view,
             u32 width, u32 height,
-            VkFormat bc_format, bool high, bool uniform_metric,
-            ImageAllocation* out_alloc, VkImageView* out_view,
-            u8* out_blocks, u64 out_bytes);
+            bool high, bool uniform_metric,
+            BlockBatch& batch, VkImageView mipView = VK_NULL_HANDLE, u32 levels = 1, u32 alignment = 1);
 
     private:
         VkPhysicalDevice m_physical = VK_NULL_HANDLE;
         VkDevice m_device = VK_NULL_HANDLE;
-        QueueSubmitter* m_submitter = nullptr;
-        VkCommandPool m_pool = VK_NULL_HANDLE;
-        Allocator* m_allocator = nullptr;
 
         VkShaderModule m_shader = VK_NULL_HANDLE;
         VkShaderModule m_shader_high = VK_NULL_HANDLE;
@@ -74,11 +70,6 @@ namespace mango::vulkan
         VkDescriptorPool m_desc_pool = VK_NULL_HANDLE;
         VkSampler m_sampler = VK_NULL_HANDLE;
 
-        u32 findMemoryType(u32 typeBits, VkMemoryPropertyFlags props) const;
-        void createBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
-                          VkMemoryPropertyFlags props,
-                          VkBuffer& buffer, VkDeviceMemory& memory) const;
-        VkResult submitOneTime(const std::function<void(VkCommandBuffer)>& record) const;
     };
 
 } // namespace mango::vulkan
