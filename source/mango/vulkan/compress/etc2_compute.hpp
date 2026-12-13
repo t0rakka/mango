@@ -14,6 +14,7 @@
 
 namespace mango::vulkan
 {
+    struct BlockBatch;
 
     using mango::u32;
     using mango::u64;
@@ -31,7 +32,6 @@ namespace mango::vulkan
     {
         bool success = false;
         std::string error;
-        double encode_ms = 0.0;
     };
 
     class Etc2Compute
@@ -44,23 +44,19 @@ namespace mango::vulkan
         Etc2Compute& operator=(const Etc2Compute&) = delete;
 
         bool create(VkPhysicalDevice physical, VkDevice device,
-                    QueueSubmitter& submitter, VkCommandPool pool, Allocator& allocator, std::string& error);
+                    std::string& error);
         void destroy();
         bool ready() const { return m_pipeline != VK_NULL_HANDLE; }
 
-        Etc2ComputeEncodeResult encodeFromImage(
-            VkImage src_image, VkImageView src_view,
+        Etc2ComputeEncodeResult record(
+            VkImageView src_view,
             u32 width, u32 height,
-            VkFormat etc_format, bool uniform_metric,
-            ImageAllocation* out_alloc, VkImageView* out_view,
-            u8* out_blocks, u64 out_bytes);
+            bool uniform_metric,
+            BlockBatch& batch);
 
     private:
         VkPhysicalDevice m_physical = VK_NULL_HANDLE;
         VkDevice m_device = VK_NULL_HANDLE;
-        QueueSubmitter* m_submitter = nullptr;
-        VkCommandPool m_pool = VK_NULL_HANDLE;
-        Allocator* m_allocator = nullptr;
 
         VkShaderModule m_shader = VK_NULL_HANDLE;
         VkDescriptorSetLayout m_set_layout = VK_NULL_HANDLE;
@@ -69,11 +65,6 @@ namespace mango::vulkan
         VkDescriptorPool m_desc_pool = VK_NULL_HANDLE;
         VkSampler m_sampler = VK_NULL_HANDLE;
 
-        u32 findMemoryType(u32 typeBits, VkMemoryPropertyFlags props) const;
-        void createBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
-                          VkMemoryPropertyFlags props,
-                          VkBuffer& buffer, VkDeviceMemory& memory) const;
-        VkResult submitOneTime(const std::function<void(VkCommandBuffer)>& record) const;
     };
 
 } // namespace mango::vulkan

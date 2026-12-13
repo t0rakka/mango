@@ -88,12 +88,13 @@ namespace mango::vulkan
         VkImageView sourceView = VK_NULL_HANDLE;
         bool sourceLinear = false;
 
-        // Encode every level of the source into a compressed image (or a
-        // concatenated block buffer, level 0 first). A device VkImage must
-        // already hold that chain. Host pixels are uploaded and the chain is
-        // built here: Clamp for a file, Tile for a repeating procedural image.
-        // pixelFormat is the format of that image (the view format used to
-        // sample each level).
+        // Generate the uncompressed chain from level zero before encoding.
+        // Clamp uses linear filtering. Tile wraps the filter across edges.
+        // A device source needs only a sampled base view. Set pixelFormat to
+        // a drawable working format, usually the view format or RGBA16F.
+        // Both modes require graphics and compute. Device feeds and host
+        // Tile use dynamic rendering.
+        // Image returns a full-chain view. Blocks packs levels largest first.
         TextureMipmapMode mipmaps = TextureMipmapMode::None;
 
         // Host feed. Tightly packed rows when stride is 0. pixelFormat is the
@@ -115,7 +116,7 @@ namespace mango::vulkan
         u32 width = 0;
         u32 height = 0;
         u32 levels = 1;
-        double encode_ms = 0.0;
+        double encode_ms = 0.0; // submit through fence, including mip generation and output copy
         std::string error;
 
         explicit operator bool() const

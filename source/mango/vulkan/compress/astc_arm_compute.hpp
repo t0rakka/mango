@@ -14,6 +14,7 @@
 
 namespace mango::vulkan
 {
+    struct BlockBatch;
 
     using mango::u32;
     using mango::u64;
@@ -31,7 +32,6 @@ namespace mango::vulkan
     {
         bool success = false;
         std::string error;
-        double encode_ms = 0.0;
     };
 
     class AstcArmCompute
@@ -51,14 +51,12 @@ namespace mango::vulkan
         bool ready() const { return m_ready; }
 
         // block_w/block_h must be a valid ASTC 2D footprint.
-        AstcArmComputeEncodeResult encodeFromImage(
-            VkImage src_image, VkImageView src_view,
+        AstcArmComputeEncodeResult record(
+            VkImageView src_view,
             u32 width, u32 height,
             int block_w, int block_h,
             int effort,
-            VkFormat bc_format,
-            ImageAllocation* out_alloc, VkImageView* out_view,
-            u8* out_blocks, u64 out_bytes);
+            BlockBatch& batch);
 
         static int sizeIndex(int block_w, int block_h);
         static void sizeDims(int index, int& block_w, int& block_h);
@@ -84,16 +82,12 @@ namespace mango::vulkan
         VkPipelineLayout m_pipeline_layout = VK_NULL_HANDLE;
         VkDescriptorPool m_desc_pool = VK_NULL_HANDLE;
         VkSampler m_sampler = VK_NULL_HANDLE;
-        VkBuffer m_tables = VK_NULL_HANDLE;
-        VkDeviceMemory m_tables_memory = VK_NULL_HANDLE;
+        BufferAllocation m_tables;
+        BufferAllocation m_scratch[7] {};
         VkDeviceSize m_tables_bytes = 0;
         SizePipe m_sizes[kSizeCount];
         bool m_ready = false;
 
-        u32 findMemoryType(u32 typeBits, VkMemoryPropertyFlags props) const;
-        void createBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
-                          VkMemoryPropertyFlags props,
-                          VkBuffer& buffer, VkDeviceMemory& memory) const;
         VkResult submitOneTime(const std::function<void(VkCommandBuffer)>& record) const;
         bool buildSize(int index, u32 ntop, std::string& error);
     };

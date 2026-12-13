@@ -14,6 +14,7 @@
 
 namespace mango::vulkan
 {
+    struct BlockBatch;
 
     using mango::u32;
     using mango::u64;
@@ -31,7 +32,6 @@ namespace mango::vulkan
     {
         bool success = false;
         std::string error;
-        double encode_ms = 0.0;
     };
 
     class EacCompute
@@ -44,24 +44,19 @@ namespace mango::vulkan
         EacCompute& operator=(const EacCompute&) = delete;
 
         bool create(VkPhysicalDevice physical, VkDevice device,
-                    QueueSubmitter& submitter, VkCommandPool pool, Allocator& allocator, std::string& error);
+                    std::string& error);
         void destroy();
         bool ready() const { return m_pipeline != VK_NULL_HANDLE; }
 
         // channel: 0 = R, 1 = G; signed_mode: 0 = UNORM, 1 = SNORM
-        EacComputeEncodeResult encodeFromImage(
-            VkImage src_image, VkImageView src_view,
+        EacComputeEncodeResult record(
+            VkImageView src_view,
             u32 width, u32 height, u32 channel, u32 signed_mode,
-            VkFormat eac_format,
-            ImageAllocation* out_alloc, VkImageView* out_view,
-            u8* out_blocks, u64 out_bytes);
+            BlockBatch& batch);
 
     private:
         VkPhysicalDevice m_physical = VK_NULL_HANDLE;
         VkDevice m_device = VK_NULL_HANDLE;
-        QueueSubmitter* m_submitter = nullptr;
-        VkCommandPool m_pool = VK_NULL_HANDLE;
-        Allocator* m_allocator = nullptr;
 
         VkShaderModule m_shader = VK_NULL_HANDLE;
         VkDescriptorSetLayout m_set_layout = VK_NULL_HANDLE;
@@ -70,11 +65,6 @@ namespace mango::vulkan
         VkDescriptorPool m_desc_pool = VK_NULL_HANDLE;
         VkSampler m_sampler = VK_NULL_HANDLE;
 
-        u32 findMemoryType(u32 typeBits, VkMemoryPropertyFlags props) const;
-        void createBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
-                          VkMemoryPropertyFlags props,
-                          VkBuffer& buffer, VkDeviceMemory& memory) const;
-        VkResult submitOneTime(const std::function<void(VkCommandBuffer)>& record) const;
     };
 
 } // namespace mango::vulkan

@@ -1840,6 +1840,7 @@ namespace
         layout(push_constant) uniform Push
         {
             ivec4 size;
+            int tiled;
         } pc;
         layout(location = 0) out vec4 outColor;
 
@@ -1864,6 +1865,18 @@ namespace
             float py = (float(dst.y) + 0.5) * radiusY - 0.5;
             int cx = int(floor(px));
             int cy = int(floor(py));
+
+            // Match a linear blit from a sampled-only source, including
+            // formats without hardware linear filtering.
+            if (pc.tiled == 0)
+            {
+                ivec2 a = clamp(ivec2(cx, cy), ivec2(0), pc.size.xy - 1);
+                ivec2 b = clamp(ivec2(cx, cy) + 1, ivec2(0), pc.size.xy - 1);
+                vec2 t = fract(vec2(px, py));
+                outColor = mix(mix(texelFetch(srcTex, a, 0), texelFetch(srcTex, ivec2(b.x, a.y), 0), t.x),
+                               mix(texelFetch(srcTex, ivec2(a.x, b.y), 0), texelFetch(srcTex, b, 0), t.x), t.y);
+                return;
+            }
 
             vec4 sum = vec4(0.0);
             float weight = 0.0;
@@ -1920,6 +1933,8 @@ namespace
 struct TextureMipChainKeep::State
 {
     VkDevice device = VK_NULL_HANDLE;
+    VkFormat target = VK_FORMAT_UNDEFINED;
+    bool createPipeline(VkFormat format);
     VkSampler sampler = VK_NULL_HANDLE;
     VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
     VkPipelineLayout pipeline_layout = VK_NULL_HANDLE;
@@ -1961,12 +1976,27 @@ TextureMipChainKeep::TextureMipChainKeep(TextureMipChainKeep&& other) noexcept =
 
 TextureMipChainKeep& TextureMipChainKeep::operator = (TextureMipChainKeep&& other) noexcept = default;
 
-bool generateTiledMipChain(VkDevice device, VkCommandBuffer cmd, VkImage image, VkFormat format,
-    u32 width, u32 height, u32 levels, TextureMipChainKeep& keep)
+void TextureMipChainKeep::retireViews()
 {
-    if (device == VK_NULL_HANDLE || format == VK_FORMAT_UNDEFINED)
-        return false;
+    if (!m)
+        return;
+    for (auto view : m->views)
+        vkDestroyImageView(m->device, view, nullptr);
+    m->views.clear();
+    if (m->pool)
+    {
+        vkDestroyDescriptorPool(m->device, m->pool, nullptr);
+        m->pool = VK_NULL_HANDLE;
+    }
+}
 
+VkImageView TextureMipChainKeep::levelView(u32 index) const
+{
+    return m && index < m->views.size() ? m->views[index] : VK_NULL_HANDLE;
+}
+
+bool TextureMipChainKeep::State::createPipeline(VkFormat format)
+{
     const TileSpirv& spirv = tileSpirv();
     if (!spirv.error.empty() || spirv.vertex.empty() || spirv.fragment.empty())
     {
@@ -1974,11 +2004,10 @@ bool generateTiledMipChain(VkDevice device, VkCommandBuffer cmd, VkImage image, 
         return false;
     }
 
-    auto state = std::make_unique<TextureMipChainKeep::State>();
-    state->device = device;
-    state->vertex = Compiler::createShaderModule(device, spirv.vertex);
-    state->fragment = Compiler::createShaderModule(device, spirv.fragment);
-    if (!state->vertex || !state->fragment)
+    target = format;
+    vertex = Compiler::createShaderModule(device, spirv.vertex);
+    fragment = Compiler::createShaderModule(device, spirv.fragment);
+    if (!vertex || !fragment)
         return false;
 
     VkSamplerCreateInfo sampler_info =
@@ -1991,7 +2020,7 @@ bool generateTiledMipChain(VkDevice device, VkCommandBuffer cmd, VkImage image, 
         .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
         .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
     };
-    if (vkCreateSampler(device, &sampler_info, nullptr, &state->sampler) != VK_SUCCESS)
+    if (vkCreateSampler(device, &sampler_info, nullptr, &sampler) != VK_SUCCESS)
         return false;
 
     VkDescriptorSetLayoutBinding binding =
@@ -2007,30 +2036,30 @@ bool generateTiledMipChain(VkDevice device, VkCommandBuffer cmd, VkImage image, 
         .bindingCount = 1,
         .pBindings = &binding,
     };
-    if (vkCreateDescriptorSetLayout(device, &set_layout_info, nullptr, &state->set_layout) != VK_SUCCESS)
+    if (vkCreateDescriptorSetLayout(device, &set_layout_info, nullptr, &set_layout) != VK_SUCCESS)
         return false;
 
     VkPushConstantRange push_range =
     {
         .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
         .offset = 0,
-        .size = sizeof(int) * 4,
+        .size = sizeof(int) * 5,
     };
     VkPipelineLayoutCreateInfo layout_info =
     {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
         .setLayoutCount = 1,
-        .pSetLayouts = &state->set_layout,
+        .pSetLayouts = &set_layout,
         .pushConstantRangeCount = 1,
         .pPushConstantRanges = &push_range,
     };
-    if (vkCreatePipelineLayout(device, &layout_info, nullptr, &state->pipeline_layout) != VK_SUCCESS)
+    if (vkCreatePipelineLayout(device, &layout_info, nullptr, &pipeline_layout) != VK_SUCCESS)
         return false;
 
     VkPipelineShaderStageCreateInfo stages[2] =
     {
-        { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = state->vertex, .pName = "main" },
-        { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = state->fragment, .pName = "main" },
+        { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vertex, .pName = "main" },
+        { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fragment, .pName = "main" },
     };
     VkPipelineVertexInputStateCreateInfo vertex_input = { .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
     VkPipelineInputAssemblyStateCreateInfo assembly =
@@ -2087,10 +2116,29 @@ bool generateTiledMipChain(VkDevice device, VkCommandBuffer cmd, VkImage image, 
         .pMultisampleState = &multisample,
         .pColorBlendState = &blending,
         .pDynamicState = &dynamic,
-        .layout = state->pipeline_layout,
+        .layout = pipeline_layout,
     };
-    if (vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipeline_info, nullptr, &state->pipeline) != VK_SUCCESS)
+    if (vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipeline_info, nullptr, &pipeline) != VK_SUCCESS)
         return false;
+
+    return true;
+}
+
+bool drawTextureMipChain(VkDevice device, VkCommandBuffer cmd, VkImage image, VkFormat format,
+    u32 width, u32 height, u32 levels, TextureMipChainKeep& keep,
+    VkImageView baseView, TextureMipmapMode mode)
+{
+    if (device == VK_NULL_HANDLE || format == VK_FORMAT_UNDEFINED)
+        return false;
+
+    auto state = std::move(keep.m);
+    if (!state || state->device != device || state->target != format)
+    {
+        state = std::make_unique<TextureMipChainKeep::State>();
+        state->device = device;
+        if (!state->createPipeline(format))
+            return false;
+    }
 
     const u32 set_count = levels - 1;
     VkDescriptorPoolSize pool_size = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, set_count };
@@ -2158,8 +2206,10 @@ bool generateTiledMipChain(VkDevice device, VkCommandBuffer cmd, VkImage image, 
     {
         const u32 dst_w = std::max(1u, src_w >> 1);
         const u32 dst_h = std::max(1u, src_h >> 1);
-        VkImageView src_view = make_view(level - 1);
-        VkImageView dst_view = make_view(level);
+        // With an external base view, the temporary image starts at half resolution.
+        const u32 dstLevel = baseView ? level - 1 : level;
+        VkImageView src_view = level == 1 ? (baseView ? baseView : make_view(0)) : state->views.back();
+        VkImageView dst_view = make_view(dstLevel);
         if (!src_view || !dst_view)
         {
             keep.m = std::move(state);
@@ -2183,7 +2233,7 @@ bool generateTiledMipChain(VkDevice device, VkCommandBuffer cmd, VkImage image, 
         };
         vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
 
-        barrier(level, 0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+        barrier(dstLevel, 0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
             VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
 
@@ -2210,14 +2260,14 @@ bool generateTiledMipChain(VkDevice device, VkCommandBuffer cmd, VkImage image, 
         vkCmdSetScissor(cmd, 0, 1, &scissor);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, state->pipeline);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, state->pipeline_layout, 0, 1, &sets[level - 1], 0, nullptr);
-        const int push[4] = { int(src_w), int(src_h), int(dst_w), int(dst_h) };
+        const int push[5] = { int(src_w), int(src_h), int(dst_w), int(dst_h), mode == TextureMipmapMode::Tile };
         vkCmdPushConstants(cmd, state->pipeline_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), push);
         vkCmdDraw(cmd, 3, 1, 0, 0);
         vkCmdEndRendering(cmd);
 
-        barrier(level, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+        barrier(dstLevel, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
 
         src_w = dst_w;
         src_h = dst_h;
@@ -2237,7 +2287,7 @@ bool generateTextureMipChain(VkDevice device, VkCommandBuffer cmd, VkImage image
         return true;
 
     if (mode == TextureMipmapMode::Tile)
-        return generateTiledMipChain(device, cmd, image, format, width, height, levels, keep);
+        return drawTextureMipChain(device, cmd, image, format, width, height, levels, keep, VK_NULL_HANDLE, mode);
 
     auto range = [] (u32 level, u32 count) -> VkImageSubresourceRange
     {

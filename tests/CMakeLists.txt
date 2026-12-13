@@ -38,6 +38,10 @@ if (IMAGE_FORMAT_KTX2)
     list(APPEND MANGO_TESTS ktx2_memory_test)
 endif ()
 
+if (TARGET mango-vulkan)
+    list(APPEND MANGO_TESTS vulkan_compress)
+endif ()
+
 if (TARGET mango-window)
     list(APPEND MANGO_TESTS eventloop)
 endif ()
@@ -101,3 +105,7 @@ file(COPY data DESTINATION ${CMAKE_CURRENT_BINARY_DIR})
 
 list(LENGTH MANGO_TESTS _mango_tests_count)
 message("    Added ${_mango_tests_count} tests.")
+
+if (TARGET vulkan_compress)
+    set_tests_properties(vulkan_compress PROPERTIES SKIP_RETURN_CODE 77)
+endif ()
