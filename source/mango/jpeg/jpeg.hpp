@@ -683,6 +683,9 @@ namespace mango::image::jpeg
         const u8* seekMarker(const u8* p, const u8* end) const;
         // Advance past 'count' RSTn markers (row-aligned DRI task scheduling).
         const u8* skipRestartMarkers(const u8* p, const u8* end, int count) const;
+        // After a scan: tolerate unread bit fill, but do not stop on in-scan RSTn
+        // (dense DRI makes ptr-12 land on a prior restart before EOI).
+        const u8* syncAfterScan(const u8* p, const u8* end) const;
         const u8* processSOS(const u8* p, const u8* end);
 
         void processSOI();

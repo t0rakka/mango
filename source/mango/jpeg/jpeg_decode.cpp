@@ -2471,11 +2471,9 @@ namespace mango::image::jpeg
             p = decodeState.buffer.ptr;
         }
 
-        // Progressive / multiscan Huffman often leaves the bit reader short of the
-        // next marker (padding / unread fill). Without a seek the parser treats
-        // entropy bytes as a marker and fails with "Incorrect JPEG data."
-        if (is_progressive || is_multiscan)
-            p = seekMarker(p, end);
+        // Sync past unread fill / in-scan RSTn to EOI or the next segment marker.
+        // (Baseline with dense DRI used to fail here via seekMarker(ptr-12).)
+        p = syncAfterScan(p, end);
 
         jpegPrintMemory(p);
 
@@ -3773,6 +3771,38 @@ namespace mango::image::jpeg
         return p;
     }
 
+    const u8* StreamDecoder::syncAfterScan(const u8* p, const u8* end) const
+    {
+        // Huffman often leaves the bit reader a few bytes short of / slightly into
+        // the next marker (unread fill bits). A small rewind + seek fixes that.
+        // With dense DRI (e.g. interval=4) that window can contain a prior RSTn —
+        // skip restart markers so we land on EOI / the next segment marker, not
+        // entropy bytes that the outer parser would treat as a bogus marker.
+        //
+        // Progressive scans can be shorter than the rewind window; landing back on
+        // the SOS we just finished would re-enter processSOS forever. Keep EOI
+        // found behind the origin (bitreader may have walked past it).
+        const u8* origin = p;
+        constexpr ptrdiff_t kRewind = 12;
+        const u8* start = (p >= m_memory.address + kRewind) ? p - kRewind : m_memory.address;
+
+        auto syncFrom = [&](const u8* from) -> const u8*
+        {
+            const u8* q = seekMarker(from, end);
+            while (q < end && isRestartMarker(q))
+            {
+                q += 2;
+                q = seekMarker(q, end);
+            }
+            return q;
+        };
+
+        p = syncFrom(start);
+        if (p < origin && !(p + 1 < end && p[0] == 0xff && p[1] == 0xd9))
+            p = syncFrom(origin);
+        return p;
+    }
+
     void StreamDecoder::decodeLossless()
     {
         int predictor = decodeState.spectral_start;
@@ -4187,8 +4217,7 @@ namespace mango::image::jpeg
             }
 
             queue.wait();
-            p = seekMarker(p - 12, decodeState.buffer.end);
-            decodeState.buffer.ptr = p;
+            decodeState.buffer.ptr = syncAfterScan(decodeState.buffer.ptr, decodeState.buffer.end);
             return;
         }
 
@@ -4267,8 +4296,7 @@ namespace mango::image::jpeg
             }
         }
 
-        const u8* p = seekMarker(decodeState.buffer.ptr - 12, decodeState.buffer.end);
-        decodeState.buffer.ptr = p;
+        decodeState.buffer.ptr = syncAfterScan(decodeState.buffer.ptr, decodeState.buffer.end);
     }
 
     void StreamDecoder::decodeSequentialST()
@@ -4387,8 +4415,7 @@ namespace mango::image::jpeg
             }
 
             // update parser pointer
-            const u8* p = seekMarker(decodeState.buffer.ptr - 12, decodeState.buffer.end);
-            decodeState.buffer.ptr = p;
+            decodeState.buffer.ptr = syncAfterScan(decodeState.buffer.ptr, decodeState.buffer.end);
         }
         else
         {
@@ -4431,8 +4458,7 @@ namespace mango::image::jpeg
             aligned_free(data);
 
             // update parser pointer
-            const u8* p = seekMarker(decodeState.buffer.ptr - 12, decodeState.buffer.end);
-            decodeState.buffer.ptr = p;
+            decodeState.buffer.ptr = syncAfterScan(decodeState.buffer.ptr, decodeState.buffer.end);
         }
     }
 
@@ -4626,8 +4652,7 @@ namespace mango::image::jpeg
             }
 
             // update parser pointer
-            const u8* p = seekMarker(decodeState.buffer.ptr - 12, decodeState.buffer.end);
-            decodeState.buffer.ptr = p;
+            decodeState.buffer.ptr = syncAfterScan(decodeState.buffer.ptr, decodeState.buffer.end);
         }
     }
 
