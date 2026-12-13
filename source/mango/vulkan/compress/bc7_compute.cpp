@@ -65,7 +65,7 @@ layout(push_constant) uniform Push {
     uint width;
     uint height;
     uint blocksX;
-    uint _pad;
+    uint uniformMetric; // mode 6; bc7f is always uniform
 } u;
 
 // Pixel i as 0..255 float4 (ArmorPaint/bc7enc convention).
@@ -287,10 +287,17 @@ void main()
             float dg = (float(r * 512 - lum) - pixCr) * 0.00390625;
             float db = (float(b * 512 - lum) - pixCb) * 0.00390625;
             float err = 512.0 * (dr * dr) + 103.0 * (dg * dg) + 18.0 * (db * db);
+            float alphaWeight = 128.0;
+            if (u.uniformMetric != 0u)
+            {
+                ivec3 d = ivec3(r, g, b) - ivec3(px, py, pz);
+                err = float(d.x * d.x + d.y * d.y + d.z * d.z);
+                alphaWeight = 1.0;
+            }
             if (hasAlpha)
             {
                 float da = float(interpolate(loA, hiA, j)) - pixA;
-                err += 128.0 * (da * da);
+                err += alphaWeight * (da * da);
             }
             if (err < bestErr)
             {
@@ -372,7 +379,7 @@ layout(push_constant) uniform Push {
     uint width;
     uint height;
     uint blocksX;
-    uint _pad;
+    uint uniformMetric; // mode 6; bc7f is always uniform
 } u;
 
 const uint candidateSectionBit[64] = uint[](
@@ -897,7 +904,7 @@ void main()
         u32 width;
         u32 height;
         u32 blocksX;
-        u32 _pad;
+        u32 uniformMetric;
     };
 
 } // namespace
@@ -1077,7 +1084,7 @@ void main()
     Bc7ComputeEncodeResult Bc7Compute::encodeFromImage(
         VkImage /*src_image*/, VkImageView src_view,
         u32 width, u32 height,
-        VkFormat bc_format, bool high,
+        VkFormat bc_format, bool high, bool uniform_metric,
         ImageAllocation* out_alloc, VkImageView* out_view,
         u8* out_blocks, u64 out_bytes)
     {
@@ -1151,7 +1158,7 @@ void main()
         };
         vkUpdateDescriptorSets(m_device, 2, writes, 0, nullptr);
 
-        PushConstants push { .width = width, .height = height, .blocksX = blocksX };
+        PushConstants push { .width = width, .height = height, .blocksX = blocksX, .uniformMetric = uniform_metric ? 1u : 0u };
 
         const u64 t0 = Time::us();
         VkResult submitted = submitOneTime([&](VkCommandBuffer cmd)

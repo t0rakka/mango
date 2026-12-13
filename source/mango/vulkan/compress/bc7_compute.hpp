@@ -50,10 +50,11 @@ namespace mango::vulkan
 
         // src: sampleable RGBA8 image in SHADER_READ_ONLY_OPTIMAL.
         // high: bc7f all modes; otherwise mode 6 only.
+        // uniform_metric: channels weigh alike (mode 6; bc7f always does).
         Bc7ComputeEncodeResult encodeFromImage(
             VkImage src_image, VkImageView src_view,
             u32 width, u32 height,
-            VkFormat bc_format, bool high,
+            VkFormat bc_format, bool high, bool uniform_metric,
             ImageAllocation* out_alloc, VkImageView* out_view,
             u8* out_blocks, u64 out_bytes);
 

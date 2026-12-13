@@ -924,6 +924,7 @@ namespace mango::vulkan
             ImageAllocation image;
             VkImageView view = VK_NULL_HANDLE;
             const int effort = refinePasses(req.effort);
+            const bool uniformMetric = req.metric == CompressMetric::Uniform;
             std::string error;
 
             auto failCodec = [&] (const std::string& message)
@@ -1138,7 +1139,7 @@ namespace mango::vulkan
                         return failCodec(error);
                     Bc6hComputeEncodeResult codec = bc6h.encodeFromImage(
                         encImage, encView, encW, encH,
-                        written, imageOut, viewOut, blockData, blockBytes);
+                        written, uniformMetric, imageOut, viewOut, blockData, blockBytes);
                     encoded = finish(codec);
                     break;
                 }
@@ -1149,7 +1150,7 @@ namespace mango::vulkan
                         return failCodec(error);
                     Bc7ComputeEncodeResult codec = bc7.encodeFromImage(
                         encImage, encView, encW, encH,
-                        written, req.effort == CompressEffort::High,
+                        written, req.effort == CompressEffort::High, uniformMetric,
                         imageOut, viewOut, blockData, blockBytes);
                     encoded = finish(codec);
                     break;
@@ -1161,7 +1162,7 @@ namespace mango::vulkan
                         return failCodec(error);
                     Etc2ComputeEncodeResult codec = etc2.encodeFromImage(
                         encImage, encView, encW, encH,
-                        written, imageOut, viewOut, blockData, blockBytes);
+                        written, uniformMetric, imageOut, viewOut, blockData, blockBytes);
                     encoded = finish(codec);
                     break;
                 }
@@ -1172,7 +1173,7 @@ namespace mango::vulkan
                         return failCodec(error);
                     Etc2A1ComputeEncodeResult codec = etc2a1.encodeFromImage(
                         encImage, encView, encW, encH,
-                        written, imageOut, viewOut, blockData, blockBytes);
+                        written, uniformMetric, imageOut, viewOut, blockData, blockBytes);
                     encoded = finish(codec);
                     break;
                 }
@@ -1183,7 +1184,7 @@ namespace mango::vulkan
                         return failCodec(error);
                     Etc2RgbaComputeEncodeResult codec = etc2rgba.encodeFromImage(
                         encImage, encView, encW, encH,
-                        written, imageOut, viewOut, blockData, blockBytes);
+                        written, uniformMetric, imageOut, viewOut, blockData, blockBytes);
                     encoded = finish(codec);
                     break;
                 }

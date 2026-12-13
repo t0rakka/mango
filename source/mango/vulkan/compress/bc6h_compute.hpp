@@ -52,7 +52,7 @@ namespace mango::vulkan
         Bc6hComputeEncodeResult encodeFromImage(
             VkImage src_image, VkImageView src_view,
             u32 width, u32 height,
-            VkFormat bc_format,
+            VkFormat bc_format, bool uniform_metric,
             ImageAllocation* out_alloc, VkImageView* out_view,
             u8* out_blocks, u64 out_bytes);
 

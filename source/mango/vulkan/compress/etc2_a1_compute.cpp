@@ -50,7 +50,10 @@ R"GLSL(
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 layout(binding = 0) uniform sampler2D uSrc;
 layout(std430, binding = 1) writeonly buffer Blocks { uvec2 blocks[]; };
-layout(push_constant) uniform Push { uint width; uint height; uint blocksX; uint _pad; } u;
+layout(push_constant) uniform Push { uint width; uint height; uint blocksX; uint uniformMetric; } u;
+
+// Perceptual 3:6:1, or every channel alike for data textures.
+ivec3 metricW(){ return u.uniformMetric != 0u ? ivec3(1) : ivec3(3,6,1); }
 
 const int kMod[32] = int[](
     2,8,-2,-8, 5,17,-5,-17, 9,29,-9,-29, 13,42,-13,-42,
@@ -80,7 +83,7 @@ float loadA(ivec2 base, int x, int y){
     return texelFetch(uSrc,p,0).a;
 }
 
-uint rgbErr(ivec3 a, ivec3 b){ ivec3 d=a-b; return uint(3*d.r*d.r+6*d.g*d.g+d.b*d.b); }
+uint rgbErr(ivec3 a, ivec3 b){ ivec3 d=a-b; ivec3 w=metricW(); return uint(w.r*d.r*d.r+w.g*d.g*d.g+w.b*d.b*d.b); }
 
 void averageSubblock(ivec2 base, bool flipped, int subBase, out ivec3 avg){
     int r=0,g=0,b=0;
@@ -113,9 +116,9 @@ uint chooseModifierA1(ivec3 baseColor, ivec3 pixel, bool transparent, bool opaqu
         int modifier;
         if(!opaqueBlock && (i==0 || i==2)) modifier=0;
         else modifier=kMod[table*4+i];
-        int dG=clamp255(baseColor.g+modifier)-pixel.g; uint score=uint(6*dG*dG); if(score>=bestScore) continue;
-        int dR=clamp255(baseColor.r+modifier)-pixel.r; score+=uint(3*dR*dR); if(score>=bestScore) continue;
-        int dB=clamp255(baseColor.b+modifier)-pixel.b; score+=uint(dB*dB);
+        int dG=clamp255(baseColor.g+modifier)-pixel.g; uint score=uint(metricW().g*dG*dG); if(score>=bestScore) continue;
+        int dR=clamp255(baseColor.r+modifier)-pixel.r; score+=uint(metricW().r*dR*dR); if(score>=bestScore) continue;
+        int dB=clamp255(baseColor.b+modifier)-pixel.b; score+=uint(metricW().b*dB*dB);
         if(score<bestScore){ bestScore=score; bestIndex=i; }
     }
     low|=(((uint(bestIndex)>>1)<<16)|(uint(bestIndex)&1u))<<uint(bitIndex);
@@ -197,7 +200,7 @@ void encodeTH(ivec3 pix[16], out uvec2 blk, out uint bestErr){
     bestErr=0xffffffffu;
     uint bb0=0u,bb1=0u,bb2=0u,bb3=0u,bb4=0u,bb5=0u,bb6=0u,bb7=0u;
     int iMin=0,iMax=0,lMin=9999,lMax=-1;
-    for(int i=0;i<16;++i){ int l=pix[i].r*3+pix[i].g*6+pix[i].b; if(l<lMin){lMin=l;iMin=i;} if(l>lMax){lMax=l;iMax=i;} }
+    for(int i=0;i<16;++i){ ivec3 w=metricW(); int l=pix[i].r*w.r+pix[i].g*w.g+pix[i].b*w.b; if(l<lMin){lMin=l;iMin=i;} if(l>lMax){lMax=l;iMax=i;} }
     int pairs[8]=int[](iMin,iMax,0,15,3,12,5,10);
     for(int pa=0;pa<4;++pa){
         ivec3 c1=reduce444(pix[pairs[pa*2]]); ivec3 c2=reduce444(pix[pairs[pa*2+1]]);
@@ -308,7 +311,7 @@ void main(){
         u32 width;
         u32 height;
         u32 blocksX;
-        u32 _pad;
+        u32 uniformMetric;
     };
 
 } // namespace
@@ -472,7 +475,7 @@ void main(){
     Etc2A1ComputeEncodeResult Etc2A1Compute::encodeFromImage(
         VkImage /*src_image*/, VkImageView src_view,
         u32 width, u32 height,
-        VkFormat bc_format,
+        VkFormat bc_format, bool uniform_metric,
         ImageAllocation* out_alloc, VkImageView* out_view,
         u8* out_blocks, u64 out_bytes)
     {
@@ -546,7 +549,7 @@ void main(){
         };
         vkUpdateDescriptorSets(m_device, 2, writes, 0, nullptr);
 
-        PushConstants push { .width = width, .height = height, .blocksX = blocksX };
+        PushConstants push { .width = width, .height = height, .blocksX = blocksX, .uniformMetric = uniform_metric ? 1u : 0u };
 
         const u64 t0 = Time::us();
         VkResult submitted = submitOneTime([&](VkCommandBuffer cmd)

@@ -27,6 +27,7 @@ namespace
         std::vector<std::string> files;
         std::string format;
         bool fast = true;
+        bool uniform = false;
         bool validate = false;
         bool cpu = false;
     };
@@ -252,6 +253,7 @@ protected:
     size_t m_formatIndex = 0;
     bool m_formatChosen = false;
     bool m_fast = false;
+    bool m_uniform = false;
     u64 m_generation = 0;
     TextureCompressor::Handle m_compressHandle = 0;
 
@@ -531,6 +533,7 @@ protected:
         CompressRequest request;
         request.format = format;
         request.effort = m_fast ? CompressEffort::Fast : CompressEffort::High;
+        request.metric = m_uniform ? CompressMetric::Uniform : CompressMetric::Perceptual;
         request.width = m_source.info.width;
         request.height = m_source.info.height;
         request.source = m_source.image.image;
@@ -632,7 +635,7 @@ protected:
             return;
         }
 
-        const char* effort = m_fast ? "fast" : "high";
+        const std::string effort = fmt::format("{} {}", m_fast ? "fast" : "high", m_uniform ? "uniform" : "perceptual");
         std::string format = std::string(getString(result.format));
         if (result.format != result.requested)
             format += fmt::format(" (asked {})", getString(result.requested));
@@ -758,6 +761,7 @@ public:
         : VulkanWindow(context, 1280, 800, 0, &config)
         , m_args(args)
         , m_fast(args.fast)
+        , m_uniform(args.uniform)
     {
     }
 
@@ -823,6 +827,7 @@ public:
         printLine("swapchain : {} | {} ({})", getString(surface.format), getString(surface.colorSpace),
             isHDR(surface) ? "HDR" : "SDR");
         printLine("effort    : {}", m_fast ? "fast" : "high");
+        printLine("metric    : {}", m_uniform ? "uniform" : "perceptual");
 
         m_formats = m_compressor->renderFormats();
         printLine("render    : {}", m_formats.size());
@@ -894,6 +899,10 @@ public:
                 m_fast = !m_fast;
                 compressCurrent();
                 break;
+            case KEYCODE_M:
+                m_uniform = !m_uniform;
+                compressCurrent();
+                break;
             case KEYCODE_PAGE_UP:
                 request(m_index + count - 1);
                 break;
@@ -912,6 +921,7 @@ int mangoMain(const mango::CommandLine& commands)
     commands.usage("[options] file [file ...]");
     commands.flag("--fast", "ASTC niepp 4x4; other formats use no refine (default)", [&] { args.fast = true; });
     commands.flag("--high", "ASTC arm at effort 0; BC7 all modes; other formats refine once", [&] { args.fast = false; });
+    commands.flag("--uniform", "weigh channels alike (data textures); default perceptual", [&] { args.uniform = true; });
     commands.flag("--validate", "enable Khronos validation layer", [&] { args.validate = true; });
     commands.flag("--cpu", "decode on the CPU path", [&] { args.cpu = true; });
     commands.option("--format", "auto, bc1, bc1a, bc3, bc4, bc5, bc6h, bc7, etc2, etc2a, eac, eacrg, astc4, astc5, astc6, astc8, astc10, astc12",
@@ -923,7 +933,7 @@ int mangoMain(const mango::CommandLine& commands)
     if (args.files.empty())
     {
         printLine("usage: compress [--high] [--format name] file [file ...]");
-        printLine("  keys: left/right = format, E = fast/high, space/R = recompress, page up/down = file");
+        printLine("  keys: left/right = format, E = fast/high, M = perceptual/uniform, space/R = recompress, page up/down = file");
         printLine("        1/2 = nearest/linear, F = fullscreen, Esc = quit");
         return 1;
     }

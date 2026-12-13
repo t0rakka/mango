@@ -57,6 +57,16 @@ namespace mango::vulkan
         High, // ASTC: arm, effort 0, the requested footprint, RGB only; BC7: bc7f all modes
     };
 
+    // How encoders weigh channel errors. Perceptual suits color images.
+    // Uniform treats each channel as independent data: normal maps, packed
+    // roughness / metalness / occlusion. Affects BC6H, BC7 Fast and ETC1/ETC2;
+    // the others (BC1-BC5, BC7 High, EAC, ASTC) are uniform already.
+    enum class CompressMetric
+    {
+        Perceptual,
+        Uniform,
+    };
+
     // Where the compressed blocks go.
     enum class CompressOutput
     {
@@ -68,6 +78,7 @@ namespace mango::vulkan
     {
         VkFormat format = VK_FORMAT_UNDEFINED;
         CompressEffort effort = CompressEffort::High;
+        CompressMetric metric = CompressMetric::Perceptual;
         CompressOutput output = CompressOutput::Image;
         u32 width = 0;
         u32 height = 0;

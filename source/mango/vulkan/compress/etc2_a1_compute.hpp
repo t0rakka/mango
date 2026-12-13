@@ -51,7 +51,7 @@ namespace mango::vulkan
         Etc2A1ComputeEncodeResult encodeFromImage(
             VkImage src_image, VkImageView src_view,
             u32 width, u32 height,
-            VkFormat etc_format,
+            VkFormat etc_format, bool uniform_metric,
             ImageAllocation* out_alloc, VkImageView* out_view,
             u8* out_blocks, u64 out_bytes);
 

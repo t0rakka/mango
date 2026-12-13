@@ -51,7 +51,10 @@ R"GLSL(
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 layout(binding = 0) uniform sampler2D uSrc;
 layout(std430, binding = 1) writeonly buffer Blocks { uvec4 blocks[]; };
-layout(push_constant) uniform Push { uint width; uint height; uint blocksX; uint _pad; } u;
+layout(push_constant) uniform Push { uint width; uint height; uint blocksX; uint uniformMetric; } u;
+
+// Perceptual 3:6:1, or every channel alike for data textures.
+ivec3 metricW(){ return u.uniformMetric != 0u ? ivec3(1) : ivec3(3,6,1); }
 
 const int kAMod[16][8] = {
     {-3,-6,-9,-15,2,5,8,14},{-3,-7,-10,-13,2,6,9,12},
@@ -160,9 +163,9 @@ void averageSubblock(ivec2 base,bool flipped,int subBase,out ivec3 avg){
 uint chooseModifier(ivec3 baseColor,ivec3 pixel,inout uint low,int bitIndex,int table){
     uint bestScore=0xffffffffu; int bestIndex=0;
     for(int i=0;i<4;++i){ int modifier=kMod[table*4+i];
-        int dG=clamp255(baseColor.g+modifier)-pixel.g; uint score=uint(6*dG*dG); if(score>=bestScore) continue;
-        int dR=clamp255(baseColor.r+modifier)-pixel.r; score+=uint(3*dR*dR); if(score>=bestScore) continue;
-        int dB=clamp255(baseColor.b+modifier)-pixel.b; score+=uint(dB*dB);
+        int dG=clamp255(baseColor.g+modifier)-pixel.g; uint score=uint(metricW().g*dG*dG); if(score>=bestScore) continue;
+        int dR=clamp255(baseColor.r+modifier)-pixel.r; score+=uint(metricW().r*dR*dR); if(score>=bestScore) continue;
+        int dB=clamp255(baseColor.b+modifier)-pixel.b; score+=uint(metricW().b*dB*dB);
         if(score<bestScore){bestScore=score;bestIndex=i;} }
     low|=(((uint(bestIndex)>>1)<<16)|(uint(bestIndex)&1u))<<uint(bitIndex); return bestScore;
 }
@@ -227,7 +230,7 @@ void main(){
         u32 width;
         u32 height;
         u32 blocksX;
-        u32 _pad;
+        u32 uniformMetric;
     };
 
 } // namespace
@@ -391,7 +394,7 @@ void main(){
     Etc2RgbaComputeEncodeResult Etc2RgbaCompute::encodeFromImage(
         VkImage /*src_image*/, VkImageView src_view,
         u32 width, u32 height,
-        VkFormat bc_format,
+        VkFormat bc_format, bool uniform_metric,
         ImageAllocation* out_alloc, VkImageView* out_view,
         u8* out_blocks, u64 out_bytes)
     {
@@ -465,7 +468,7 @@ void main(){
         };
         vkUpdateDescriptorSets(m_device, 2, writes, 0, nullptr);
 
-        PushConstants push { .width = width, .height = height, .blocksX = blocksX };
+        PushConstants push { .width = width, .height = height, .blocksX = blocksX, .uniformMetric = uniform_metric ? 1u : 0u };
 
         const u64 t0 = Time::us();
         VkResult submitted = submitOneTime([&](VkCommandBuffer cmd)

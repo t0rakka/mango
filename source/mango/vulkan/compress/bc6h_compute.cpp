@@ -53,7 +53,7 @@ layout(push_constant) uniform Push {
     uint width;
     uint height;
     uint blocksX;
-    uint _pad;
+    uint uniformMetric;
 } pc;
 
 // Adapted from Knarkowicz GPURealTimeBC6H (dual PD/MIT) — unsigned mode 11.
@@ -82,7 +82,7 @@ float CalcMSLE(vec3 a, vec3 b)
  vec3 deltaSq = delta * delta;
 
 
- vec3 luminanceWeights = vec3(0.299f, 0.587f, 0.114f);
+ vec3 luminanceWeights = pc.uniformMetric != 0u ? vec3(1.0 / 3.0) : vec3(0.299f, 0.587f, 0.114f);
  deltaSq *= luminanceWeights;
 
 
@@ -358,7 +358,7 @@ void main()
         u32 width;
         u32 height;
         u32 blocksX;
-        u32 _pad;
+        u32 uniformMetric;
     };
 
 } // namespace
@@ -522,7 +522,7 @@ void main()
     Bc6hComputeEncodeResult Bc6hCompute::encodeFromImage(
         VkImage /*src_image*/, VkImageView src_view,
         u32 width, u32 height,
-        VkFormat bc_format,
+        VkFormat bc_format, bool uniform_metric,
         ImageAllocation* out_alloc, VkImageView* out_view,
         u8* out_blocks, u64 out_bytes)
     {
@@ -596,7 +596,7 @@ void main()
         };
         vkUpdateDescriptorSets(m_device, 2, writes, 0, nullptr);
 
-        PushConstants push { .width = width, .height = height, .blocksX = blocksX };
+        PushConstants push { .width = width, .height = height, .blocksX = blocksX, .uniformMetric = uniform_metric ? 1u : 0u };
 
         const u64 t0 = Time::us();
         VkResult submitted = submitOneTime([&](VkCommandBuffer cmd)
