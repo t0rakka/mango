@@ -49,10 +49,11 @@ namespace mango::vulkan
         bool ready() const { return m_pipeline != VK_NULL_HANDLE; }
 
         // src: sampleable RGBA8 image in SHADER_READ_ONLY_OPTIMAL.
+        // high: bc7f all modes; otherwise mode 6 only.
         Bc7ComputeEncodeResult encodeFromImage(
             VkImage src_image, VkImageView src_view,
             u32 width, u32 height,
-            VkFormat bc_format,
+            VkFormat bc_format, bool high,
             ImageAllocation* out_alloc, VkImageView* out_view,
             u8* out_blocks, u64 out_bytes);
 
@@ -64,9 +65,11 @@ namespace mango::vulkan
         Allocator* m_allocator = nullptr;
 
         VkShaderModule m_shader = VK_NULL_HANDLE;
+        VkShaderModule m_shader_high = VK_NULL_HANDLE;
         VkDescriptorSetLayout m_set_layout = VK_NULL_HANDLE;
         VkPipelineLayout m_pipeline_layout = VK_NULL_HANDLE;
         VkPipeline m_pipeline = VK_NULL_HANDLE;
+        VkPipeline m_pipeline_high = VK_NULL_HANDLE;
         VkDescriptorPool m_desc_pool = VK_NULL_HANDLE;
         VkSampler m_sampler = VK_NULL_HANDLE;
 

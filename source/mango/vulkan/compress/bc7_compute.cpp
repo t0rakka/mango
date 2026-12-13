@@ -16,8 +16,11 @@
     MIT or public domain, his choice and therefore ours. ArmorPaint carried
     the mode-6 path onto the GPU (gpu_bc7.shader, zlib-style: do not pretend
     you wrote the original). This file is that path, rewritten as a Vulkan
-    compute shader for the mango compressor. The other seven modes are a
-    different project.
+    compute shader for the mango compressor.
+
+    High effort uses all eight modes: Basis Universal bc7f (Apache-2.0,
+    Binomial LLC) by way of Shader.jp's HLSL port (MIT),
+    https://github.com/shaderjp/BC7AnalyticalEncoder
 */
 
 #include "bc7_compute.hpp"
@@ -340,6 +343,555 @@ void main()
 )GLSL"
     ;
 
+    static const char* kBc7fSource =
+R"GLSL(
+#version 450
+/*
+    BC7 all-mode analytical compute encoder (High effort).
+
+    GLSL port of the Shader.jp HLSL adaptation (MIT) of Basis Universal bc7f
+    (Apache-2.0, Copyright 2016-2026 Binomial LLC):
+        https://github.com/shaderjp/BC7AnalyticalEncoder
+        https://github.com/BinomialLLC/basis_universal
+    Partition tables from Microsoft DirectXTex BC7Encode.hlsl (MIT).
+
+    One thread per 4x4 block. Block statistics predict the error of every
+    mode; the two best candidates are fitted and the lower SSE is kept.
+    PARTIAL 0 fits only the predicted winner.
+*/
+#define PARTIAL 1
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(binding = 0) uniform sampler2D uSrc;
+layout(std430, binding = 1) writeonly buffer Blocks {
+    uvec4 blocks[];
+};
+
+layout(push_constant) uniform Push {
+    uint width;
+    uint height;
+    uint blocksX;
+    uint _pad;
+} u;
+
+const uint candidateSectionBit[64] = uint[](
+    0xCCCCu, 0x8888u, 0xEEEEu, 0xECC8u, 0xC880u, 0xFEECu, 0xFEC8u, 0xEC80u,
+    0xC800u, 0xFFECu, 0xFE80u, 0xE800u, 0xFFE8u, 0xFF00u, 0xFFF0u, 0xF000u,
+    0xF710u, 0x008Eu, 0x7100u, 0x08CEu, 0x008Cu, 0x7310u, 0x3100u, 0x8CCEu,
+    0x088Cu, 0x3110u, 0x6666u, 0x366Cu, 0x17E8u, 0x0FF0u, 0x718Eu, 0x399Cu,
+    0xAAAAu, 0xF0F0u, 0x5A5Au, 0x33CCu, 0x3C3Cu, 0x55AAu, 0x9696u, 0xA55Au,
+    0x73CEu, 0x13C8u, 0x324Cu, 0x3BDCu, 0x6996u, 0xC33Cu, 0x9966u, 0x0660u,
+    0x0272u, 0x04E4u, 0x4E40u, 0x2720u, 0xC936u, 0x936Cu, 0x39C6u, 0x639Cu,
+    0x9336u, 0x9CC6u, 0x817Eu, 0xE718u, 0xCCF0u, 0x0FCCu, 0x7744u, 0xEE22u);
+
+const uint candidateSectionBit2[64] = uint[](
+    0xAA685050u, 0x6A5A5040u, 0x5A5A4200u, 0x5450A0A8u, 0xA5A50000u, 0xA0A05050u, 0x5555A0A0u, 0x5A5A5050u,
+    0xAA550000u, 0xAA555500u, 0xAAAA5500u, 0x90909090u, 0x94949494u, 0xA4A4A4A4u, 0xA9A59450u, 0x2A0A4250u,
+    0xA5945040u, 0x0A425054u, 0xA5A5A500u, 0x55A0A0A0u, 0xA8A85454u, 0x6A6A4040u, 0xA4A45000u, 0x1A1A0500u,
+    0x0050A4A4u, 0xAAA59090u, 0x14696914u, 0x69691400u, 0xA08585A0u, 0xAA821414u, 0x50A4A450u, 0x6A5A0200u,
+    0xA9A58000u, 0x5090A0A8u, 0xA8A09050u, 0x24242424u, 0x00AA5500u, 0x24924924u, 0x24499224u, 0x50A50A50u,
+    0x500AA550u, 0xAAAA4444u, 0x66660000u, 0xA5A0A5A0u, 0x50A050A0u, 0x69286928u, 0x44AAAA44u, 0x66666600u,
+    0xAA444444u, 0x54A854A8u, 0x95809580u, 0x96969600u, 0xA85454A8u, 0x80959580u, 0xAA141414u, 0x96960000u,
+    0xAAAA1414u, 0xA05050A0u, 0xA0A5A5A0u, 0x96000000u, 0x40804080u, 0xA9A8A9A8u, 0xAAAAAA44u, 0x2A4A5254u);
+
+// Anchor of subset 1 (2 subsets, partitions 0..63) and subsets 1, 2
+// (3 subsets, partitions 64..127).
+const uvec2 candidateFixUpIndex1D[128] = uvec2[](
+    uvec2(15, 0), uvec2(15, 0), uvec2(15, 0), uvec2(15, 0), uvec2(15, 0), uvec2(15, 0), uvec2(15, 0), uvec2(15, 0),
+    uvec2(15, 0), uvec2(15, 0), uvec2(15, 0), uvec2(15, 0), uvec2(15, 0), uvec2(15, 0), uvec2(15, 0), uvec2(15, 0),
+    uvec2(15, 0), uvec2( 2, 0), uvec2( 8, 0), uvec2( 2, 0), uvec2( 2, 0), uvec2( 8, 0), uvec2( 8, 0), uvec2(15, 0),
+    uvec2( 2, 0), uvec2( 8, 0), uvec2( 2, 0), uvec2( 2, 0), uvec2( 8, 0), uvec2( 8, 0), uvec2( 2, 0), uvec2( 2, 0),
+    uvec2(15, 0), uvec2(15, 0), uvec2( 6, 0), uvec2( 8, 0), uvec2( 2, 0), uvec2( 8, 0), uvec2(15, 0), uvec2(15, 0),
+    uvec2( 2, 0), uvec2( 8, 0), uvec2( 2, 0), uvec2( 2, 0), uvec2( 2, 0), uvec2(15, 0), uvec2(15, 0), uvec2( 6, 0),
+    uvec2( 6, 0), uvec2( 2, 0), uvec2( 6, 0), uvec2( 8, 0), uvec2(15, 0), uvec2(15, 0), uvec2( 2, 0), uvec2( 2, 0),
+    uvec2(15, 0), uvec2(15, 0), uvec2(15, 0), uvec2(15, 0), uvec2(15, 0), uvec2( 2, 0), uvec2( 2, 0), uvec2(15, 0),
+    uvec2( 3,15), uvec2( 3, 8), uvec2(15, 8), uvec2(15, 3), uvec2( 8,15), uvec2( 3,15), uvec2(15, 3), uvec2(15, 8),
+    uvec2( 8,15), uvec2( 8,15), uvec2( 6,15), uvec2( 6,15), uvec2( 6,15), uvec2( 5,15), uvec2( 3,15), uvec2( 3, 8),
+    uvec2( 3,15), uvec2( 3, 8), uvec2( 8,15), uvec2(15, 3), uvec2( 3,15), uvec2( 3, 8), uvec2( 6,15), uvec2(10, 8),
+    uvec2( 5, 3), uvec2( 8,15), uvec2( 8, 6), uvec2( 6,10), uvec2( 8,15), uvec2( 5,15), uvec2(15,10), uvec2(15, 8),
+    uvec2( 8,15), uvec2(15, 3), uvec2( 3,15), uvec2( 5,10), uvec2( 6,10), uvec2(10, 8), uvec2( 8, 9), uvec2(15,10),
+    uvec2(15, 6), uvec2( 3,15), uvec2(15, 8), uvec2( 5,15), uvec2(15, 3), uvec2(15, 6), uvec2(15, 6), uvec2(15, 8),
+    uvec2( 3,15), uvec2(15, 3), uvec2( 5,15), uvec2( 5,15), uvec2( 5,15), uvec2( 8,15), uvec2( 5,15), uvec2(10,15),
+    uvec2( 5,15), uvec2(10,15), uvec2( 8,15), uvec2(13,15), uvec2(15, 3), uvec2(12,15), uvec2( 3,15), uvec2( 3, 8));
+
+const uint nsub[8]    = uint[](3u, 2u, 3u, 2u, 1u, 1u, 1u, 2u);
+const uint pwidth[8]  = uint[](4u, 6u, 6u, 6u, 0u, 0u, 0u, 6u);
+const uint rgbbits[8] = uint[](4u, 6u, 5u, 7u, 5u, 7u, 7u, 5u);
+const uint abits[8]   = uint[](0u, 0u, 0u, 0u, 6u, 8u, 7u, 5u);
+const uint ibits[8]   = uint[](3u, 3u, 2u, 2u, 2u, 2u, 4u, 2u);
+const uint hasp[8]    = uint[](1u, 1u, 0u, 1u, 0u, 0u, 1u, 1u);
+const uint weights[28] = uint[](
+    0u, 21u, 43u, 64u,
+    0u, 9u, 18u, 27u, 37u, 46u, 55u, 64u,
+    0u, 4u, 9u, 13u, 17u, 21u, 26u, 30u, 34u, 38u, 43u, 47u, 51u, 55u, 60u, 64u);
+
+uint subsetAt(uint n, uint p, uint i)
+{
+    if (n == 1u)
+        return 0u;
+    if (n == 2u)
+        return (candidateSectionBit[p] >> i) & 1u;
+    return (candidateSectionBit2[p] >> (2u * i)) & 3u;
+}
+
+uint anchor(uint n, uint p, uint s)
+{
+    if (s == 0u)
+        return 0u;
+    return candidateFixUpIndex1D[p + (n == 3u ? 64u : 0u)][s - 1u];
+}
+
+vec4 px[16];
+
+float max4(vec4 x) { return max(max(x.x, x.y), max(x.z, x.w)); }
+float sum4(vec4 x) { return dot(x, vec4(1.0)); }
+
+vec4 rotateChannel(vec4 x, uint r)
+{
+    if (r == 1u) return x.wyzx;
+    if (r == 2u) return x.xwzy;
+    if (r == 3u) return x.xywz;
+    return x;
+}
+
+// Rows of the symmetric covariance matrix.
+vec4 mulC(mat4 C, vec4 v)
+{
+    return vec4(dot(C[0], v), dot(C[1], v), dot(C[2], v), dot(C[3], v));
+}
+
+struct Stats
+{
+    vec4 mean, lo, hi, axis, var;
+    vec4 corr;
+    float residual, n;
+};
+
+// Unnormalized covariance. Start from the highest-energy row, two power steps.
+Stats moments(uint n, uint p, uint s, uint rot, bool dual)
+{
+    Stats a;
+    a.mean = vec4(0.0);
+    a.lo = vec4(255.0);
+    a.hi = vec4(0.0);
+    a.var = vec4(0.0);
+    a.corr = vec4(0.0);
+    a.n = 0.0;
+    mat4 C = mat4(0.0);
+    for (uint i = 0u; i < 16u; ++i)
+    {
+        vec4 x = rotateChannel(px[i], rot);
+        if (subsetAt(n, p, i) == s)
+        {
+            a.n += 1.0;
+            a.mean += x;
+            a.lo = min(a.lo, x);
+            a.hi = max(a.hi, x);
+            for (int k = 0; k < 4; ++k)
+                C[k] += x[k] * x;
+        }
+    }
+    a.mean /= max(1.0, a.n);
+    for (int k = 0; k < 4; ++k)
+    {
+        C[k] -= a.mean[k] * a.mean * a.n;
+        a.var[k] = max(C[k][k], 0.0);
+    }
+    vec4 scale = inversesqrt(max(vec4(1.0), a.var));
+    for (int k = 0; k < 4; ++k)
+        a.corr[k] = sum4(abs(C[k] * scale[k] * scale)) - min(1.0, a.var[k]);
+    if (dual)
+    {
+        C[3] = vec4(0.0);
+        C[0].w = 0.0;
+        C[1].w = 0.0;
+        C[2].w = 0.0;
+        a.var.w = 0.0;
+    }
+    vec4 v = C[0];
+    float peak = a.var.x;
+    for (int k = 1; k < 4; ++k)
+    {
+        if (a.var[k] > peak)
+        {
+            v = C[k];
+            peak = a.var[k];
+        }
+    }
+    for (int j = 0; j < 2; ++j)
+        v = mulC(C, v / max(max4(abs(v)), 1.0));
+    a.axis = dot(v, v) > 1e-10 ? normalize(v) : vec4(1.0, 0.0, 0.0, 0.0);
+    a.residual = max(0.0, sum4(a.var) - dot(a.axis, mulC(C, a.axis)));
+    return a;
+}
+
+// analytical_quant_est_sse(): endpoint noise plus selector noise scaled by squared span.
+float quant(float levels, float N, float channels, float span2, float discount)
+{
+    float blend = (2.0 * N - 1.0) / (3.0 * (N - 1.0));
+    float ep = 255.0 / (levels - 1.0);
+    float endpoint = levels == 256.0 ? 0.0 : ep * ep * blend * channels * discount;
+    return (endpoint + span2 / ((N - 1.0) * (N - 1.0))) / 12.0;
+}
+
+float predict(Stats a, uint m, uint sel)
+{
+    vec4 span = a.hi - a.lo;
+    bool dp = m == 4u || m == 5u;
+    bool alpha = (m == 6u || m == 7u) && a.lo.a < 255.0;
+    float discount = m == 1u ? 0.85 : ((m == 0u || m == 3u || m == 7u) ? 0.95 : 1.0);
+    float q = quant(float(1u << rgbbits[m]), float(1u << (ibits[m] + sel)), alpha ? 4.0 : 3.0,
+                    dot(span.rgb, span.rgb) + (alpha ? span.a * span.a : 0.0), discount);
+    if (dp)
+        q += quant(float(1u << abits[m]), (m == 4u && sel == 0u) ? 8.0 : 4.0, 1.0, span.a * span.a, 1.0);
+    return a.residual + a.n * q;
+}
+
+struct Choice
+{
+    uint mode, part, rot, sel;
+    float err;
+};
+
+void offer(inout Choice best, inout Choice next, uint m, uint p, uint rot, uint sel, float e)
+{
+    Choice c = Choice(m, p, rot, sel, e);
+    if (e < best.err)
+    {
+        next = best;
+        best = c;
+    }
+    else if (e < next.err)
+        next = c;
+}
+
+// 2 subsets: distance to a binary template. 3 subsets: minimize mismatch over label permutations.
+uvec3 partitions(Stats a, bool three)
+{
+    uint pos = 0u, l = 0u, h = 0u;
+    float threshold = 0.42 * sqrt(max(0.0, (sum4(a.var) - a.residual) / 16.0));
+    for (uint i = 0u; i < 16u; ++i)
+    {
+        float t = dot(px[i] - a.mean, a.axis);
+        pos |= uint(t > 0.0) << i;
+        l |= uint(t < -threshold) << (i * 2u);
+        h |= uint(t > threshold) << (i * 2u);
+    }
+    uint mid = 0x55555555u ^ (l | h);
+    uvec3 best = uvec3(0xffffffffu);
+    for (uint p = 0u; p < 64u; ++p)
+    {
+        uint d = uint(bitCount(candidateSectionBit[p] ^ pos));
+        best.x = min(best.x, min(d, 16u - d) * 256u + p);
+        if (three)
+        {
+            uint bits = candidateSectionBit2[p];
+            uint y = bits & 0x55555555u;
+            uint z = (bits >> 1) & 0x55555555u;
+            uint x = 0x55555555u ^ (y | z);
+            int correct = max(max(bitCount((x & l) | (y & mid) | (z & h)), bitCount((x & l) | (z & mid) | (y & h))),
+                          max(max(bitCount((y & l) | (x & mid) | (z & h)), bitCount((y & l) | (z & mid) | (x & h))),
+                              max(bitCount((z & l) | (x & mid) | (y & h)), bitCount((z & l) | (y & mid) | (x & h)))));
+            best.z = min(best.z, uint(16 - correct) * 256u + p);
+            if (p < 16u)
+                best.y = best.z;
+        }
+    }
+    return best & 63u;
+}
+
+void selectModes(out Choice best, out Choice next)
+{
+    Stats a = moments(1u, 0u, 0u, 0u, false);
+    bool alpha = a.lo.a < 255.0;
+    best = Choice(0u, 0u, 0u, 0u, 1e30);
+    next = best;
+    offer(best, next, 6u, 0u, 0u, 0u, predict(a, 6u, 0u));
+    float energy = max4(a.var);
+    if (energy < (alpha ? 32.0 : 320.0))
+        return;
+    bool three = !alpha && energy >= 8000.0;
+    if (energy >= 1600.0 && a.residual > max(16.0, 0.004 * sum4(a.var)))
+    {
+        uvec3 pats = partitions(a, three);
+        vec2 score = vec2(0.0);
+        for (uint s = 0u; s < 2u; ++s)
+        {
+            Stats b = moments(2u, pats.x, s, 0u, false);
+            score += vec2(predict(b, alpha ? 7u : 1u, 0u), predict(b, 3u, 0u));
+        }
+        offer(best, next, alpha ? 7u : 1u, pats.x, 0u, 0u, score.x);
+        if (!alpha)
+            offer(best, next, 3u, pats.x, 0u, 0u, score.y);
+        if (three)
+        {
+            vec2 e = vec2(0.0);
+            for (uint s = 0u; s < 3u; ++s)
+            {
+                Stats b = moments(3u, pats.y, s, 0u, false);
+                e.x += predict(b, 0u, 0u);
+                if (pats.z != pats.y)
+                    b = moments(3u, pats.z, s, 0u, false);
+                e.y += predict(b, 2u, 0u);
+            }
+            offer(best, next, 0u, pats.y, 0u, 0u, e.x);
+            offer(best, next, 2u, pats.z, 0u, 0u, e.y);
+        }
+    }
+    // Separate the least correlated varying component.
+    float weak = 100.0;
+    uint r = 0u;
+    for (uint k = 0u; k < 4u; ++k)
+    {
+        if (a.var[k] >= 16.0 && a.corr[k] < weak)
+        {
+            weak = a.corr[k];
+            r = (k + 1u) % 4u;
+        }
+    }
+    if (weak < (alpha ? 2.985 : 1.7))
+    {
+        Stats b = moments(1u, 0u, 0u, r, true);
+        offer(best, next, 4u, 0u, r, 0u, predict(b, 4u, 0u));
+        offer(best, next, 4u, 0u, r, 1u, predict(b, 4u, 1u));
+        offer(best, next, 5u, 0u, r, 0u, predict(b, 5u, 0u));
+    }
+}
+
+void put(inout uvec4 data, inout uint offset, uint value, uint bits)
+{
+    if (bits == 0u)
+        return;
+    uint w = offset >> 5;
+    uint sh = offset & 31u;
+    value &= (1u << bits) - 1u;
+    data[w] |= value << sh;
+    if (sh + bits > 32u)
+        data[(w + 1u) & 3u] |= value >> (32u - sh);
+    offset += bits;
+}
+
+uvec4 expandColor(uvec4 q, uvec4 bits)
+{
+    uvec4 hi = q << (uvec4(8u) - bits);
+    return hi | (hi >> bits);
+}
+
+uvec4 rounded(vec4 ep, uvec4 bits, uint pb, uint parity)
+{
+    vec4 v = clamp(ep / 255.0, 0.0, 1.0) * vec4((uvec4(1u) << bits) - 1u);
+    vec4 q = floor((v - float(parity)) / float(1u + pb) + 0.5);
+    return uvec4(clamp(q, vec4(0.0), vec4((uvec4(1u) << (bits - pb)) - 1u)));
+}
+
+uint selector(float t, uint bits) { return uint(clamp(t, 0.0, 1.0) * float((1u << bits) - 1u) + 0.5); }
+uint weight(uint i, uint bits) { return weights[(1u << bits) - 4u + i]; }
+
+vec4 interpolate(vec4 lo, vec4 hi, uint w)
+{
+    float fw = float(w);
+    return floor((lo * (64.0 - fw) + hi * fw + 32.0) / 64.0);
+}
+
+// Index with the lowest decoded error over the masked channels.
+uint bestIndex(vec4 x, vec4 lo, vec4 hi, uint bits, vec4 mask, out float error)
+{
+    uint best = 0u;
+    error = 1e30;
+    for (uint i = 0u; i < (1u << bits); ++i)
+    {
+        vec4 d = (interpolate(lo, hi, weight(i, bits)) - x) * mask;
+        float e = dot(d, d);
+        if (e < error)
+        {
+            error = e;
+            best = i;
+        }
+    }
+    return best;
+}
+
+// Fit endpoints only after the mode decision. Correct the anchor by reversing each affected ramp.
+uvec4 encodeBlock(Choice c, out float sse)
+{
+    uint m = c.mode, n = nsub[m], p = c.part, rb = rgbbits[m], ab = abits[m], pb = hasp[m];
+    uint ib = ibits[m], jb = m == 4u ? 3u : 2u;
+    uint cb = c.sel != 0u ? jb : ib;
+    uint db = c.sel != 0u ? ib : jb;
+    bool dp = m == 4u || m == 5u;
+    uvec4 bits = uvec4(rb, rb, rb, ab != 0u ? ab : rb) + pb;
+    vec4 mask = vec4(1.0, 1.0, 1.0, (dp || ab == 0u) ? 0.0 : 1.0);
+    uvec4 endpoints[6];
+    uint parity[6];
+    uint idx[16], idxA[16];
+    sse = 0.0;
+    for (uint s = 0u; s < n; ++s)
+    {
+        Stats a = moments(n, p, s, c.rot, dp);
+        vec4 axis = a.axis * mask;
+        float low = 1e10, high = -1e10;
+        for (uint i = 0u; i < 16u; ++i)
+        {
+            if (subsetAt(n, p, i) == s)
+            {
+                float t = dot(rotateChannel(px[i], c.rot) - a.mean, axis);
+                low = min(low, t);
+                high = max(high, t);
+            }
+        }
+        vec4 left = a.mean + low * axis;
+        vec4 right = a.mean + high * axis;
+
+        // One least-squares solve with fixed indices.
+        float sum = 0.0, sum2 = 0.0;
+        vec4 sumX = vec4(0.0);
+        for (uint i = 0u; i < 16u; ++i)
+        {
+            if (subsetAt(n, p, i) == s)
+            {
+                vec4 x = rotateChannel(px[i], c.rot);
+                float t = (dot(x - a.mean, axis) - low) / max(high - low, 1e-5);
+                float w = float(weight(selector(t, cb), cb)) / 64.0;
+                sum += w;
+                sum2 += w * w;
+                sumX += x * w;
+            }
+        }
+        float det = sum2 - sum * sum / a.n;
+        if (det > 1e-5)
+        {
+            vec4 slope = (sumX - a.mean * sum) / det;
+            left = a.mean - slope * (sum / a.n);
+            right = left + slope;
+        }
+        if (dp)
+        {
+            left.w = a.lo.w;
+            right.w = a.hi.w;
+        }
+
+        uvec4 q0 = uvec4(0u), q1 = uvec4(0u);
+        uint p0 = 0u, p1 = 0u;
+        float best = 1e30;
+        uint trials = pb != 0u ? (m == 1u ? 2u : 4u) : 1u;
+        for (uint k = 0u; k < trials; ++k)
+        {
+            uint pu = k & 1u;
+            uint pv = m == 1u ? pu : (k >> 1);
+            if (m == 6u && a.lo.w == 255.0 && k != 3u)
+                continue;
+            uvec4 l = rounded(left, bits, pb, pu);
+            uvec4 h = rounded(right, bits, pb, pv);
+            vec4 dl = vec4(expandColor((l << pb) | pu, bits)) - left;
+            vec4 dh = vec4(expandColor((h << pb) | pv, bits)) - right;
+            float e = dot(dl * dl + dh * dh, vec4(1.0, 1.0, 1.0, ab != 0u ? 1.0 : 0.0));
+            if (e < best)
+            {
+                best = e;
+                q0 = l;
+                q1 = h;
+                p0 = pu;
+                p1 = pv;
+            }
+        }
+
+        vec4 lo = vec4(expandColor((q0 << pb) | p0, bits));
+        vec4 hi = vec4(expandColor((q1 << pb) | p1, bits));
+        if (ab == 0u)
+        {
+            lo.w = 255.0;
+            hi.w = 255.0;
+        }
+        const vec4 alphaMask = vec4(0.0, 0.0, 0.0, 1.0);
+        float unused;
+        vec4 f = rotateChannel(px[anchor(n, p, s)], c.rot);
+        bool flip = bestIndex(f, lo, hi, cb, mask, unused) >= (1u << (cb - 1u));
+        bool flipA = dp && bestIndex(f, lo, hi, db, alphaMask, unused) >= (1u << (db - 1u));
+        endpoints[s * 2u] = flip ? q1 : q0;
+        endpoints[s * 2u + 1u] = flip ? q0 : q1;
+        parity[s * 2u] = flip ? p1 : p0;
+        parity[s * 2u + 1u] = flip ? p0 : p1;
+        if (dp)
+        {
+            endpoints[s * 2u].a = flipA ? q1.a : q0.a;
+            endpoints[s * 2u + 1u].a = flipA ? q0.a : q1.a;
+        }
+        for (uint i = 0u; i < 16u; ++i)
+        {
+            if (subsetAt(n, p, i) == s)
+            {
+                vec4 x = rotateChannel(px[i], c.rot);
+                float colorError, alphaError = 0.0;
+                uint ci = bestIndex(x, lo, hi, cb, mask, colorError);
+                uint ai = dp ? bestIndex(x, lo, hi, db, alphaMask, alphaError) : 0u;
+                sse += colorError + alphaError;
+                if (flip)
+                    ci = (1u << cb) - 1u - ci;
+                if (flipA)
+                    ai = (1u << db) - 1u - ai;
+                idx[i] = c.sel != 0u ? ai : ci;
+                idxA[i] = c.sel != 0u ? ci : ai;
+            }
+        }
+    }
+
+    uvec4 block = uvec4(1u << m, 0u, 0u, 0u);
+    uint cursor = m + 1u;
+    put(block, cursor, p, pwidth[m]);
+    if (dp)
+        put(block, cursor, c.rot, 2u);
+    if (m == 4u)
+        put(block, cursor, c.sel, 1u);
+    for (uint k = 0u; k < (ab != 0u ? 4u : 3u); ++k)
+        for (uint j = 0u; j < n * 2u; ++j)
+            put(block, cursor, endpoints[j][k], k == 3u ? ab : rb);
+    if (pb != 0u)
+        for (uint j = 0u; j < n * 2u; j += (m == 1u ? 2u : 1u))
+            put(block, cursor, parity[j], 1u);
+    for (uint i = 0u; i < 16u; ++i)
+        put(block, cursor, idx[i], ib - uint(anchor(n, p, subsetAt(n, p, i)) == i));
+    if (dp)
+        for (uint i = 0u; i < 16u; ++i)
+            put(block, cursor, idxA[i], jb - uint(i == 0u));
+    return block;
+}
+
+void main()
+{
+    uint bx = gl_GlobalInvocationID.x;
+    uint by = gl_GlobalInvocationID.y;
+    uint blocksY = (u.height + 3u) / 4u;
+    if (bx >= u.blocksX || by >= blocksY)
+        return;
+
+    ivec2 base = ivec2(int(bx) * 4, int(by) * 4);
+    ivec2 last = ivec2(int(u.width) - 1, int(u.height) - 1);
+    for (int i = 0; i < 16; ++i)
+    {
+        ivec2 p = clamp(base + ivec2(i & 3, i >> 2), ivec2(0), last);
+        px[i] = round(texelFetch(uSrc, p, 0) * 255.0);
+    }
+
+    Choice a, b;
+    selectModes(a, b);
+    float e;
+    uvec4 block = encodeBlock(a, e);
+#if PARTIAL
+    if (b.err < 1e29)
+    {
+        float other;
+        uvec4 trial = encodeBlock(b, other);
+        if (other < e)
+            block = trial;
+    }
+#endif
+    blocks[by * u.blocksX + bx] = block;
+}
+
+)GLSL"
+    ;
+
     struct PushConstants
     {
         u32 width;
@@ -367,15 +919,19 @@ void main()
         if (m_desc_pool) vkDestroyDescriptorPool(m_device, m_desc_pool, nullptr);
         if (m_sampler) vkDestroySampler(m_device, m_sampler, nullptr);
         if (m_pipeline) vkDestroyPipeline(m_device, m_pipeline, nullptr);
+        if (m_pipeline_high) vkDestroyPipeline(m_device, m_pipeline_high, nullptr);
         if (m_pipeline_layout) vkDestroyPipelineLayout(m_device, m_pipeline_layout, nullptr);
         if (m_set_layout) vkDestroyDescriptorSetLayout(m_device, m_set_layout, nullptr);
         if (m_shader) vkDestroyShaderModule(m_device, m_shader, nullptr);
+        if (m_shader_high) vkDestroyShaderModule(m_device, m_shader_high, nullptr);
         m_desc_pool = VK_NULL_HANDLE;
         m_sampler = VK_NULL_HANDLE;
         m_pipeline = VK_NULL_HANDLE;
+        m_pipeline_high = VK_NULL_HANDLE;
         m_pipeline_layout = VK_NULL_HANDLE;
         m_set_layout = VK_NULL_HANDLE;
         m_shader = VK_NULL_HANDLE;
+        m_shader_high = VK_NULL_HANDLE;
         m_device = VK_NULL_HANDLE;
         m_physical = VK_NULL_HANDLE;
         m_submitter = nullptr;
@@ -439,6 +995,15 @@ void main()
         }
         m_shader = Compiler::createShaderModule(m_device, shader);
 
+        Shader shaderHigh = compiler.compile(kBc7fSource, ShaderStage::Compute);
+        if (!shaderHigh)
+        {
+            error = "BC7 bc7f compute shader compile failed:\n" + shaderHigh.log;
+            destroy();
+            return false;
+        }
+        m_shader_high = Compiler::createShaderModule(m_device, shaderHigh);
+
         VkDescriptorSetLayoutBinding bindings[2] = {
             { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
             { 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
@@ -465,7 +1030,10 @@ void main()
             .stage = { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m_shader, .pName = "main" },
             .layout = m_pipeline_layout,
         };
-        if (vkCreateComputePipelines(m_device, VK_NULL_HANDLE, 1, &pipeInfo, nullptr, &m_pipeline) != VK_SUCCESS)
+        VkComputePipelineCreateInfo pipeInfoHigh = pipeInfo;
+        pipeInfoHigh.stage.module = m_shader_high;
+        if (vkCreateComputePipelines(m_device, VK_NULL_HANDLE, 1, &pipeInfo, nullptr, &m_pipeline) != VK_SUCCESS ||
+            vkCreateComputePipelines(m_device, VK_NULL_HANDLE, 1, &pipeInfoHigh, nullptr, &m_pipeline_high) != VK_SUCCESS)
         {
             error = "BC7: pipeline failed";
             destroy();
@@ -509,7 +1077,7 @@ void main()
     Bc7ComputeEncodeResult Bc7Compute::encodeFromImage(
         VkImage /*src_image*/, VkImageView src_view,
         u32 width, u32 height,
-        VkFormat bc_format,
+        VkFormat bc_format, bool high,
         ImageAllocation* out_alloc, VkImageView* out_view,
         u8* out_blocks, u64 out_bytes)
     {
@@ -588,7 +1156,7 @@ void main()
         const u64 t0 = Time::us();
         VkResult submitted = submitOneTime([&](VkCommandBuffer cmd)
         {
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeline);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, high ? m_pipeline_high : m_pipeline);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeline_layout, 0, 1, &descSet, 0, nullptr);
             vkCmdPushConstants(cmd, m_pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
             vkCmdDispatch(cmd, (blocksX + 7u) / 8u, (blocksY + 7u) / 8u, 1);

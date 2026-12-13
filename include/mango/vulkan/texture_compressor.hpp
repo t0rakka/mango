@@ -53,8 +53,8 @@ namespace mango::vulkan
 
     enum class CompressEffort
     {
-        Fast, // ASTC: niepp, always 4x4, RGBA endpoints
-        High, // ASTC: arm, effort 0, the requested footprint, RGB only
+        Fast, // ASTC: niepp, always 4x4, RGBA endpoints; BC7: mode 6
+        High, // ASTC: arm, effort 0, the requested footprint, RGB only; BC7: bc7f all modes
     };
 
     // Where the compressed blocks go.

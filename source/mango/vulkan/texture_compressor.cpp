@@ -1149,7 +1149,8 @@ namespace mango::vulkan
                         return failCodec(error);
                     Bc7ComputeEncodeResult codec = bc7.encodeFromImage(
                         encImage, encView, encW, encH,
-                        written, imageOut, viewOut, blockData, blockBytes);
+                        written, req.effort == CompressEffort::High,
+                        imageOut, viewOut, blockData, blockBytes);
                     encoded = finish(codec);
                     break;
                 }

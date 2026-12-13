@@ -911,7 +911,7 @@ int mangoMain(const mango::CommandLine& commands)
     Args args;
     commands.usage("[options] file [file ...]");
     commands.flag("--fast", "ASTC niepp 4x4; other formats use no refine (default)", [&] { args.fast = true; });
-    commands.flag("--high", "ASTC arm at effort 0; other formats refine once", [&] { args.fast = false; });
+    commands.flag("--high", "ASTC arm at effort 0; BC7 all modes; other formats refine once", [&] { args.fast = false; });
     commands.flag("--validate", "enable Khronos validation layer", [&] { args.validate = true; });
     commands.flag("--cpu", "decode on the CPU path", [&] { args.cpu = true; });
     commands.option("--format", "auto, bc1, bc1a, bc3, bc4, bc5, bc6h, bc7, etc2, etc2a, eac, eacrg, astc4, astc5, astc6, astc8, astc10, astc12",
