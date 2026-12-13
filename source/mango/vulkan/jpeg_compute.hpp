@@ -85,6 +85,8 @@ namespace mango::vulkan::detail
         double alloc_ms = 0.0;          // staging acquire (includes waiting for space)
         double upload_ms = 0.0;         // byteswap + memcpy + flush into staging
 
+        double device_alloc_ms = 0.0;
+        double descriptor_ms = 0.0;
         int slot = -1;
     };
 

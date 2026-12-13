@@ -121,6 +121,7 @@ namespace mango::vulkan
         bool linear = false;        // stored values are linear (format is not an _SRGB view)
         bool needs_tonemap = false; // scene-linear values can exceed display range
         image::ColorInfo color;     // source colour signalling
+        bool storage = false;       // image supports compute storage writes
     };
 
     // Everything one decode did, for diagnostics and tuning. Times are wall
@@ -161,6 +162,13 @@ namespace mango::vulkan
         double prepare_alloc_ms = 0.0;      // staging buffer allocation
         double prepare_upload_ms = 0.0;     // byteswap + copy into staging
 
+        double worker_wait_ms = 0.0;    // JPEG queued → prepare worker
+        double record_wait_ms = 0.0;    // compute prepared → owner starts recording
+        double device_alloc_ms = 0.0;   // compute scratch growth during record
+        double descriptor_ms = 0.0;     // binding compute resources, including lazy image backing
+        double record_ms = 0.0;         // remaining command recording
+        bool image_reused = false;      // consumed a previously returned output image
+        double queue_submit_ms = 0.0;   // time inside the batch submit call
         double submit_ms = 0.0;         // decode() call to vkQueueSubmit (includes waiting for process())
         double gpu_ms = 0.0;            // GPU execution (timestamps, compute only)
 
@@ -291,6 +299,12 @@ namespace mango::vulkan
 
         // Decodes whose callback has not fired yet.
         size_t pending() const;
+
+        // Owner thread. Return a completed image and its info from this decoder
+        // after all GPU users have retired and all views are destroyed.
+        // Takes ownership. Keeps at most one single-level storage image for
+        // a matching compute decode. Other images are destroyed immediately.
+        void recycleImage(ImageAllocation image, const TextureInfo& info);
 
         // Compute upload memory: usage and reservation over the decoder lifetime.
         StagingArenaStats stagingStats() const;

@@ -354,9 +354,10 @@ private:
             recordFailure(path.empty() ? "?" : path, reason);
         }
 
-        // Drop the VkImage immediately — this bench measures READY throughput,
-        // not residency. Destroy only after Ready/Failed/Cancelled callback.
-        if (result.image.image != VK_NULL_HANDLE && m_allocator)
+        // The benchmark never samples the texture. Return it at the fence.
+        if (result.image && m_decoder && result.status == TextureStatus::Ready)
+            m_decoder->recycleImage(result.image, result.info);
+        else if (result.image && m_allocator)
             m_allocator->destroyImage(result.image);
 
         ++m_completed;

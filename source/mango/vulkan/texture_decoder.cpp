@@ -534,7 +534,6 @@ struct TextureDecoder::Impl
         bool downscale = false;
         int reduce = 1;                 // JPEG iDCT reduction, 1/2/4/8. 0 = does not fit, CPU scales.
         bool jpeg = false;
-        bool storage = false;              // image created for compute writes
         TextureMipmapMode mipmaps = TextureMipmapMode::None;
         TextureMipChainKeep mip_keep;
         std::string compute_reason;        // set when a JPEG cannot take compute before parsing
@@ -546,6 +545,8 @@ struct TextureDecoder::Impl
         std::string error;
         std::atomic<bool> cancelled { false };
         u64 start_us = 0;
+        u64 queued_us = 0;
+        u64 prepared_us = 0;
         u64 submit_us = 0; // set at vkQueueSubmit; ready_ms is fence − this
 
         Path path = Path::Cpu;
@@ -584,6 +585,10 @@ struct TextureDecoder::Impl
     std::unique_ptr<StagingArena> m_staging;
     std::future<void> m_staging_reserve;
     std::unique_ptr<detail::JpegCompute> m_compute;
+
+    ImageAllocation m_spare;
+    u32 m_spare_width = 0;
+    u32 m_spare_height = 0;
 
     // owner thread resources
     VkCommandPool m_command_pool = VK_NULL_HANDLE;
@@ -699,6 +704,7 @@ struct TextureDecoder::Impl
         if (m_staging_reserve.valid())
             m_staging_reserve.wait();
         m_compute.reset();
+        m_allocator.destroyImage(m_spare);
         m_staging.reset();
     }
 
@@ -887,7 +893,7 @@ struct TextureDecoder::Impl
             else if (pixels < m_config.compute_min_pixels)
                 job->compute_reason = fmt::format("below {:.2f} MP", double(m_config.compute_min_pixels) / 1e6);
 
-            job->storage = job->compute_reason.empty();
+            info.storage = job->compute_reason.empty();
         }
 
         report.header_ms = elapsedMs(t0);
@@ -906,6 +912,7 @@ struct TextureDecoder::Impl
 
             if (job->jpeg)
             {
+                job->queued_us = Time::us();
                 m_prepare.push_back(job);
                 m_worker_cv.notify_one();
             }
@@ -960,7 +967,7 @@ struct TextureDecoder::Impl
             image_info.pNext = &format_list;
             image_info.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
             image_info.format = VK_FORMAT_R8G8B8A8_UNORM;
-            if (job.storage)
+            if (job.info.storage)
             {
                 image_info.flags |= VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
                 image_info.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
@@ -968,7 +975,23 @@ struct TextureDecoder::Impl
             job.info.image_format = VK_FORMAT_R8G8B8A8_UNORM;
         }
 
-        job.image = m_allocator.createImage(image_info, MemoryUsage::GpuOnly);
+        if (m_spare && job.path == Path::Compute && job.info.levels == 1 &&
+            job.info.width == m_spare_width && job.info.height == m_spare_height)
+        {
+            job.image = m_spare;
+            job.report.image_reused = true;
+            m_spare = {};
+        }
+        else
+        {
+            // Evict before allocating a differently sized frame.
+            if (m_spare)
+            {
+                m_allocator.destroyImage(m_spare);
+                m_spare = {};
+            }
+            job.image = m_allocator.createImage(image_info, MemoryUsage::GpuOnly);
+        }
         if (!job.image)
         {
             job.error = fmt::format("image allocation failed ({} x {})", job.info.width, job.info.height);
@@ -1022,7 +1045,9 @@ struct TextureDecoder::Impl
                 continue;
             }
 
+            job->report.worker_wait_ms = elapsedMs(job->queued_us);
             prepareJpeg(*job);
+            job->prepared_us = Time::us();
 
             if (job->path == Path::Compute)
             {
@@ -1624,6 +1649,7 @@ struct TextureDecoder::Impl
                 .commandBufferCount = u32(batch_cmds.size()),
                 .pCommandBuffers = batch_cmds.data(),
             };
+            const u64 submit_start = Time::us();
             VkResult result = m_submitter.submit(submit_info, fence);
             const u64 submit_us = Time::us();
             if (result != VK_SUCCESS)
@@ -1646,6 +1672,7 @@ struct TextureDecoder::Impl
                     job.fence_owner = (i + 1 == batch.size());
                     job.submitted = true;
                     job.submit_us = submit_us;
+                    job.report.queue_submit_ms = double(submit_us - submit_start) / 1000.0;
                     job.report.submit_ms = elapsedMs(job.start_us);
                 }
                 {
@@ -1675,6 +1702,9 @@ struct TextureDecoder::Impl
                 continue;
             }
 
+            const u64 record_start = Time::us();
+            if (job->path == Path::Compute)
+                job->report.record_wait_ms = double(record_start - job->prepared_us) / 1000.0;
             if (!recordJob(*job))
             {
                 job->status = TextureStatus::Failed;
@@ -1683,6 +1713,14 @@ struct TextureDecoder::Impl
                 continue;
             }
 
+            auto& report = job->report;
+            if (job->compute)
+            {
+                report.device_alloc_ms = job->compute->device_alloc_ms;
+                report.descriptor_ms = job->compute->descriptor_ms;
+            }
+            report.record_ms = std::max(0.0, elapsedMs(record_start) - report.image_ms
+                - report.device_alloc_ms - report.descriptor_ms);
             batch.push_back(job);
             batch_cmds.push_back(job->cmd);
             if (batch.size() >= batch_limit)
@@ -1736,6 +1774,21 @@ TextureDecoder::~TextureDecoder()
 TextureDecoder::Texture TextureDecoder::decode(ConstMemory memory, const std::string& filename, Callback callback, TextureMipmapMode mipmaps)
 {
     return m->decode(memory, filename, std::move(callback), mipmaps);
+}
+
+void TextureDecoder::recycleImage(ImageAllocation image, const TextureInfo& info)
+{
+    if (!image)
+        return;
+    if (!info.storage || info.levels != 1 || info.image_format != VK_FORMAT_R8G8B8A8_UNORM)
+    {
+        m->m_allocator.destroyImage(image);
+        return;
+    }
+    m->m_allocator.destroyImage(m->m_spare);
+    m->m_spare = image;
+    m->m_spare_width = info.width;
+    m->m_spare_height = info.height;
 }
 
 void TextureDecoder::cancel(Handle handle)

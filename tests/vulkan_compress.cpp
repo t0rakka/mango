@@ -2,6 +2,7 @@
     MANGO Multimedia Development Platform
     Copyright (C) 2012-2026 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
+#include <mango/image/image.hpp>
 #include <mango/vulkan/texture_compressor.hpp>
 #include <algorithm>
 #include <cstdio>
@@ -13,11 +14,73 @@ using namespace mango::vulkan;
 
 #define CHECK(expr) do { if (!(expr)) { std::fprintf(stderr, "line %d: %s\n", __LINE__, #expr); std::exit(1); } } while (0)
 
+static void testJpeg(VkPhysicalDevice physical, VkDevice device, VkQueue queue, u32 family, Allocator& allocator)
+{
+    using namespace mango::image;
+    ImageEncoder encoder(".jpg");
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(physical, &props);
+    if (!encoder.isEncoder() || props.limits.maxPerStageDescriptorStorageBuffers < 16)
+        return;
+
+    // Noise gives a multi-megabyte Mango1 scan with independent MCU rows.
+    auto makeJpeg = [&](MemoryStream& file, int size)
+    {
+        Bitmap bitmap(size, size, Format(32, Format::UNORM, Format::RGBA, 8, 8, 8, 8));
+        u32 seed = 42;
+        for (int y = 0; y < size; ++y)
+        {
+            u8* row = bitmap.address(0, y);
+            for (int x = 0; x < size * 4; ++x)
+            {
+                seed = seed * 1664525u + 1013904223u;
+                row[x] = u8(seed >> 24);
+            }
+        }
+        ImageEncodeOptions options;
+        options.quality = 0.99f;
+        CHECK(encoder.encode(file, bitmap, options));
+    };
+    MemoryStream large, small;
+    makeJpeg(large, 1536);
+    makeJpeg(small, 128);
+    CHECK(large.size() > 2 * 1024 * 1024);
+    TextureDecoderConfig config;
+    config.compute_min_pixels = 0;
+    config.wait_for_pipelines = true;
+    TextureDecoder decoder(physical, device, queue, family, allocator, config);
+    auto decode = [&](ConstMemory bytes, bool cancel = false)
+    {
+        TextureResult result;
+        auto job = decoder.decode(bytes, ".jpg", [&](const TextureResult& value) { result = value; });
+        CHECK(job);
+        if (cancel)
+            decoder.cancel(job.handle);
+        decoder.wait();
+        CHECK(result.handle == job.handle);
+        CHECK(result.status == (cancel ? TextureStatus::Cancelled : TextureStatus::Ready));
+        return result;
+    };
+
+    auto first = decode(large);
+    CHECK(first.report.path == TextureDecodePath::Compute && !first.report.image_reused);
+    decoder.recycleImage(first.image, first.info);
+    auto cancelled = decode(large, true);
+    CHECK(!cancelled.image);
+    auto second = decode(large);
+    CHECK(second.report.image_reused && second.image.image == first.image.image);
+    decoder.recycleImage(second.image, second.info);
+    auto resized = decode(small);
+    CHECK(!resized.report.image_reused && resized.info.width == 128);
+    allocator.destroyImage(resized.image);
+}
+
 static void test(VkInstance instance, VkPhysicalDevice physical, VkDevice device, u32 family)
 {
     VkQueue queue;
     vkGetDeviceQueue(device, family, 0, &queue);
     Allocator allocator(instance, physical, device, VK_API_VERSION_1_3);
+    testJpeg(physical, device, queue, family, allocator);
     int submissions = 0;
     TextureCompressorConfig config;
     config.submit = [&](VkQueue q, u32 n, const VkSubmitInfo* infos, VkFence fence)

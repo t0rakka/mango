@@ -1940,7 +1940,7 @@ bool JpegCompute::prepare(image::jpeg::JpegDecoder& decoder, JpegComputeJob& job
     // drain and every prepare worker wedged (jpegbench --inflight 2 on 16k).
     const u64 t_alloc0 = Time::us();
     job.staging = m_staging.acquire(total);
-    const double alloc_ms = double(Time::us() - t_alloc0) / 1000.0;
+    job.alloc_ms = double(Time::us() - t_alloc0) / 1000.0;
     if (!job.staging)
     {
         error = "staging allocation failed";
@@ -1948,41 +1948,74 @@ bool JpegCompute::prepare(image::jpeg::JpegDecoder& decoder, JpegComputeJob& job
     }
     job.staging_bytes = size_t(total);
 
-    // Tables/pipelines overlap unstuff on the pool so prepare wall ≈
-    // max(tables+pipelines, unstuff).
-    struct PackLane
-    {
-        bool ok = true;
-        std::string error;
-        size_t nch = 0;
-        int block = 0;
-        u32 nwords = 0;
-        double alloc_ms = 0.0;
-        double unstuff_ms = 0.0;
-    } pack;
-    pack.alloc_ms = alloc_ms;
+    u8* dst = job.staging.mapped;
+    u8* const words = dst + job.src_offset[BindWords];
 
-    ConcurrentQueue pack_queue;
-    pack_queue.enqueue([&]
+    // Deferred DRI scans still need a serial marker walk. Mango1 gives us
+    // resolved offsets, so each task can unstuff directly into its own range
+    // of staging. Absolute chunk addresses skip the gaps between ranges.
+    constexpr size_t max_lanes = 32;
+    const size_t lanes = stream.segments.front().bytes.address
+        ? std::clamp<size_t>(stuffed >> 20, 1, std::min(nseg, max_lanes)) : 1;
+    struct Lane
     {
-        const u64 t_pack0 = Time::us();
-        u8* dst = job.staging.mapped;
-        u8* const words = dst + job.src_offset[BindWords];
+        u64 finished = 0;
+        std::string error;
+    };
+    Lane results[max_lanes];
+    ConcurrentQueue pack_queue;
+    const u64 t_pack0 = Time::us();
+    for (size_t lane = 0; lane < lanes; ++lane)
+    {
+        pack_queue.enqueue([&, lane]
+        {
+            if (lanes == 1)
+            {
+                if (!decoder.packEntropy(stream, words))
+                    results[lane].error = "entropy: " + stream.error;
+            }
+            else
+            {
+                const size_t first = nseg * lane / lanes;
+                const size_t last = nseg * (lane + 1) / lanes;
+                auto begin = stream.segments.begin() + first;
+                auto end = stream.segments.begin() + last;
+                const u8* limit = last == nseg ? stream.scan.end() : end->bytes.address;
+                const size_t offset = size_t(begin->bytes.address - stream.scan.address);
+                image::jpeg::EntropyStream part;
+                part.ok = true;
+                part.scan = ConstMemory(begin->bytes.address, size_t(limit - begin->bytes.address));
+                part.segments.assign(begin, end);
+                if (!decoder.packEntropy(part, words + offset))
+                {
+                    results[lane].error = "entropy: " + part.error;
+                    return;
+                }
+                for (const auto& segment : part.segments)
+                {
+                    begin->packed_offset = offset + segment.packed_offset;
+                    begin->packed_size = segment.packed_size;
+                    ++begin;
+                }
+                // The GPU bit reader can look ahead across a range boundary.
+                std::memset(words + offset + part.packed_bytes, 0, part.scan.size - part.packed_bytes);
+            }
+            results[lane].finished = Time::us();
+        });
+    }
+
+    struct Packed
+    {
+        size_t nch;
+        int block;
+        u32 nwords;
+    } pack;
+    auto buildChunks = [&]
+    {
         ChunkGpu* const chunks = reinterpret_cast<ChunkGpu*>(dst + job.src_offset[BindChunks]);
         SegGpu* const segs = reinterpret_cast<SegGpu*>(dst + job.src_offset[BindSegs]);
-
-        // Build seg_start in cached memory: write-combined staging turns RMW |= into
-        // a read of undefined neighbouring bits.
+        // Keep read-modify-write operations off write-combined staging.
         std::vector<u32> seg_start_local(seg_start_words, 0);
-
-        // Pack straight into staging in file byte order (the shader assembles
-        // big-endian words), then cut chunks that never cross a segment.
-        if (!decoder.packEntropy(stream, words))
-        {
-            pack.ok = false;
-            pack.error = "entropy: " + stream.error;
-            return;
-        }
 
         size_t nch = 0;
         int block = 0;
@@ -2021,21 +2054,15 @@ bool JpegCompute::prepare(image::jpeg::JpegDecoder& decoder, JpegComputeJob& job
 
         std::memcpy(dst + job.src_offset[BindSegStart], seg_start_local.data(), seg_start_words * 4);
 
-        const size_t nunstuffed = stream.packed_bytes;
+        const auto& tail = stream.segments.back();
+        const size_t nunstuffed = tail.packed_offset + tail.packed_size;
         const size_t nbytes = ((nunstuffed + 3u) & ~size_t(3)) + 32u;
         std::memset(words + nunstuffed, 0, nbytes - nunstuffed);
 
         pack.nch = nch;
         pack.block = block;
         pack.nwords = u32(nbytes / 4);
-        pack.unstuff_ms = double(Time::us() - t_pack0) / 1000.0;
-
-        if (!nch)
-        {
-            pack.ok = false;
-            pack.error = "no entropy chunks";
-        }
-    });
+    };
 
     // Tables + pipelines on this prepare worker (overlaps the pack lane).
     const u64 t_tables0 = Time::us();
@@ -2162,15 +2189,24 @@ bool JpegCompute::prepare(image::jpeg::JpegDecoder& decoder, JpegComputeJob& job
     }
 
     pack_queue.wait();
-
-    job.alloc_ms = pack.alloc_ms;
-    job.unstuff_ms = pack.unstuff_ms;
-
-    if (!pack.ok)
+    u64 finished = t_pack0;
+    for (size_t i = 0; i < lanes; ++i)
     {
-        if (job.staging)
+        if (!results[i].error.empty())
+        {
             m_staging.release(job.staging);
-        error = pack.error;
+            error = results[i].error;
+            return false;
+        }
+        finished = std::max(finished, results[i].finished);
+    }
+    const u64 chunk_start = Time::us();
+    buildChunks();
+    job.unstuff_ms = double((finished - t_pack0) + (Time::us() - chunk_start)) / 1000.0;
+    if (!pack.nch)
+    {
+        m_staging.release(job.staging);
+        error = "no entropy chunks";
         return false;
     }
     if (!resolved || !tab_entry)
@@ -2214,7 +2250,6 @@ bool JpegCompute::prepare(image::jpeg::JpegDecoder& decoder, JpegComputeJob& job
         job.src_size[b] = need[b];
 
     const u64 t_upload0 = Time::us();
-    u8* dst = job.staging.mapped;
     std::memcpy(dst + job.src_offset[BindTables], &tab_entry->tables, sizeof(TablesGpu));
     std::memcpy(dst + job.src_offset[BindQt], tab_entry->qt, sizeof(tab_entry->qt));
     m_staging.flush(job.staging, 0, total);
@@ -2363,6 +2398,7 @@ bool JpegCompute::record(VkCommandBuffer cmd, JpegComputeJob& job, VkImage image
         return false;
     };
 
+    const u64 allocation_start = Time::us();
     // Grow the slot's device buffers to fit this frame; the slot is idle, so
     // the old ones can go right away. Direct uploads need no device-local twin.
     for (u32 i = 0; i < kJpegComputeBindings; ++i)
@@ -2388,6 +2424,7 @@ bool JpegCompute::record(VkCommandBuffer cmd, JpegComputeJob& job, VkImage image
         slot.capacity[i] = size;
     }
 
+    job.device_alloc_ms = double(Time::us() - allocation_start) / 1000.0;
     VkDescriptorBufferInfo buffer_info[kJpegComputeBindings] = {};
     VkWriteDescriptorSet writes[kJpegComputeBindings] = {};
     for (u32 i = 0; i < kJpegComputeBindings; ++i)
@@ -2423,7 +2460,9 @@ bool JpegCompute::record(VkCommandBuffer cmd, JpegComputeJob& job, VkImage image
         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
         .pImageInfo = &image_info,
     };
+    const u64 descriptor_start = Time::us();
     vkUpdateDescriptorSets(m_device, kJpegComputeBindings, writes, 0, nullptr);
+    job.descriptor_ms = double(Time::us() - descriptor_start) / 1000.0;
 
     if (slot.queries)
     {

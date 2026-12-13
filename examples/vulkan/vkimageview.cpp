@@ -85,6 +85,11 @@ namespace
                 optionalMs(r.prepare_tables_ms), optionalMs(r.prepare_pipelines_ms), optionalMs(r.prepare_alloc_ms),
                 optionalMs(r.prepare_upload_ms));
         }
+        if (r.path == TextureDecodePath::Compute)
+            printLine("  dispatch  : worker wait {}, record wait {}, scratch {}, descriptors {}{}, record {}, submit {}",
+                optionalMs(r.worker_wait_ms), optionalMs(r.record_wait_ms), optionalMs(r.device_alloc_ms),
+                optionalMs(r.descriptor_ms), r.image_reused ? " (reused image)" : "",
+                optionalMs(r.record_ms), optionalMs(r.queue_submit_ms));
         printLine("  queue     : submitted at {}, gpu {}", optionalMs(r.submit_ms), optionalMs(r.gpu_ms));
 
         // DECODE / READY match gpujpeg: GPU timestamps and submit→fence wall.
@@ -97,12 +102,13 @@ namespace
         if (r.path == TextureDecodePath::Compute)
         {
             decode_ms = r.gpu_ms;
-            const double host_ms = r.prepare_ms - r.compile_ms;
+            printLine("  DECODE    : {:.2f} ms", r.gpu_ms);
+            // Compilation overlaps the entropy work. Subtracting compile_ms
+            // would also subtract the time spent packing in parallel.
             if (r.compile_ms > 0.05)
-                printLine("  DECODE    : {:.2f} ms (+ {:.2f} ms shader compile)", r.gpu_ms, r.compile_ms);
+                printLine("  HOST      : {:.2f} ms prepare (includes {:.2f} ms shader compile)", r.prepare_ms, r.compile_ms);
             else
-                printLine("  DECODE    : {:.2f} ms", r.gpu_ms);
-            printLine("  HOST      : {:.2f} ms prepare", host_ms);
+                printLine("  HOST      : {:.2f} ms prepare", r.prepare_ms);
         }
         else
         {
@@ -400,7 +406,9 @@ protected:
             vkFreeDescriptorSets(device(), m_descriptorPool, 2, texture.sets);
         if (texture.view)
             vkDestroyImageView(device(), texture.view, nullptr);
-        if (texture.image)
+        if (texture.image && m_decoder)
+            m_decoder->recycleImage(texture.image, texture.info);
+        else if (texture.image)
             m_allocator->destroyImage(texture.image);
         texture = Texture();
     }
@@ -438,6 +446,8 @@ protected:
         // shares the graphics queue; a submit behind vsync inflates READY by a
         // full refresh (the ~8 ms gap vs gpujpeg).
         vkQueueWaitIdle(graphicsQueue());
+        // All earlier draws have retired. Their images can back the next decode.
+        collectRetired(true);
 
         std::unique_ptr<filesystem::File> file;
         try

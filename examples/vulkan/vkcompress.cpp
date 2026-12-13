@@ -419,7 +419,9 @@ protected:
             vkDestroyImageView(device(), hold.codeView, nullptr);
         if (hold.decoderView)
             vkDestroyImageView(device(), hold.decoderView, nullptr);
-        if (hold.image)
+        if (hold.image && m_decoder)
+            m_decoder->recycleImage(hold.image, hold.info);
+        else if (hold.image)
             m_allocator->destroyImage(hold.image);
         hold = SourceHold();
     }
