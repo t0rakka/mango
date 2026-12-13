@@ -102,6 +102,10 @@ namespace mango::vulkan
         const u8* pixels = nullptr;
         u64 stride = 0;
         VkFormat pixelFormat = VK_FORMAT_UNDEFINED;
+
+        // Optional matching UNORM view of an sRGB device source. Filter
+        // through sourceView in linear light and encode the original codes.
+        VkImageView sourceCodeView = VK_NULL_HANDLE;
     };
 
     struct CompressResult

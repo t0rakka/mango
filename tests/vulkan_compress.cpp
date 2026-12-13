@@ -162,6 +162,20 @@ static void test(VkInstance instance, VkPhysicalDevice physical, VkDevice device
             : ((steps + 1 - index) * a + (index - 1) * b) / steps;
         CHECK(value >= 125 && value <= 130);
     }
+    // The device BC7 dispatch packs all grids. Host Tile records one
+    // dispatch per level. Both see the same opaque black/white texels.
+    for (u32 i = 3; i < checker.size(); i += 4)
+        checker[i] = 255;
+    pattern.format = VK_FORMAT_BC7_UNORM_BLOCK;
+    for (auto effort : { CompressEffort::Fast, CompressEffort::High })
+    {
+        pattern.effort = effort;
+        auto reference = pattern;
+        reference.source = VK_NULL_HANDLE;
+        reference.sourceView = VK_NULL_HANDLE;
+        reference.pixels = checker.data();
+        CHECK(encode(pattern).blocks == encode(reference).blocks);
+    }
     release(input);
 
     // All encoders use the same batched output path, including the sRGB

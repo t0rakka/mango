@@ -43,9 +43,63 @@ namespace mango::vulkan
 namespace
 {
 
-    static const char* kBc7Source =
-R"GLSL(
+    static const std::string kBc7Common = R"GLSL(
 #version 450
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(binding = 0) uniform sampler2D uSrc;
+layout(binding = 2) uniform sampler2D uMips;
+
+vec4 readPixel(ivec2 p, int lod)
+{
+    return lod == 0 ? texelFetch(uSrc, p, 0) : texelFetch(uMips, p, lod - 1);
+}
+
+layout(std430, binding = 1) writeonly buffer Blocks {
+    uvec4 blocks[];
+};
+
+layout(push_constant) uniform Push {
+    uint width;
+    uint height;
+    uint levels;
+    uint alignment;
+    uint uniformMetric; // mode 6; bc7f is always uniform
+} u;
+
+// Level zero uses the original grid. Pack subsequent grids consecutively
+// after it. Offsets and alignment are in 16-byte BC7 blocks.
+bool locateBlock(out ivec2 base, out ivec2 last, out int lod, out uint index)
+{
+    uvec2 size = uvec2(u.width, u.height);
+    uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    uint offset = 0u;
+    for (uint level = 0u; level < u.levels; ++level)
+    {
+        uvec2 count = (size + 3u) / 4u;
+        uvec2 grid = (count + 7u) / 8u;
+        uint groups = grid.x * grid.y;
+        if (group < groups)
+        {
+            uvec2 tile = level == 0u ? gl_WorkGroupID.xy : uvec2(group % grid.x, group / grid.x);
+            uvec2 block = tile * 8u + gl_LocalInvocationID.xy;
+            if (any(greaterThanEqual(block, count)))
+                return false;
+            base = ivec2(block * 4u);
+            last = ivec2(size) - 1;
+            lod = int(level);
+            index = offset + block.y * count.x + block.x;
+            return true;
+        }
+        group -= groups;
+        size = max(size >> 1u, uvec2(1));
+        offset += (count.x * count.y + u.alignment - 1u) & ~(u.alignment - 1u);
+    }
+    return false;
+}
+)GLSL";
+
+    static const std::string kBc7Source = kBc7Common + R"GLSL(
 /*
     BC7 mode-6 compute encoder.
 
@@ -54,28 +108,15 @@ R"GLSL(
 
     One thread per 4x4 block. RGBA8 UNORM source → 16-byte BC7 blocks.
 */
-layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
-
-layout(binding = 0) uniform sampler2D uSrc;
-layout(std430, binding = 1) writeonly buffer Blocks {
-    uvec4 blocks[];
-};
-
-layout(push_constant) uniform Push {
-    uint width;
-    uint height;
-    uint blocksX;
-    uint uniformMetric; // mode 6; bc7f is always uniform
-} u;
 
 // Pixel i as 0..255 float4 (ArmorPaint/bc7enc convention).
-vec4 loadPixel(ivec2 base, int i)
+vec4 loadPixel(ivec2 base, ivec2 last, int lod, int i)
 {
     int x = i & 3;
     int y = i >> 2;
     ivec2 p = clamp(base + ivec2(x, y), ivec2(0),
-                    ivec2(int(u.width) - 1, int(u.height) - 1));
-    return texelFetch(uSrc, p, 0) * 255.0;
+                    last);
+    return readPixel(p, lod) * 255.0;
 }
 
 // 7-bit endpoint with p-bit → reconstructed 8-bit value (ep << 1 | p).
@@ -133,22 +174,18 @@ uint bitsInWord(uint val, int ofs, int word)
 
 void main()
 {
-    uint bx = gl_GlobalInvocationID.x;
-    uint by = gl_GlobalInvocationID.y;
-    if (bx >= u.blocksX)
+    ivec2 base, last;
+    int lod;
+    uint index;
+    if (!locateBlock(base, last, lod, index))
         return;
-    uint blocksY = (u.height + 3u) / 4u;
-    if (by >= blocksY)
-        return;
-
-    ivec2 base = ivec2(int(bx) * 4, int(by) * 4);
 
     bool hasAlpha = false;
     vec4 meanSum = vec4(0.0);
     vec4 pix[16];
     for (int i = 0; i < 16; ++i)
     {
-        pix[i] = loadPixel(base, i);
+        pix[i] = loadPixel(base, last, lod, i);
         if (pix[i].w < 255.0)
             hasAlpha = true;
         meanSum += pix[i];
@@ -344,15 +381,13 @@ void main()
         block[w] = word;
     }
 
-    blocks[by * u.blocksX + bx] = block;
+    blocks[index] = block;
 }
 
 )GLSL"
     ;
 
-    static const char* kBc7fSource =
-R"GLSL(
-#version 450
+    static const std::string kBc7fSource = kBc7Common + R"GLSL(
 /*
     BC7 all-mode analytical compute encoder (High effort).
 
@@ -367,20 +402,6 @@ R"GLSL(
     PARTIAL 0 fits only the predicted winner.
 */
 #define PARTIAL 1
-
-layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
-
-layout(binding = 0) uniform sampler2D uSrc;
-layout(std430, binding = 1) writeonly buffer Blocks {
-    uvec4 blocks[];
-};
-
-layout(push_constant) uniform Push {
-    uint width;
-    uint height;
-    uint blocksX;
-    uint uniformMetric; // mode 6; bc7f is always uniform
-} u;
 
 const uint candidateSectionBit[64] = uint[](
     0xCCCCu, 0x8888u, 0xEEEEu, 0xECC8u, 0xC880u, 0xFEECu, 0xFEC8u, 0xEC80u,
@@ -866,18 +887,16 @@ uvec4 encodeBlock(Choice c, out float sse)
 
 void main()
 {
-    uint bx = gl_GlobalInvocationID.x;
-    uint by = gl_GlobalInvocationID.y;
-    uint blocksY = (u.height + 3u) / 4u;
-    if (bx >= u.blocksX || by >= blocksY)
+    ivec2 base, last;
+    int lod;
+    uint index;
+    if (!locateBlock(base, last, lod, index))
         return;
 
-    ivec2 base = ivec2(int(bx) * 4, int(by) * 4);
-    ivec2 last = ivec2(int(u.width) - 1, int(u.height) - 1);
     for (int i = 0; i < 16; ++i)
     {
         ivec2 p = clamp(base + ivec2(i & 3, i >> 2), ivec2(0), last);
-        px[i] = round(texelFetch(uSrc, p, 0) * 255.0);
+        px[i] = round(readPixel(p, lod) * 255.0);
     }
 
     Choice a, b;
@@ -893,7 +912,7 @@ void main()
             block = trial;
     }
 #endif
-    blocks[by * u.blocksX + bx] = block;
+    blocks[index] = block;
 }
 
 )GLSL"
@@ -903,7 +922,8 @@ void main()
     {
         u32 width;
         u32 height;
-        u32 blocksX;
+        u32 levels;
+        u32 alignment;
         u32 uniformMetric;
     };
 
@@ -969,11 +989,12 @@ void main()
         }
         m_shader_high = Compiler::createShaderModule(m_device, shaderHigh);
 
-        VkDescriptorSetLayoutBinding bindings[2] = {
+        VkDescriptorSetLayoutBinding bindings[3] = {
+            { 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
             { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
             { 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
         };
-        VkDescriptorSetLayoutCreateInfo setInfo { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 2, .pBindings = bindings };
+        VkDescriptorSetLayoutCreateInfo setInfo { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 3, .pBindings = bindings };
         if (vkCreateDescriptorSetLayout(m_device, &setInfo, nullptr, &m_set_layout) != VK_SUCCESS)
         {
             error = "BC7: set layout failed";
@@ -1006,7 +1027,7 @@ void main()
         }
 
         VkDescriptorPoolSize poolSizes[2] = {
-            { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 32 },
+            { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 64 },
             { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 32 },
         };
         VkDescriptorPoolCreateInfo poolInfo {
@@ -1028,7 +1049,7 @@ void main()
             .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
             .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
             .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-            .maxLod = 1.0f,
+            .maxLod = VK_LOD_CLAMP_NONE,
         };
         if (vkCreateSampler(m_device, &samplerInfo, nullptr, &m_sampler) != VK_SUCCESS)
         {
@@ -1043,7 +1064,7 @@ void main()
         VkImageView src_view,
         u32 width, u32 height,
         bool high, bool uniform_metric,
-        BlockBatch& batch)
+        BlockBatch& batch, VkImageView mipView, u32 levels, u32 alignment)
     {
         Bc7ComputeEncodeResult result;
         if (!ready())
@@ -1052,8 +1073,14 @@ void main()
             return result;
         }
 
-        const u32 blocksX = (width + 3u) / 4u;
-        const u32 blocksY = (height + 3u) / 4u;
+        const u32 columns = (width + 31u) / 32u;
+        u32 groups = 0;
+        for (u32 level = 0; level < levels; ++level)
+        {
+            const u32 w = std::max(1u, width >> level);
+            const u32 h = std::max(1u, height >> level);
+            groups += ((w + 31) / 32) * ((h + 31) / 32);
+        }
 
         VkCommandBuffer cmd = batch.cmd;
         VkDescriptorSet descSet = batch.allocate(m_desc_pool, m_set_layout);
@@ -1065,18 +1092,22 @@ void main()
 
         VkDescriptorImageInfo imageInfo { .sampler = m_sampler, .imageView = src_view, .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
         const VkDescriptorBufferInfo& bufferInfo = batch.output;
-        VkWriteDescriptorSet writes[2] = {
+        VkDescriptorImageInfo mipInfo = imageInfo;
+        if (mipView)
+            mipInfo.imageView = mipView;
+        VkWriteDescriptorSet writes[3] = {
+            { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = descSet, .dstBinding = 2, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &mipInfo },
             { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = descSet, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &imageInfo },
             { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = descSet, .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bufferInfo },
         };
-        vkUpdateDescriptorSets(m_device, 2, writes, 0, nullptr);
+        vkUpdateDescriptorSets(m_device, 3, writes, 0, nullptr);
 
-        PushConstants push { .width = width, .height = height, .blocksX = blocksX, .uniformMetric = uniform_metric ? 1u : 0u };
+        PushConstants push { .width = width, .height = height, .levels = levels, .alignment = alignment, .uniformMetric = uniform_metric ? 1u : 0u };
 
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, high ? m_pipeline_high : m_pipeline);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeline_layout, 0, 1, &descSet, 0, nullptr);
         vkCmdPushConstants(cmd, m_pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
-        vkCmdDispatch(cmd, (blocksX + 7u) / 8u, (blocksY + 7u) / 8u, 1);
+        vkCmdDispatch(cmd, columns, (groups + columns - 1) / columns, 1);
 
         result.success = true;
         return result;

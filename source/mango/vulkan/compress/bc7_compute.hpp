@@ -55,7 +55,7 @@ namespace mango::vulkan
             VkImageView src_view,
             u32 width, u32 height,
             bool high, bool uniform_metric,
-            BlockBatch& batch);
+            BlockBatch& batch, VkImageView mipView = VK_NULL_HANDLE, u32 levels = 1, u32 alignment = 1);
 
     private:
         VkPhysicalDevice m_physical = VK_NULL_HANDLE;

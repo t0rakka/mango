@@ -1029,6 +1029,8 @@ namespace mango::vulkan
             };
 
             const u32 levels = mipChain(req.mipmaps) ? textureLevelCount(req.width, req.height) : 1;
+            const bool convert = req.sourceLinear && isSrgbBlock(written);
+            const bool mipCodes = deviceSource && convert && req.pixelFormat == VK_FORMAT_R8G8B8A8_SRGB;
             const bool render = req.output == CompressOutput::Image;
             Uploaded source;
             std::vector<Uploaded> coded(levels);
@@ -1065,6 +1067,7 @@ namespace mango::vulkan
             {
                 VkImageCreateInfo info {
                     .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                    .flags = mipCodes ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : VkImageCreateFlags(0),
                     .imageType = VK_IMAGE_TYPE_2D, .format = req.pixelFormat,
                     .extent = { std::max(1u, req.width >> 1), std::max(1u, req.height >> 1), 1 },
                     .mipLevels = levels - 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
@@ -1113,28 +1116,64 @@ namespace mango::vulkan
                 capacity = bytes;
             }
 
+            const bool bc7Chain = deviceSource && levels > 1 && (!convert || mipCodes) &&
+                (written == VK_FORMAT_BC7_SRGB_BLOCK || written == VK_FORMAT_BC7_UNORM_BLOCK) &&
+                bytes <= limits.maxStorageBufferRange;
+            auto mipView = [&](u32 level, u32 count)
+            {
+                if (count == 1 && !mipCodes && (deviceSource || req.mipmaps == TextureMipmapMode::Tile))
+                    return keep.levelView(deviceSource ? level - 1 : level);
+
+                VkImageViewUsageCreateInfo usage {
+                    .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO, .usage = VK_IMAGE_USAGE_SAMPLED_BIT,
+                };
+                VkImageViewCreateInfo info {
+                    .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+                    .pNext = &usage,
+                    .image = source.image.image, .viewType = VK_IMAGE_VIEW_TYPE_2D,
+                    .format = mipCodes ? VK_FORMAT_R8G8B8A8_UNORM : req.pixelFormat,
+                    .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, deviceSource ? level - 1 : level, count, 0, 1 },
+                };
+                VkImageView view = VK_NULL_HANDLE;
+                if (vkCreateImageView(device, &info, nullptr, &view) == VK_SUCCESS)
+                    batch.cleanup.emplace_back([this, view] { vkDestroyImageView(device, view, nullptr); });
+                else
+                    view = VK_NULL_HANDLE;
+                return view;
+            };
+
+            // Filtering uses the sRGB view. The UNORM alias exposes the
+            // stored codes directly, without a second OETF or an RGBA copy.
+            VkImageView baseView = deviceSource ? req.sourceView : source.view;
+            const bool baseCodes = deviceSource && convert && req.sourceCodeView;
+            if (baseCodes)
+                baseView = req.sourceCodeView;
             for (u32 level = 0; level < levels; ++level)
             {
-                VkImageView view = deviceSource ? req.sourceView : source.view;
-                if (level && (deviceSource || req.mipmaps == TextureMipmapMode::Tile))
-                    view = keep.levelView(deviceSource ? level - 1 : level);
-                else if (level)
-                {
-                    VkImageViewCreateInfo info {
-                        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-                        .image = source.image.image, .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = req.pixelFormat,
-                        .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, level, 1, 0, 1 },
-                    };
-                    if (vkCreateImageView(device, &info, nullptr, &view) != VK_SUCCESS)
-                        return failCodec("compress: source mip view failed");
-                    batch.cleanup.emplace_back([this, view] { vkDestroyImageView(device, view, nullptr); });
-                }
+                VkImageView view = level ? mipView(level, 1) : baseView;
+                if (!view)
+                    return failCodec("compress: source mip view failed");
+                const bool codes = level ? mipCodes : baseCodes;
                 const auto extent = regions[level].imageExtent;
-                if (req.sourceLinear && isSrgbBlock(written))
+                if (convert && !codes)
                 {
                     if (!encodeSrgbCodes(batch, view, extent.width, extent.height, coded[level], error))
                         return failCodec(error);
                     view = coded[level].view;
+                }
+                if (bc7Chain)
+                {
+                    if (!ensure(bc7, bc7Ready, "BC7", error))
+                        return failCodec(error);
+                    VkImageView mips = mipView(1, levels - 1);
+                    if (!mips)
+                        return failCodec("compress: BC7 mip view failed");
+                    batch.output = { scratch.buffer, 0, bytes };
+                    auto result = bc7.record(view, req.width, req.height,
+                        req.effort == CompressEffort::High, uniformMetric, batch, mips, levels, u32(alignment / 16));
+                    if (!result.success)
+                        return failCodec(result.error);
+                    break;
                 }
                 batch.output = { scratch.buffer, slices[level].srcOffset, slices[level].size };
                 if (!recordLevel(batch, view, extent.width, extent.height))

@@ -191,6 +191,7 @@ protected:
     {
         ImageAllocation image;
         VkImageView decoderView = VK_NULL_HANDLE;
+        VkImageView codeView = VK_NULL_HANDLE;
         TextureInfo info;
         std::string name;
         bool tonemap = false;
@@ -414,6 +415,8 @@ protected:
 
     void releaseSource(SourceHold& hold)
     {
+        if (hold.codeView)
+            vkDestroyImageView(device(), hold.codeView, nullptr);
         if (hold.decoderView)
             vkDestroyImageView(device(), hold.decoderView, nullptr);
         if (hold.image)
@@ -501,6 +504,7 @@ protected:
         request.height = m_source.info.height;
         request.source = m_source.image.image;
         request.sourceView = sample;
+        request.sourceCodeView = m_source.codeView;
         request.sourceLinear = true;
         request.mipmaps = m_mips;
         request.pixelFormat = m_source.info.format;
@@ -567,6 +571,12 @@ protected:
         releaseSource(m_source);
         m_source.image = result.image;
         m_source.decoderView = decoderView;
+        if (result.info.format == VK_FORMAT_R8G8B8A8_SRGB && result.info.image_format == VK_FORMAT_R8G8B8A8_UNORM)
+        {
+            TextureInfo codes = result.info;
+            codes.format = codes.image_format;
+            m_source.codeView = createTextureView(device(), result.image, codes);
+        }
         m_source.info = result.info;
         m_source.name = filename;
 
@@ -853,8 +863,10 @@ public:
                 compressCurrent();
                 break;
             case KEYCODE_T:
-                m_mips = m_mips == TextureMipmapMode::Clamp ? TextureMipmapMode::Tile : TextureMipmapMode::Clamp;
-                printLine("mipmaps   : {}", m_mips == TextureMipmapMode::Tile ? "tile" : "clamp");
+                m_mips = m_mips == TextureMipmapMode::Clamp ? TextureMipmapMode::Tile :
+                         m_mips == TextureMipmapMode::Tile ? TextureMipmapMode::None : TextureMipmapMode::Clamp;
+                printLine("mipmaps   : {}", m_mips == TextureMipmapMode::Tile ? "tile" :
+                                           m_mips == TextureMipmapMode::Clamp ? "clamp" : "none");
                 compressCurrent();
                 break;
             case KEYCODE_M:
@@ -891,7 +903,7 @@ int mangoMain(const mango::CommandLine& commands)
     if (args.files.empty())
     {
         printLine("usage: compress [--high] [--format name] file [file ...]");
-        printLine("  keys: left/right = format, E = fast/high, M = perceptual/uniform, T = clamp/tile, space/R = recompress, page up/down = file");
+        printLine("  keys: left/right = format, E = fast/high, M = perceptual/uniform, T = clamp/tile/none, space/R = recompress, page up/down = file");
         printLine("        1/2 = nearest/linear, F = fullscreen, Esc = quit");
         return 1;
     }
