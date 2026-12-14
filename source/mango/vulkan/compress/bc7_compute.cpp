@@ -771,7 +771,9 @@ uvec4 encodeBlock(Choice c, out float sse)
         vec4 left = a.mean + low * axis;
         vec4 right = a.mean + high * axis;
 
-        // One least-squares solve with fixed indices.
+)GLSL"
+// Adjacent literals: MSVC rejects a raw string past 16380 characters.
+R"GLSL(        // One least-squares solve with fixed indices.
         float sum = 0.0, sum2 = 0.0;
         vec4 sumX = vec4(0.0);
         for (uint i = 0u; i < 16u; ++i)
