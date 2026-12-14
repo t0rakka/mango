@@ -57,17 +57,22 @@ namespace
     inline
     u8 get_byte(BitBuffer& buffer)
     {
-        // guard against corrupted streams
+        // Same contract as BitBuffer::fill(): 0xff 0x00 yields 0xff, any other
+        // 0xff pair is a marker; ptr parks on it and zeros are returned until
+        // the caller consumes it. Past end also yields zeros.
         if (buffer.ptr >= buffer.end)
             return 0;
 
-        u8 value = *buffer.ptr++;
-        if (value == 0xff && buffer.ptr < buffer.end)
+        u8 value = buffer.ptr[0];
+        if (value == 0xff)
         {
-            // skip stuff byte (0x00). A truncated stream has no byte to skip.
-            ++buffer.ptr;
+            if (buffer.end - buffer.ptr < 2 || buffer.ptr[1] != 0x00)
+                return 0;
+            buffer.ptr += 2;
+            return 0xff;
         }
 
+        ++buffer.ptr;
         return value;
     }
 
@@ -79,7 +84,12 @@ namespace
             {
                 int data = get_byte(buffer);
                 e.c = (e.c << 8) | data;
-                e.ct += 8;
+                if ((e.ct += 8) < 0)
+                {
+                    // INITDEC after restart() reads its two bytes lazily
+                    if (++e.ct == 0)
+                        e.a = 0x8000L;
+                }
             }
 
             e.a <<= 1;
@@ -176,7 +186,8 @@ namespace mango::image::jpeg
                     st = arithmetic.dc_stats[tbl] + 20;
                     while (arith_decode(arithmetic, buffer, st))
                     {
-                        m <<= 1;
+                        if ((m <<= 1) == 0x8000)
+                            break; // corrupt data; keeps st inside dc_stats
                         ++st;
                     }
                 }
@@ -253,7 +264,8 @@ namespace mango::image::jpeg
                         st = arithmetic.dc_stats[tbl] + 20;
                         while (arith_decode(arithmetic, buffer, st))
                         {
-                            m <<= 1;
+                            if ((m <<= 1) == 0x8000)
+                                break; // corrupt data; keeps st inside dc_stats
                             ++st;
                         }
                     }
@@ -304,11 +316,19 @@ namespace mango::image::jpeg
                     if (arith_decode(arithmetic, buffer, st))
                         break;
 
+                    bool overflow = false;
                     while (arith_decode(arithmetic, buffer, st + 1) == 0)
                     {
                         st += 3;
-                        ++k;
+                        if (++k > end)
+                        {
+                            overflow = true; // corrupt data
+                            break;
+                        }
                     }
+
+                    if (overflow)
+                        break;
 
                     sign = arith_decode(arithmetic, buffer, arithmetic.fixed_bin);
                     st += 2;
@@ -322,7 +342,8 @@ namespace mango::image::jpeg
 
                             while (arith_decode(arithmetic, buffer, st))
                             {
-                                m <<= 1;
+                                if ((m <<= 1) == 0x8000)
+                                    break; // corrupt data; keeps st inside ac_stats
                                 ++st;
                             }
                         }
@@ -400,7 +421,8 @@ namespace mango::image::jpeg
                     st = arithmetic.dc_stats[tbl] + 20;	// Table F.4: X1 = 20
                     while (arith_decode(arithmetic, buffer, st))
                     {
-                        m += m;
+                        if ((m <<= 1) == 0x8000)
+                            break; // corrupt data; keeps st inside dc_stats
                         ++st;
                     }
                 }
@@ -481,7 +503,8 @@ namespace mango::image::jpeg
             while (arith_decode(arithmetic, buffer, st + 1) == 0)
             {
                 st += 3;
-                ++k;
+                if (++k > end)
+                    return; // spectral overflow: corrupt data
             }
 
             // Figure F.21: Decoding nonzero value v
@@ -501,7 +524,8 @@ namespace mango::image::jpeg
 
                     while (arith_decode(arithmetic, buffer, st))
                     {
-                        m += m;
+                        if ((m <<= 1) == 0x8000)
+                            break; // corrupt data; keeps st inside ac_stats
                         ++st;
                     }
                 }
@@ -556,9 +580,9 @@ namespace mango::image::jpeg
                     break; // EOB flag
             }
 
-            s16* coef = output + zigzagTable[k];
             for (;;)
             {
+                s16* coef = output + zigzagTable[k];
                 if (*coef)
                 {
                     // previously nonzero coef
@@ -584,7 +608,8 @@ namespace mango::image::jpeg
                 }
 
                 st += 3;
-                ++k;
+                if (++k > end)
+                    return; // spectral overflow: corrupt data
             }
         }
     }
@@ -607,12 +632,12 @@ namespace mango::image::jpeg
 
     void ArithmeticDecoder::restart(BitBuffer& buffer)
     {
-        u8 v0 = get_byte(buffer);
-        u8 v1 = get_byte(buffer);
-
-        c = (v0 << 8) | v1;
-        a = 0x10000;
-        ct = 0;
+        // No bytes are read here: the restart marker may not have been
+        // skipped yet. arith_decode() performs INITDEC on first use.
+        MANGO_UNREFERENCED(buffer);
+        c = 0;
+        a = 0;
+        ct = -16;
 
         std::memset(dc_stats, 0, JPEG_NUM_ARITH_TBLS * JPEG_DC_STAT_BINS);
         std::memset(ac_stats, 0, JPEG_NUM_ARITH_TBLS * JPEG_AC_STAT_BINS);

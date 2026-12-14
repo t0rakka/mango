@@ -132,6 +132,182 @@ namespace
         return true;
     }
 
+    // ------------------------------------------------------------------------
+    // Parser invariants over libjpeg-turbo fixtures (tests/data/jpeg): one image
+    // per set, encoded Huffman/arithmetic x sequential/progressive x DRI 0/1/5.
+    // The entropy coding differs, the quantized coefficients do not.
+    // ------------------------------------------------------------------------
+
+    const char* const fixture_sets[] = { "color", "gray" };
+    const char* const fixture_modes[] =
+    {
+        "huff_seq_rst0", "huff_seq_rst1", "huff_seq_rst5",
+        "huff_prog_rst0", "huff_prog_rst1", "huff_prog_rst5",
+        "arith_seq_rst0", "arith_seq_rst1", "arith_seq_rst5",
+        "arith_prog_rst0", "arith_prog_rst1", "arith_prog_rst5",
+    };
+
+    std::vector<u8> load_fixture(const std::string& set, const char* mode)
+    {
+        filesystem::InputFileStream file("data/jpeg/" + set + "_" + mode + ".jpg");
+        Buffer buffer(file);
+        ConstMemory memory = buffer;
+        return std::vector<u8>(memory.address, memory.address + memory.size);
+    }
+
+    struct Decoded
+    {
+        bool ok = false;
+        std::vector<u8> pixels;
+    };
+
+    Decoded decode_pixels(const std::vector<u8>& jpg, bool multithread)
+    {
+        Decoded result;
+        ConstMemory memory(jpg.data(), jpg.size());
+        ImageDecoder decoder(memory, "fixture.jpg");
+        ImageHeader header = decoder.header();
+        if (!header || header.width <= 0 || header.height <= 0 || header.width * header.height > (1 << 20))
+            return result;
+
+        const Format rgba(32, Format::UNORM, Format::RGBA, 8, 8, 8, 8);
+        Bitmap bitmap(header.width, header.height, rgba);
+        std::memset(bitmap.image, 0, bitmap.stride * bitmap.height);
+
+        ImageDecodeOptions options;
+        options.multithread = multithread;
+        result.ok = bool(decoder.decode(bitmap, options));
+
+        for (int y = 0; y < bitmap.height; ++y)
+        {
+            const u8* row = bitmap.image + y * bitmap.stride;
+            result.pixels.insert(result.pixels.end(), row, row + bitmap.width * 4);
+        }
+        return result;
+    }
+
+    // Insert `count` 0xff fill bytes in front of every marker (T.81 B.1.1.2).
+    std::vector<u8> insert_fill(const std::vector<u8>& in, int count)
+    {
+        std::vector<u8> out(in.begin(), in.begin() + 2);
+        size_t i = 2;
+        while (i + 1 < in.size())
+        {
+            if (in[i] == 0xff && in[i + 1] != 0x00 && in[i + 1] != 0xff)
+            {
+                const u8 code = in[i + 1];
+                out.insert(out.end(), count, 0xff);
+                size_t size = 2;
+                if (code != 0xd9 && (code < 0xd0 || code > 0xd7))
+                    size += (size_t(in[i + 2]) << 8) | in[i + 3];
+                out.insert(out.end(), in.begin() + i, in.begin() + i + size);
+                i += size;
+                continue;
+            }
+            out.push_back(in[i++]);
+        }
+        out.insert(out.end(), in.begin() + i, in.end());
+        return out;
+    }
+
+    bool test_entropy_invariance()
+    {
+        for (const char* set : fixture_sets)
+        {
+            Decoded golden = decode_pixels(load_fixture(set, fixture_modes[0]), false);
+            CHECK(golden.ok);
+
+            for (const char* mode : fixture_modes)
+            {
+                const std::vector<u8> jpg = load_fixture(set, mode);
+                for (bool multithread : { false, true })
+                {
+                    Decoded decoded = decode_pixels(jpg, multithread);
+                    if (!decoded.ok || decoded.pixels != golden.pixels)
+                    {
+                        printLine("    {}_{} (multithread: {})", set, mode, multithread);
+                        CHECK(decoded.ok);
+                        CHECK(decoded.pixels == golden.pixels);
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    bool test_fill_bytes()
+    {
+        for (const char* set : fixture_sets)
+        {
+            for (const char* mode : fixture_modes)
+            {
+                const std::vector<u8> jpg = load_fixture(set, mode);
+                const Decoded clean = decode_pixels(jpg, false);
+                CHECK(clean.ok);
+
+                for (int count : { 1, 2, 7 })
+                {
+                    for (bool multithread : { false, true })
+                    {
+                        Decoded filled = decode_pixels(insert_fill(jpg, count), multithread);
+                        if (!filled.ok || filled.pixels != clean.pixels)
+                        {
+                            printLine("    {}_{} (fill: {}, multithread: {})", set, mode, count, multithread);
+                            CHECK(filled.ok);
+                            CHECK(filled.pixels == clean.pixels);
+                        }
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    bool test_truncation()
+    {
+        // Every prefix must terminate without faulting; results are not checked.
+        for (const char* set : fixture_sets)
+        {
+            for (const char* mode : fixture_modes)
+            {
+                const std::vector<u8> jpg = load_fixture(set, mode);
+                for (size_t size = 0; size < jpg.size(); ++size)
+                {
+                    std::vector<u8> prefix(jpg.begin(), jpg.begin() + size);
+                    decode_pixels(prefix, (size & 7) == 0);
+                }
+            }
+        }
+        return true;
+    }
+
+    bool test_corruption()
+    {
+        // Overwrite bytes with 0xff (marker-like) or random values; decoding
+        // must terminate without faulting.
+        u32 seed = 0x9e3779b9;
+        for (const char* set : fixture_sets)
+        {
+            for (const char* mode : fixture_modes)
+            {
+                const std::vector<u8> jpg = load_fixture(set, mode);
+                for (int trial = 0; trial < 256; ++trial)
+                {
+                    std::vector<u8> data = jpg;
+                    for (int n = 0; n <= trial % 4; ++n)
+                    {
+                        seed = seed * 1664525u + 1013904223u;
+                        const size_t pos = seed % data.size();
+                        seed = seed * 1664525u + 1013904223u;
+                        data[pos] = (trial & 1) ? u8(seed >> 24) : 0xff;
+                    }
+                    decode_pixels(data, (trial & 7) == 0);
+                }
+            }
+        }
+        return true;
+    }
+
     bool test_roundtrip()
     {
         const Format rgba(32, Format::UNORM, Format::RGBA, 8, 8, 8, 8);
@@ -175,6 +351,10 @@ int main(int argc, char* argv[])
         { "truncated SOF", test_truncated_sof },
         { "short APP2", test_short_app2 },
         { "entropy boundaries", test_entropy_boundaries },
+        { "entropy invariance", test_entropy_invariance },
+        { "fill bytes", test_fill_bytes },
+        { "truncation", test_truncation },
+        { "corruption", test_corruption },
         { "roundtrip", test_roundtrip },
     };
 

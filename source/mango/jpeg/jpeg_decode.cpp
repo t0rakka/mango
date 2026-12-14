@@ -106,16 +106,22 @@ namespace mango::image::jpeg
 
         while (remain <= (JPEG_REGISTER_BITS - 8))
         {
-            const u8* x = ptr;
-
-            int value = ptr < end ? *ptr++ : 0;
-            if (value == 0xff)
+            int value = 0;
+            if (ptr < end)
             {
-                int b = ptr < end ? *ptr++ : 0;
-                if (b)
+                value = *ptr;
+                if (value != 0xff)
                 {
-                    // Found a marker; keep returning zero until it has been processed
-                    ptr = x;
+                    ++ptr;
+                }
+                else if (end - ptr >= 2 && ptr[1] == 0x00)
+                {
+                    ptr += 2;
+                }
+                else
+                {
+                    // Marker (or truncated pair): park on it and feed zeros
+                    // until the caller consumes it.
                     value = 0;
                 }
             }
@@ -682,6 +688,32 @@ namespace mango::image::jpeg
         return nullptr;
     }
 
+    // End of the entropy-coded data that starts at p (T.81 B.1.1.5): the first
+    // marker other than RSTn. Fill bytes (0xff 0xff) belong to the marker, so the
+    // result points at the 0xff directly followed by the marker code. Depends
+    // only on the bytes, never on how far an entropy decoder read.
+    // Returns end if the scan is not terminated. Always p <= result <= end.
+    static
+    const u8* findScanEnd(const u8* p, const u8* end)
+    {
+        while (p < end)
+        {
+            p = findMarkerCandidate(p, end);
+            if (!p)
+                return end;
+
+            const u8 code = p[1];
+            if (code == 0xff)
+                p += 1; // fill byte; the next 0xff may start the marker
+            else if (code >= 0xd0 && code <= 0xd7)
+                p += 2; // RSTn is part of the scan
+            else
+                return p;
+        }
+
+        return end;
+    }
+
     // ----------------------------------------------------------------------------
     // UltraHDR detection helpers
     // ----------------------------------------------------------------------------
@@ -736,39 +768,13 @@ namespace mango::image::jpeg
 
             const u32 len = (u32(p[2]) << 8) | p[3];
 
-            if (m == 0xda) // SOS: scan entropy coded data
-            {
-                p = p + 2 + len;
-
-                while (p < end)
-                {
-                    p = findMarkerCandidate(p, end);
-                    if (!p)
-                        return end;
-
-                    const u8 mm = p[1];
-
-                    if (mm == 0xff || (mm >= 0xd0 && mm <= 0xd7))
-                    {
-                        p += 2; // fill / RSTn
-                        continue;
-                    }
-
-                    if (mm == 0xd9)
-                        return p + 2; // EOI
-
-                    // another scan or tables between scans
-                    if (p + 4 > end)
-                        return end;
-
-                    const u32 l2 = (u32(p[2]) << 8) | p[3];
-                    p = p + 2 + l2;
-                }
-
+            if (len < 2 || len > size_t(end - p - 2))
                 return end;
-            }
 
             p = p + 2 + len;
+
+            if (m == 0xda) // SOS: skip entropy coded data
+                p = findScanEnd(p, end);
         }
 
         return end;
@@ -1608,8 +1614,6 @@ namespace mango::image::jpeg
 
         span.end = p + size;
         span.next = span.end;
-        if (size_t(end - span.next) >= 2 && span.next[1] == 0xff)
-            ++span.next;
         return span;
     }
 
@@ -1647,8 +1651,8 @@ namespace mango::image::jpeg
 
             if (p[1] == 0xff)
             {
-                // workaround for ancient encoder using 0xff, 0xff as padding
-                p += 2;
+                // fill byte; the second 0xff may start the marker
+                p += 1;
                 continue;
             }
 
@@ -2169,6 +2173,12 @@ namespace mango::image::jpeg
     {
         printLine(Print::Debug, "[ SOS ]");
 
+        if (end - p < 3)
+        {
+            header.setError("Truncated SOS marker.");
+            return end;
+        }
+
         u16 length = bigEndian::uload16(p);
         u8 components = p[2]; // Ns
         p += 3;
@@ -2178,6 +2188,12 @@ namespace mango::image::jpeg
         {
             header.setError("Incorrect chunk length ({}, should be {}).", length, correct_length);
             return p;
+        }
+
+        if (end - p < length - 3)
+        {
+            header.setError("Truncated SOS marker.");
+            return end;
         }
 
         if (components < 1 || components > 4)
@@ -2352,12 +2368,17 @@ namespace mango::image::jpeg
             return p;
         }
 
+        // The scan boundary comes from the byte stream alone. Entropy decoders
+        // are clamped to it (they read zeros past it), and parsing resumes
+        // exactly there regardless of where decoding stopped.
+        const u8* scan_end = findScanEnd(p, end);
+
         if (decodeState.is_arithmetic)
         {
             ArithmeticDecoder& arithmetic = decodeState.arithmetic;
 
             decodeState.buffer.ptr = p;
-            decodeState.buffer.end = end;
+            decodeState.buffer.end = scan_end;
 
             // restart
             decodeState.buffer.restart();
@@ -2408,15 +2429,13 @@ namespace mango::image::jpeg
                 selectEntropyDecode();
                 decodeSequential();
             }
-
-            p = decodeState.buffer.ptr;
         }
         else
         {
             HuffmanDecoder& huffman = decodeState.huffman;
 
             decodeState.buffer.ptr = p;
-            decodeState.buffer.end = end;
+            decodeState.buffer.end = scan_end;
 
             // restart
             decodeState.buffer.restart();
@@ -2467,17 +2486,11 @@ namespace mango::image::jpeg
                 selectEntropyDecode();
                 decodeSequential();
             }
-
-            p = decodeState.buffer.ptr;
         }
 
-        // Sync past unread fill / in-scan RSTn to EOI or the next segment marker.
-        // (Baseline with dense DRI used to fail here via seekMarker(ptr-12).)
-        p = syncAfterScan(p, end);
+        jpegPrintMemory(scan_end);
 
-        jpegPrintMemory(p);
-
-        return p;
+        return scan_end;
     }
 
     void StreamDecoder::processDQT(const u8* p, const u8* end)
@@ -2868,6 +2881,28 @@ namespace mango::image::jpeg
                 break;
             }
 
+            // Invariant: every iteration strictly advances p, so parsing
+            // terminates. Fill bytes before a marker are legal (T.81 B.1.1.2);
+            // other non-marker bytes are skipped like libjpeg does.
+            if (p[0] != 0xff || (end - p >= 2 && p[1] == 0x00))
+            {
+                const u8* next = seekMarker(p + 1, end);
+                printLine(Print::Debug, "  Skipped {} extraneous bytes", next - p);
+                p = next;
+                continue;
+            }
+
+            if (end - p >= 2 && p[1] == 0xff)
+            {
+                ++p;
+                continue;
+            }
+
+            if (end - p < 2)
+            {
+                break;
+            }
+
             u16 marker = bigEndian::uload16(p);
             p += 2;
 
@@ -2892,7 +2927,6 @@ namespace mango::image::jpeg
                 case MARKER_DHP:
                 case MARKER_EXP:
                 case MARKER_COM:
-                case MARKER_TEM:
                 case MARKER_RES:
                 case MARKER_APP0:
                 case MARKER_APP1:
@@ -2958,7 +2992,6 @@ namespace mango::image::jpeg
                         case MARKER_DHP: processDHP(p, span.end); break;
                         case MARKER_EXP: processEXP(p, span.end); break;
                         case MARKER_COM: processCOM(p); break;
-                        case MARKER_TEM: processTEM(p); break;
                         case MARKER_RES: processRES(p); break;
                         case MARKER_JPG: processJPG(p); break;
                         case MARKER_SOF0:
@@ -2986,8 +3019,6 @@ namespace mango::image::jpeg
                     }
 
                     p = span.next;
-                    if (marker == MARKER_COM)
-                        p = seekMarker(p, end);
                     if (sof && !decode)
                     {
                         // parse header mode (no decoding)
@@ -3005,6 +3036,10 @@ namespace mango::image::jpeg
                 case MARKER_RST5:
                 case MARKER_RST6:
                 case MARKER_RST7:
+                    break;
+
+                case MARKER_TEM:
+                    processTEM(p);
                     break;
 
                 case MARKER_SOS:
@@ -3044,10 +3079,12 @@ namespace mango::image::jpeg
         {
             restartCounter = restartInterval;
 
-            if (isRestartMarker(decodeState.buffer.ptr))
+            const u8* end = decodeState.buffer.end;
+            const u8* p = seekMarker(decodeState.buffer.ptr, end);
+            if (end - p >= 2 && isRestartMarker(p))
             {
                 decodeState.restart();
-                decodeState.buffer.ptr += 2;
+                decodeState.buffer.ptr = p + 2;
                 return true;
             }
         }
@@ -3762,44 +3799,12 @@ namespace mango::image::jpeg
         for (int n = 0; n < count; ++n)
         {
             p = seekMarker(p, end);
-            if (!isRestartMarker(p))
+            if (end - p < 2 || !isRestartMarker(p))
             {
                 return end;
             }
             p += 2;
         }
-        return p;
-    }
-
-    const u8* StreamDecoder::syncAfterScan(const u8* p, const u8* end) const
-    {
-        // Huffman often leaves the bit reader a few bytes short of / slightly into
-        // the next marker (unread fill bits). A small rewind + seek fixes that.
-        // With dense DRI (e.g. interval=4) that window can contain a prior RSTn —
-        // skip restart markers so we land on EOI / the next segment marker, not
-        // entropy bytes that the outer parser would treat as a bogus marker.
-        //
-        // Progressive scans can be shorter than the rewind window; landing back on
-        // the SOS we just finished would re-enter processSOS forever. Keep EOI
-        // found behind the origin (bitreader may have walked past it).
-        const u8* origin = p;
-        constexpr ptrdiff_t kRewind = 12;
-        const u8* start = (p >= m_memory.address + kRewind) ? p - kRewind : m_memory.address;
-
-        auto syncFrom = [&](const u8* from) -> const u8*
-        {
-            const u8* q = seekMarker(from, end);
-            while (q < end && isRestartMarker(q))
-            {
-                q += 2;
-                q = seekMarker(q, end);
-            }
-            return q;
-        };
-
-        p = syncFrom(start);
-        if (p < origin && !(p + 1 < end && p[0] == 0xff && p[1] == 0xd9))
-            p = syncFrom(origin);
         return p;
     }
 
@@ -4193,15 +4198,9 @@ namespace mango::image::jpeg
                         }
 
                         ptr = seekMarker(state.buffer.ptr, state.buffer.end);
-                        if (isRestartMarker(ptr))
+                        if (state.buffer.end - ptr >= 2 && isRestartMarker(ptr))
                         {
                             ptr += 2;
-                        }
-
-                        if (ptr >= state.buffer.end)
-                        {
-                            discardCoeffSpan(span);
-                            return;
                         }
                     }
 
@@ -4217,7 +4216,6 @@ namespace mango::image::jpeg
             }
 
             queue.wait();
-            decodeState.buffer.ptr = syncAfterScan(decodeState.buffer.ptr, decodeState.buffer.end);
             return;
         }
 
@@ -4267,7 +4265,7 @@ namespace mango::image::jpeg
 
                         const u8* p = decodeState.buffer.ptr;
                         p = seekMarker(p, decodeState.buffer.end);
-                        if (isRestartMarker(p))
+                        if (decodeState.buffer.end - p >= 2 && isRestartMarker(p))
                         {
                             p += 2;
                         }
@@ -4281,11 +4279,6 @@ namespace mango::image::jpeg
                         decodeState.buffer.ptr = p;
                     }
                 }
-
-                if (decodeState.buffer.ptr >= decodeState.buffer.end)
-                {
-                    out_of_data = true;
-                }
             }
 
             emitCoeffBand(span.data, samples, y0, y1, last || out_of_data, span.recycle);
@@ -4295,8 +4288,6 @@ namespace mango::image::jpeg
                 break;
             }
         }
-
-        decodeState.buffer.ptr = syncAfterScan(decodeState.buffer.ptr, decodeState.buffer.end);
     }
 
     void StreamDecoder::decodeSequentialST()
@@ -4385,7 +4376,7 @@ namespace mango::image::jpeg
 
                             const u8* p = decodeState.buffer.ptr;
                             p = seekMarker(p, decodeState.buffer.end);
-                            if (isRestartMarker(p))
+                            if (decodeState.buffer.end - p >= 2 && isRestartMarker(p))
                             {
                                 p += 2;
                             }
@@ -4413,9 +4404,6 @@ namespace mango::image::jpeg
 
                 blit_and_update(rect);
             }
-
-            // update parser pointer
-            decodeState.buffer.ptr = syncAfterScan(decodeState.buffer.ptr, decodeState.buffer.end);
         }
         else
         {
@@ -4446,19 +4434,10 @@ namespace mango::image::jpeg
                     decodeState.decode(data + i * mcu_data_size, &decodeState);
                 }
 
-                if (decodeState.buffer.ptr >= decodeState.buffer.end)
-                {
-                    // out of data
-                    break;
-                }
-
                 process_range(y0, y1, data);
             }
 
             aligned_free(data);
-
-            // update parser pointer
-            decodeState.buffer.ptr = syncAfterScan(decodeState.buffer.ptr, decodeState.buffer.end);
         }
     }
 
@@ -4650,9 +4629,6 @@ namespace mango::image::jpeg
                     aligned_free(aligned_ptr);
                 });
             }
-
-            // update parser pointer
-            decodeState.buffer.ptr = syncAfterScan(decodeState.buffer.ptr, decodeState.buffer.end);
         }
     }
 
@@ -4672,12 +4648,7 @@ namespace mango::image::jpeg
             {
                 decodeState.decode(data, &decodeState);
                 data += blocks_in_mcu * 64;
-            }
-
-            if (isRestartMarker(decodeState.buffer.ptr))
-            {
-                decodeState.restart();
-                decodeState.buffer.ptr += 2;
+                handleRestart();
             }
         }
     }
@@ -4742,14 +4713,16 @@ namespace mango::image::jpeg
                     }
                 });
 
-                p = seekMarker(decodeState.buffer.ptr, decodeState.buffer.end);
-                if (isRestartMarker(p))
-                {
-                    p += 2;
-                }
+                // Entropy data contains no markers, so the first marker after
+                // this interval's start is the RSTn that ends it.
+                const u8* end = decodeState.buffer.end;
+                p = seekMarker(p, end);
+                if (end - p < 2 || !isRestartMarker(p))
+                    break;
+                p += 2;
             }
 
-            decodeState.buffer.ptr = p;
+            queue.wait();
         }
         else
         {
@@ -4811,7 +4784,7 @@ namespace mango::image::jpeg
                     DecodeState state = decodeState;
                     state.buffer.ptr = p;
 
-                    const int left = std::min(restartInterval, mcus - i);
+                    const int left = std::min(restartInterval, cnt - i);
                     for (int j = 0; j < left; ++j)
                     {
                         if (!(j & 0x200) && m_interface->cancelled)
@@ -4820,8 +4793,8 @@ namespace mango::image::jpeg
                         }
 
                         int n = i + j;
-                        int x = n % xmcu;
-                        int y = n / xmcu;
+                        int x = n % xs;
+                        int y = n / xs;
 
                         int mcu_yoffset = (y / vsf) * xmcu;
                         int block_yoffset = ((y % vsf) * hsf) + scan_offset;
@@ -4834,14 +4807,14 @@ namespace mango::image::jpeg
                     }
                 });
 
-                p = seekMarker(decodeState.buffer.ptr, decodeState.buffer.end);
-                if (isRestartMarker(p))
-                {
-                    p += 2;
-                }
+                const u8* end = decodeState.buffer.end;
+                p = seekMarker(p, end);
+                if (end - p < 2 || !isRestartMarker(p))
+                    break;
+                p += 2;
             }
 
-            decodeState.buffer.ptr = p;
+            queue.wait();
         }
         else
         {
