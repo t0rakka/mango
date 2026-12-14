@@ -4,8 +4,16 @@
 */
 #include <mango/mango.hpp>
 
+#include <condition_variable>
+#include <limits>
 #include <mutex>
 #include <vector>
+
+#if defined(__linux__)
+    #include <fcntl.h>
+    #include <sys/stat.h>
+    #include <unistd.h>
+#endif
 
 using namespace mango;
 using namespace mango::filesystem;
@@ -40,6 +48,40 @@ namespace
         print("\r{: <{}}\r", "", kProgressWidth + 10);
         std::fflush(stdout);
     }
+
+    // Limits how many decode tasks run at once. Unbounded enqueue of large
+    // bitmaps thrashes the allocator and the caches on big folders.
+    struct InflightGate
+    {
+        explicit InflightGate(int limit)
+            : m_limit(std::max(limit, 1))
+        {
+        }
+
+        void acquire()
+        {
+            std::unique_lock lock(m_mutex);
+            m_cv.wait(lock, [&] { return m_inflight < m_limit; });
+            ++m_inflight;
+        }
+
+        void release()
+        {
+            {
+                std::lock_guard lock(m_mutex);
+                --m_inflight;
+            }
+            m_cv.notify_one();
+        }
+
+        int limit() const { return m_limit; }
+
+    private:
+        const int m_limit;
+        int m_inflight = 0;
+        std::mutex m_mutex;
+        std::condition_variable m_cv;
+    };
 
 } // namespace
 
@@ -105,13 +147,22 @@ struct State
             }
             else
             {
-                Bitmap bitmap(header.width, header.height, header.format);
+                // Thread-local scratch avoids per-image heap allocate/free churn.
+                thread_local std::vector<u8> scratch;
+
+                const Format& format = header.format;
+                const size_t stride = size_t(header.width) * format.bytes();
+                const size_t bytes = stride * size_t(header.height);
+                if (scratch.size() < bytes)
+                    scratch.resize(bytes);
+
+                Surface surface(header.width, header.height, format, stride, scratch.data());
 
                 ImageDecodeOptions options;
                 options.simd = true;
                 options.multithread = multithread;
 
-                ImageDecodeStatus status = decoder.decode(bitmap, options);
+                ImageDecodeStatus status = decoder.decode(surface, options);
                 if (!status)
                 {
                     recordFailure(filename, status.info.empty() ? "decode failed" : status.info);
@@ -168,7 +219,7 @@ struct State
         }
     }
 
-    void process(bool mmap, bool multithread)
+    void prepareTotals()
     {
         // Largest first so heavy work starts early.
         std::sort(index.begin(), index.end(), [] (const FileInfo& a, const FileInfo& b)
@@ -179,11 +230,70 @@ struct State
         total_bytes = 0;
         for (const auto& node : index)
             total_bytes += node.size;
+    }
 
+    void resetProgress()
+    {
         processed_bytes = 0;
         last_progress_ms = 0;
         tickProgress(true);
+    }
 
+    // Pull every file into the page cache so the timed decode isn't disk-bound.
+    void warmup(InflightGate& gate)
+    {
+        resetProgress();
+
+        for (auto node : index)
+        {
+            const std::string filename = node.name;
+            const u64 file_size = node.size;
+
+            queue.enqueue([this, filename, file_size, &gate]
+            {
+                gate.acquire();
+
+#if defined(__linux__)
+                // Prefer a will-need hint + sequential page touch via mmap File.
+                const int fd = ::open(filename.c_str(), O_RDONLY);
+                if (fd >= 0)
+                {
+                    posix_fadvise(fd, 0, 0, POSIX_FADV_WILLNEED);
+                    ::close(fd);
+                }
+#endif
+                File file(filename);
+                ConstMemory memory = file;
+                // Touch one byte per page so the kernel actually faults it in.
+                if (memory.address && memory.size)
+                {
+                    const u8* p = memory.address;
+                    const u8* end = p + memory.size;
+                    volatile u8 sink = 0;
+                    for (; p < end; p += 4096)
+                        sink = u8(sink + *p);
+                    sink = u8(sink + end[-1]);
+                    MANGO_UNREFERENCED(sink);
+                }
+
+                processed_bytes += file_size ? file_size : memory.size;
+                tickProgress();
+                gate.release();
+            });
+        }
+
+        queue.wait();
+        tickProgress(true);
+        clearProgress();
+    }
+
+    void process(bool mmap, bool multithread, InflightGate& gate)
+    {
+        resetProgress();
+
+        // Enqueue everything up front; the gate is taken inside the worker so the
+        // main thread can reach wait() and help drain (acquire-before-enqueue
+        // left main blocked on the cv while only a handful of tasks were live).
         for (auto node : index)
         {
             const std::string filename = node.name;
@@ -191,19 +301,23 @@ struct State
 
             if (mmap)
             {
-                queue.enqueue([this, filename, file_size, multithread]
+                queue.enqueue([this, filename, file_size, multithread, &gate]
                 {
+                    gate.acquire();
                     File file(filename);
                     decode(file, filename, file_size, multithread);
+                    gate.release();
                 });
             }
             else
             {
-                queue.enqueue([this, filename, file_size, multithread]
+                queue.enqueue([this, filename, file_size, multithread, &gate]
                 {
+                    gate.acquire();
                     InputFileStream file(filename);
                     Buffer buffer(file);
                     decode(buffer, filename, file_size, multithread);
+                    gate.release();
                 });
             }
         }
@@ -232,7 +346,7 @@ struct State
     }
 };
 
-void test(const std::string& folder, const std::string& format, bool mmap, bool multithread)
+void test(const std::string& folder, const std::string& format, bool mmap, bool multithread, int jobs, bool do_warmup)
 {
     u64 time0 = Time::us();
 
@@ -253,15 +367,27 @@ void test(const std::string& folder, const std::string& format, bool mmap, bool 
         return;
     }
 
-    state.process(mmap, multithread);
-    state.wait();
+    state.prepareTotals();
+    InflightGate gate(jobs);
 
-    u64 time2 = Time::us();
+    if (do_warmup)
+    {
+        printLine("Warmup: faulting {} MB into page cache...", state.total_bytes >> 20);
+        u64 warm0 = Time::us();
+        state.warmup(gate);
+        u64 warm1 = Time::us();
+        printLine("Warmup: {:.3f} seconds", double(warm1 - warm0) / 1e6);
+    }
+
+    u64 time_decode0 = Time::us();
+    state.process(mmap, multithread, gate);
+    state.wait();
+    u64 time_decode1 = Time::us();
 
     const size_t files = size_t(state.total_input_files);
     const size_t failed = size_t(state.total_failed);
     const size_t ok = files > failed ? files - failed : 0;
-    const double seconds = double(time2 - time1) / 1e6;
+    const double seconds = double(time_decode1 - time_decode0) / 1e6;
     const double megapixels = double(u64(state.total_pixels)) / 1e6;
     const double files_per_s = seconds > 0.0 ? double(ok) / seconds : 0.0;
     const double mp_per_s = seconds > 0.0 ? megapixels / seconds : 0.0;
@@ -270,8 +396,13 @@ void test(const std::string& folder, const std::string& format, bool mmap, bool 
 
     printLine("");
     printLine("{}", getSystemInfo());
-    printLine("MMAP: {}", mmap);
-    printLine("MT:   {}", multithread);
+    printLine("MMAP:   {}", mmap);
+    printLine("MT:     {}", multithread);
+    printLine("WARMUP: {}", do_warmup);
+    if (gate.limit() >= std::numeric_limits<int>::max() / 2)
+        printLine("JOBS:   unlimited");
+    else
+        printLine("JOBS:   {}", gate.limit());
     printLine("");
 
     printLine("Decoded {} files{} in {:.3f} seconds ({} MB -> {:.1f} MP).",
@@ -302,6 +433,9 @@ namespace
         bool mmap = false;
         bool multithread = false;
         bool tracing = false;
+        bool warmup = false;
+        int jobs = 0;       // resolved after parse
+        bool jobs_set = false;
     };
 
     void configureParser(const CommandLine& commands, BulkDecodeArgs& args)
@@ -326,16 +460,29 @@ namespace
                 printEnable(Print::Debug, true);
             });
 
-        commands.flag("--mmap", "enable memory mapping",
+        commands.flag("--mmap", "enable memory mapping (also lifts the default job cap)",
             [&]()
             {
                 args.mmap = true;
             });
 
-        commands.flag("--mt", "enable multi-threaded decoding",
+        commands.flag("--mt", "multi-threaded decode per image (also lifts the default job cap)",
             [&]()
             {
                 args.multithread = true;
+            });
+
+        commands.flag("--warmup", "fault all files into page cache before the timed decode",
+            [&]()
+            {
+                args.warmup = true;
+            });
+
+        commands.optionInt("--jobs", "max concurrent file decodes (0 = unlimited; default: min(hw,32), or unlimited with --mmap/--mt)",
+            [&](int value)
+            {
+                args.jobs = std::max(value, 0);
+                args.jobs_set = true;
             });
 
         commands.positional([&](std::string_view token)
@@ -374,6 +521,24 @@ int main(int argc, const char* argv[])
     if (args.pathname.back() != '/' && args.pathname.back() != '\\')
         args.pathname.push_back('/');
 
+    if (!args.jobs_set)
+    {
+        // Default: cap concurrency — unbounded in-flight bitmaps thrash
+        // allocator/caches (~32 sweet spot on a 128-thread host).
+        // --mmap / --mt want the old unbounded schedule so they can be compared.
+        if (args.mmap || args.multithread)
+            args.jobs = 0; // unlimited
+        else
+        {
+            const int hw = int(std::max(1u, std::thread::hardware_concurrency()));
+            args.jobs = std::min(hw, 32);
+        }
+    }
+
+    // 0 = unlimited (gate limit is effectively infinite).
+    if (args.jobs <= 0)
+        args.jobs = std::numeric_limits<int>::max();
+
     std::unique_ptr<filesystem::OutputFileStream> output;
 
     if (args.tracing)
@@ -382,7 +547,7 @@ int main(int argc, const char* argv[])
         startTrace(output.get());
     }
 
-    test(args.pathname, args.format, args.mmap, args.multithread);
+    test(args.pathname, args.format, args.mmap, args.multithread, args.jobs, args.warmup);
 
     if (args.tracing)
     {
