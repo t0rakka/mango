@@ -117,6 +117,32 @@ void collectJpegs(const Path& path, std::vector<FileEntry>& out)
     }
 }
 
+constexpr int kProgressWidth = 40;
+constexpr u64 kProgressIntervalMs = 100; // ~10 updates / second
+
+void printProgress(u64 done, u64 total)
+{
+    if (!total)
+    {
+        print("\r[{: <{}}]   0.0%\r", "", kProgressWidth);
+        std::fflush(stdout);
+        return;
+    }
+
+    const double fraction = std::min(1.0, double(done) / double(total));
+    const int filled = (done >= total) ? kProgressWidth
+                                      : std::min(kProgressWidth - 1, int(fraction * kProgressWidth));
+    print("\r[{:=>{}}{: <{}}] {:5.1f}%\r",
+        "", filled, "", kProgressWidth - filled, fraction * 100.0);
+    std::fflush(stdout);
+}
+
+void clearProgress()
+{
+    print("\r{: <{}}\r", "", kProgressWidth + 10);
+    std::fflush(stdout);
+}
+
 } // namespace
 
 // ------------------------------------------------------------------------------
@@ -135,6 +161,7 @@ class JpegBench
     {
         std::unique_ptr<File> file;
         std::string path;
+        u64 size = 0;
     };
 
     // Compressed bytes must stay alive until the TextureDecoder callback.
@@ -143,6 +170,9 @@ class JpegBench
     size_t m_next = 0;             // next file index to submit
     size_t m_total_jobs = 0;       // files * count
     size_t m_completed = 0;
+    u64 m_total_bytes = 0;         // scanned file sizes * count
+    std::atomic<u64> m_processed_bytes { 0 };
+    std::atomic<u64> m_last_progress_ms { 0 };
 
     Stats m_stats;
     u64 m_t0_us = 0;
@@ -153,7 +183,11 @@ public:
         , m_files(std::move(files))
         , m_allocator(allocator)
     {
-        m_total_jobs = m_files.size() * size_t(std::max(m_args.count, 1));
+        const int repeats = std::max(m_args.count, 1);
+        m_total_jobs = m_files.size() * size_t(repeats);
+        for (const FileEntry& entry : m_files)
+            m_total_bytes += entry.size;
+        m_total_bytes *= u64(repeats);
 
         TextureDecoderConfig config;
         config.compute = !m_args.cpu;
@@ -175,8 +209,9 @@ public:
         vkGetPhysicalDeviceProperties(context.physicalDevice(), &props);
 
         printLine("device     : {}", props.deviceName);
-        printLine("files      : {} JPEG(s), count {}, total jobs {}",
-            m_files.size(), std::max(m_args.count, 1), m_total_jobs);
+        printLine("files      : {} JPEG(s), {}, count {}, total jobs {}",
+            m_files.size(), megabytes(size_t(m_total_bytes / std::max(m_args.count, 1))),
+            std::max(m_args.count, 1), m_total_jobs);
         printLine("decoder    : compute={} min_mp={:.2f} wait_pipelines={} inflight={} cpu_jobs={} depth={}",
             config.compute ? "on" : "off",
             m_args.min_mp,
@@ -195,18 +230,48 @@ public:
 
     void run()
     {
+        m_processed_bytes = 0;
+        m_last_progress_ms = 0;
+        tickProgress(true);
         m_t0_us = Time::us();
 
         while (m_next < m_total_jobs || m_decoder->pending() > 0)
         {
             pump();
             m_decoder->process();
+            tickProgress();
         }
 
+        tickProgress(true);
+        clearProgress();
         finish();
     }
 
 private:
+    void tickProgress(bool force = false)
+    {
+        if (m_args.verbose)
+            return;
+
+        const u64 done = m_processed_bytes.load(std::memory_order_relaxed);
+        const u64 now = Time::ms();
+        u64 last = m_last_progress_ms.load(std::memory_order_relaxed);
+
+        if (!force && done < m_total_bytes && now - last < kProgressIntervalMs)
+            return;
+
+        if (!m_last_progress_ms.compare_exchange_strong(last, now) && !force && done < m_total_bytes)
+            return;
+
+        printProgress(done, m_total_bytes);
+    }
+
+    void noteBytes(u64 bytes)
+    {
+        m_processed_bytes += bytes;
+        tickProgress();
+    }
+
     void pump()
     {
         const size_t depth = size_t(std::max(m_args.depth, 1));
@@ -224,6 +289,7 @@ private:
         if (!memory.size)
         {
             recordFailure(entry.path, "empty file / unreadable");
+            noteBytes(entry.size);
             ++m_completed;
             return;
         }
@@ -238,6 +304,7 @@ private:
         {
             recordFailure(entry.path,
                 texture.error.empty() ? "decode() rejected (header/format)" : texture.error);
+            noteBytes(entry.size);
             ++m_completed;
             return;
         }
@@ -245,6 +312,7 @@ private:
         Inflight slot;
         slot.file = std::move(file);
         slot.path = entry.path;
+        slot.size = entry.size;
         m_inflight[texture.handle] = std::move(slot);
 
         {
@@ -256,10 +324,12 @@ private:
     void onDecoded(const TextureResult& result)
     {
         std::string path;
+        u64 size = 0;
         auto it = m_inflight.find(result.handle);
         if (it != m_inflight.end())
         {
             path = it->second.path;
+            size = it->second.size;
             m_inflight.erase(it);
         }
 
@@ -298,6 +368,7 @@ private:
 
                 if (m_args.verbose)
                 {
+                    clearProgress();
                     const std::string name = path.empty() ? std::string("?") : path;
                     printLine("READY {:>6.2f} ms  {:>5.1f} MP  {:<8}  {}{}",
                         r.ready_ms, mp, getString(r.path),
@@ -325,6 +396,7 @@ private:
         else if (result.image)
             m_allocator.destroyImage(result.image);
 
+        noteBytes(size);
         ++m_completed;
     }
 
@@ -336,6 +408,7 @@ private:
             ++m_stats.failed;
             m_stats.failures.push_back(failure);
         }
+        clearProgress();
         printLine("FAIL: {} ({})", path, reason);
     }
 
