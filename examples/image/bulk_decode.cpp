@@ -1,6 +1,6 @@
 /*
     MANGO Multimedia Development Platform
-    Copyright (C) 2012-2025 Twilight Finland 3D Oy Ltd. All rights reserved.
+    Copyright (C) 2012-2026 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
 #include <mango/mango.hpp>
 
@@ -15,8 +15,9 @@ using namespace mango::image;
 struct State
 {
     std::atomic<size_t> total_input_files { 0 };
+    std::atomic<size_t> total_failed { 0 };
     std::atomic<size_t> total_input_bytes { 0 };
-    std::atomic<size_t> total_image_bytes { 0 };
+    std::atomic<u64> total_pixels { 0 };
 
     FileIndex index;
 
@@ -24,38 +25,55 @@ struct State
 
     void decode(ConstMemory memory, const std::string& filename, bool multithread)
     {
-        size_t image_bytes = 0;
         size_t input_bytes = 0;
+        u64 pixels = 0;
 
-        u64 time0 = Time::ms();
+        u64 time0 = Time::us();
 
         ImageDecoder decoder(memory, filename);
         if (decoder.isDecoder())
         {
             ImageHeader header = decoder.header();
-            Bitmap bitmap(header.width, header.height, header.format);
-
-            ImageDecodeOptions options;
-            options.simd = true;
-            options.multithread = multithread;
-
-            ImageDecodeStatus status = decoder.decode(bitmap, options);
-            if (!status)
+            if (!header || header.width <= 0 || header.height <= 0)
             {
-                printLine("  ERROR: {}", status.info);
+                printLine("  ERROR: \"{}\" ({})", filename,
+                    header.info.empty() ? "bad header" : header.info);
+                total_failed++;
             }
+            else
+            {
+                Bitmap bitmap(header.width, header.height, header.format);
 
-            input_bytes = memory.size;
-            image_bytes = header.width * header.height * 4;
+                ImageDecodeOptions options;
+                options.simd = true;
+                options.multithread = multithread;
+
+                ImageDecodeStatus status = decoder.decode(bitmap, options);
+                if (!status)
+                {
+                    printLine("  ERROR: \"{}\" ({})", filename, status.info);
+                    total_failed++;
+                }
+                else
+                {
+                    input_bytes = memory.size;
+                    pixels = u64(header.width) * u64(header.height);
+                }
+            }
+        }
+        else
+        {
+            total_failed++;
         }
 
-        u64 time1 = Time::ms();
+        u64 time1 = Time::us();
 
-        total_input_files ++;
+        total_input_files++;
         total_input_bytes += input_bytes;
-        total_image_bytes += image_bytes;
+        total_pixels += pixels;
 
-        printLine("Decoded: \"{}\" ({} KB -> {} KB) : {} ms.", filename, input_bytes >> 10, image_bytes >> 10, time1 - time0);
+        printLine("Decoded: \"{}\" ({} KB -> {} KB) : {:.3f} ms.",
+            filename, input_bytes >> 10, (pixels * 4) >> 10, double(time1 - time0) / 1000.0);
     }
 
     bool isImageFormat(const FileInfo& node, const std::string& format) const
@@ -139,21 +157,32 @@ struct State
 
 void test(const std::string& folder, const std::string& format, bool mmap, bool multithread)
 {
-    u64 time0 = Time::ms();
+    u64 time0 = Time::us();
 
     State state;
 
     Path path(folder);
     state.scan(path, format);
 
-    u64 time1 = Time::ms();
-    printLine("Scanning: {} ms", time1 - time0);
+    u64 time1 = Time::us();
+    printLine("Scanning: {:.3f} seconds ({} file{})",
+        double(time1 - time0) / 1e6,
+        state.index.size(),
+        state.index.size() == 1 ? "" : "s");
     printLine("");
 
     state.process(mmap, multithread);
     state.wait();
 
-    u64 time2 = Time::ms();
+    u64 time2 = Time::us();
+
+    const size_t files = size_t(state.total_input_files);
+    const size_t failed = size_t(state.total_failed);
+    const size_t ok = files > failed ? files - failed : 0;
+    const double seconds = double(time2 - time1) / 1e6;
+    const double megapixels = double(u64(state.total_pixels)) / 1e6;
+    const double files_per_s = seconds > 0.0 ? double(ok) / seconds : 0.0;
+    const double mp_per_s = seconds > 0.0 ? megapixels / seconds : 0.0;
 
     printLine("");
     printLine("{}", getSystemInfo());
@@ -161,11 +190,13 @@ void test(const std::string& folder, const std::string& format, bool mmap, bool 
     printLine("MT:   {}", multithread);
     printLine("");
 
-    printLine("Decoded {} files in {} ms ({} MB -> {} MB).",
-        size_t(state.total_input_files),
-        time2 - time1,
+    printLine("Decoded {} files{} in {:.3f} seconds ({} MB -> {:.1f} MP).",
+        ok,
+        failed ? fmt::format(" ({} failed)", failed) : "",
+        seconds,
         state.total_input_bytes >> 20,
-        state.total_image_bytes >> 20);
+        megapixels);
+    printLine("  {:.1f} files/s, {:.1f} MP/s", files_per_s, mp_per_s);
     printLine("");
 }
 
@@ -250,6 +281,10 @@ int main(int argc, const char* argv[])
         printLine("Missing folder.");
         return 1;
     }
+
+    // Path without a trailing slash lists nothing on some platforms.
+    if (args.pathname.back() != '/' && args.pathname.back() != '\\')
+        args.pathname.push_back('/');
 
     std::unique_ptr<filesystem::OutputFileStream> output;
 

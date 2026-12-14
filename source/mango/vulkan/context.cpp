@@ -114,10 +114,22 @@ namespace mango::vulkan
 
         VulkanDeviceConfig defaults;
         const VulkanDeviceConfig& settings = config ? *config : defaults;
-        createDevice(window, surface, settings);
+        createDevice(&window, surface, settings);
     }
 
-    void VulkanContext::createDevice(Window& window, VkSurfaceKHR surface, const VulkanDeviceConfig& settings)
+    void VulkanContext::initialize(const VulkanDeviceConfig* config)
+    {
+        if (m_device != VK_NULL_HANDLE)
+        {
+            return;
+        }
+
+        VulkanDeviceConfig defaults;
+        const VulkanDeviceConfig& settings = config ? *config : defaults;
+        createDevice(nullptr, VK_NULL_HANDLE, settings);
+    }
+
+    void VulkanContext::createDevice(Window* window, VkSurfaceKHR surface, const VulkanDeviceConfig& settings)
     {
         m_physicalDevice = settings.physicalDevice;
         if (!m_physicalDevice)
@@ -131,11 +143,46 @@ namespace mango::vulkan
             return;
         }
 
-        m_graphicsQueueFamilyIndex = selectGraphicsPresentQueueFamily(window, m_physicalDevice, surface);
-        if (m_graphicsQueueFamilyIndex == UINT32_MAX)
+        if (window && surface)
         {
-            printLine(Print::Error, "[VulkanContext] No graphics + present queue family.");
-            return;
+            m_graphicsQueueFamilyIndex = selectGraphicsPresentQueueFamily(*window, m_physicalDevice, surface);
+            if (m_graphicsQueueFamilyIndex == UINT32_MAX)
+            {
+                printLine(Print::Error, "[VulkanContext] No graphics + present queue family.");
+                return;
+            }
+        }
+        else
+        {
+            // Prefer a graphics+compute family; fall back to any graphics family.
+            const std::vector<VkQueueFamilyProperties> families =
+                getPhysicalDeviceQueueFamilyProperties(m_physicalDevice);
+            m_graphicsQueueFamilyIndex = UINT32_MAX;
+            for (size_t i = 0; i < families.size(); ++i)
+            {
+                const VkQueueFlags flags = families[i].queueFlags;
+                if ((flags & VK_QUEUE_GRAPHICS_BIT) && (flags & VK_QUEUE_COMPUTE_BIT))
+                {
+                    m_graphicsQueueFamilyIndex = u32(i);
+                    break;
+                }
+            }
+            if (m_graphicsQueueFamilyIndex == UINT32_MAX)
+            {
+                for (size_t i = 0; i < families.size(); ++i)
+                {
+                    if (families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)
+                    {
+                        m_graphicsQueueFamilyIndex = u32(i);
+                        break;
+                    }
+                }
+            }
+            if (m_graphicsQueueFamilyIndex == UINT32_MAX)
+            {
+                printLine(Print::Error, "[VulkanContext] No graphics queue family.");
+                return;
+            }
         }
 
         float queuePriority = 1.0f;
@@ -148,7 +195,13 @@ namespace mango::vulkan
             .pQueuePriorities = &queuePriority,
         };
 
-        std::vector<const char*> deviceExtensions = requiredDeviceExtensions();
+        // Headless compute does not need the swapchain extension.
+        std::vector<const char*> deviceExtensions =
+            surface ? requiredDeviceExtensions() : std::vector<const char*>{};
+#if defined(MANGO_PLATFORM_MACOS)
+        if (!surface)
+            deviceExtensions.push_back("VK_KHR_portability_subset");
+#endif
         for (const char* extension : settings.deviceExtensions)
         {
             deviceExtensions.push_back(extension);

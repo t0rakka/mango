@@ -120,14 +120,15 @@ void collectJpegs(const Path& path, std::vector<FileEntry>& out)
 } // namespace
 
 // ------------------------------------------------------------------------------
+// Headless TextureDecoder stress bench — no window, no swapchain, no event loop.
+// ------------------------------------------------------------------------------
 
-class JpegBenchWindow : public VulkanWindow
+class JpegBench
 {
-protected:
     const Args& m_args;
     std::vector<FileEntry> m_files;
 
-    std::unique_ptr<Allocator> m_allocator;
+    Allocator& m_allocator;
     std::unique_ptr<TextureDecoder> m_decoder;
 
     struct Inflight
@@ -145,29 +146,14 @@ protected:
 
     Stats m_stats;
     u64 m_t0_us = 0;
-    bool m_started = false;
-    bool m_finished = false;
 
 public:
-    JpegBenchWindow(VulkanContext& context, const Args& args, std::vector<FileEntry> files)
-        : VulkanWindow(context, 640, 360, 0)
-        , m_args(args)
+    JpegBench(VulkanContext& context, Allocator& allocator, const Args& args, std::vector<FileEntry> files)
+        : m_args(args)
         , m_files(std::move(files))
+        , m_allocator(allocator)
     {
         m_total_jobs = m_files.size() * size_t(std::max(m_args.count, 1));
-    }
-
-    ~JpegBenchWindow() override
-    {
-        m_decoder.reset();
-        m_inflight.clear();
-        m_allocator.reset();
-    }
-
-    void onDeviceReady() override
-    {
-        m_allocator = std::make_unique<Allocator>(
-            instance(), physicalDevice(), device(), VK_API_VERSION_1_3);
 
         TextureDecoderConfig config;
         config.compute = !m_args.cpu;
@@ -180,16 +166,13 @@ public:
             config.staging.limit = VkDeviceSize(m_args.staging_mb) << 20;
             config.staging.initial_chunk = std::min(config.staging.initial_chunk, config.staging.limit);
         }
-        config.wake = [this]
-        {
-            invalidate();
-            requestFrameIn(0);
-        };
+        // Headless: process() is polled on this thread; wake is optional.
+        config.wake = nullptr;
 
-        m_decoder = std::make_unique<TextureDecoder>(context(), *m_allocator, config);
+        m_decoder = std::make_unique<TextureDecoder>(context, m_allocator, config);
 
         VkPhysicalDeviceProperties props {};
-        vkGetPhysicalDeviceProperties(physicalDevice(), &props);
+        vkGetPhysicalDeviceProperties(context.physicalDevice(), &props);
 
         printLine("device     : {}", props.deviceName);
         printLine("files      : {} JPEG(s), count {}, total jobs {}",
@@ -202,46 +185,30 @@ public:
             config.max_concurrent_cpu,
             m_args.depth);
         printLine("");
-
-        m_t0_us = Time::us();
-        m_started = true;
-        pump();
-        requestFrameIn(0);
     }
 
-    void onFrame(const FrameInfo& info) override
+    ~JpegBench()
     {
-        MANGO_UNREFERENCED(info);
-        if (!m_decoder || m_finished)
-            return;
+        m_decoder.reset();
+        m_inflight.clear();
+    }
 
-        m_decoder->process();
-        pump();
+    void run()
+    {
+        m_t0_us = Time::us();
 
-        if (m_completed >= m_total_jobs && m_decoder->pending() == 0)
+        while (m_next < m_total_jobs || m_decoder->pending() > 0)
         {
-            finish();
-            return;
+            pump();
+            m_decoder->process();
         }
 
-        // Keep the owner thread spinning while the pipeline has room or work.
-        if (m_next < m_total_jobs || m_decoder->pending() > 0)
-            requestFrameIn(0);
-    }
-
-    void onKeyPress(Keycode code, u32 mask) override
-    {
-        MANGO_UNREFERENCED(mask);
-        if (code == KEYCODE_ESC)
-            requestQuit();
+        finish();
     }
 
 private:
     void pump()
     {
-        if (!m_decoder)
-            return;
-
         const size_t depth = size_t(std::max(m_args.depth, 1));
         while (m_next < m_total_jobs && m_decoder->pending() < depth)
             submitOne();
@@ -261,7 +228,6 @@ private:
             return;
         }
 
-        // Extension selects the JPEG decoder; bare ".jpg" is enough, full path is fine.
         TextureDecoder::Texture texture = m_decoder->decode(memory, entry.path,
             [this] (const TextureResult& result)
             {
@@ -347,7 +313,6 @@ private:
 
         if (result.status != TextureStatus::Ready && result.status != TextureStatus::Cancelled)
         {
-            // Outside the stats lock — recordFailure takes it.
             const std::string reason = result.error.empty()
                 ? std::string(getString(result.status))
                 : result.error;
@@ -357,8 +322,8 @@ private:
         // The benchmark never samples the texture. Return it at the fence.
         if (result.image && m_decoder && result.status == TextureStatus::Ready)
             m_decoder->recycleImage(result.image, result.info);
-        else if (result.image && m_allocator)
-            m_allocator->destroyImage(result.image);
+        else if (result.image)
+            m_allocator.destroyImage(result.image);
 
         ++m_completed;
     }
@@ -376,12 +341,8 @@ private:
 
     void finish()
     {
-        if (m_finished)
-            return;
-        m_finished = true;
-
         const u64 t1_us = Time::us();
-        const double wall_ms = m_started ? double(t1_us - m_t0_us) / 1000.0 : 0.0;
+        const double wall_ms = double(t1_us - m_t0_us) / 1000.0;
         const double wall_s = wall_ms / 1000.0;
 
         std::lock_guard lock(m_stats.mutex);
@@ -392,12 +353,12 @@ private:
 
         std::string summary = fmt::format(
             "==================================================\n"
-            "jpegbench  (TextureDecoder stress)\n"
-            "  wall       : {:.2f} ms ({:.2f} s)\n"
+            "jpegbench  (TextureDecoder stress, headless)\n"
+            "  wall       : {:.3f} seconds\n"
             "  jobs       : submitted={} ready={} failed={} cancelled={}\n"
             "  paths      : compute={} cpu={}\n"
             "  READY avg  : {:.2f} ms  (min {:.2f}, max {:.2f})\n",
-            wall_ms, wall_s,
+            wall_s,
             m_stats.submitted, m_stats.ready, m_stats.failed, m_stats.cancelled,
             m_stats.compute, m_stats.cpu,
             avg_ready,
@@ -453,7 +414,6 @@ private:
         summary += "==================================================\n";
 
         printLine("{}", summary);
-        requestQuit();
     }
 };
 
@@ -509,7 +469,7 @@ int mangoMain(const mango::CommandLine& commands)
     {
         printLine("usage: jpegbench [options] <folder>");
         printLine("  Recursively loads every JPEG under <folder> into vulkan::TextureDecoder");
-        printLine("  and measures READY throughput with a deep in-flight pipeline.");
+        printLine("  and measures READY throughput (headless — no window / swapchain).");
         printLine("");
         printLine("  tuning:");
         printLine("    --inflight N   compute slots (default 6; ~75 MB @ 24 MP each)");
@@ -563,10 +523,8 @@ int mangoMain(const mango::CommandLine& commands)
     if (args.validate)
         layers.push_back("VK_LAYER_KHRONOS_validation");
 
-    InstanceExtensionProperties instanceExtensions;
-    std::vector<const char*> extensions = vulkan::requiredSurfaceExtensions();
-    if (instanceExtensions.contains(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME))
-        extensions.push_back(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
+    // No surface / WSI extensions — this bench never presents.
+    std::vector<const char*> extensions;
 
     VkApplicationInfo applicationInfo =
     {
@@ -580,16 +538,16 @@ int mangoMain(const mango::CommandLine& commands)
 
     Instance instance(applicationInfo, layers, extensions);
     VulkanContext context(instance);
+    context.initialize();
+    if (!context.isDeviceReady())
+    {
+        printLine("Failed to create a headless Vulkan device.");
+        return 1;
+    }
 
-    JpegBenchWindow window(context, args, std::move(files));
-    window.setTitle("jpegbench");
-
-    EventLoopConfig config;
-    config.mode = FrameMode::OnDemand;
-
-    EventLoop loop;
-    loop.attach(window, config);
-    loop.run();
+    Allocator allocator(instance, context.physicalDevice(), context.device(), VK_API_VERSION_1_3);
+    JpegBench bench(context, allocator, args, std::move(files));
+    bench.run();
 
     return 0;
 }

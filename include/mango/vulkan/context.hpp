@@ -23,7 +23,7 @@ namespace mango::vulkan
         u32 m_graphicsQueueFamilyIndex = 0;
         VkQueue m_graphicsQueue = VK_NULL_HANDLE;
 
-        void createDevice(Window& window, VkSurfaceKHR surface, const VulkanDeviceConfig& settings);
+        void createDevice(Window* window, VkSurfaceKHR surface, const VulkanDeviceConfig& settings);
         bool verifyPresentation(VkSurfaceKHR surface) const;
 
     public:
@@ -31,7 +31,11 @@ namespace mango::vulkan
         explicit VulkanContext(Instance& instance);
         ~VulkanContext();
 
+        // Presentation path: selects a graphics + present queue for `surface`.
         void initialize(Window& window, VkSurfaceKHR surface, const VulkanDeviceConfig* config = nullptr);
+
+        // Headless path: no surface / swapchain. Selects a graphics (+ compute) queue.
+        void initialize(const VulkanDeviceConfig* config = nullptr);
 
         bool isDeviceReady() const
         {
