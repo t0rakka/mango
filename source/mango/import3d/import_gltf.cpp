@@ -19,6 +19,14 @@ namespace
 {
     using namespace mango;
 
+    // glTF relative URIs are percent-encoded on disk references
+    // (e.g. "test%20mesh.bin" → "test mesh.bin"). path() is the raw
+    // component; decode before opening a local file.
+    static std::string localUriFilename(const fastgltf::URI& uri)
+    {
+        return fastgltf::decodePercents(uri.path());
+    }
+
     struct Attribute
     {
         const u8* data = nullptr;
@@ -163,8 +171,7 @@ ImportGLTF::ImportGLTF(const filesystem::Path& path, const std::string& filename
             },
             [&] (const fastgltf::sources::URI& source)
             {
-                const auto pathView = source.uri->path();
-                std::string filename(pathView.begin(), pathView.end());
+                std::string filename = localUriFilename(*source.uri);
 
                 auto file = std::make_shared<filesystem::File>(path, filename);
                 ConstMemory memory = *file;
@@ -255,8 +262,7 @@ ImportGLTF::ImportGLTF(const filesystem::Path& path, const std::string& filename
             },
             [&] (const fastgltf::sources::URI& uri)
             {
-                const auto pathView = uri.uri->path();
-                const std::string filename(pathView.begin(), pathView.end());
+                const std::string filename = localUriFilename(*uri.uri);
                 const std::string ext = extensionFromMime(uri.mimeType);
                 source = ImageSource::fromFile(filename, ext, source.name);
                 printLine(Print::Verbose, "  URI: \"{}\"", filename);
