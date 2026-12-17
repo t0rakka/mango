@@ -168,8 +168,12 @@ namespace mango::vulkan
         void resize(VkExtent2D extent);
 
         // Bind the storage-image target. Call after creating or recreating the
-        // render target (not from encode). Waits for the device to become idle.
-        void bindTarget(VkImageView imageView);
+        // render target (not from encode). Waits for the device by default so
+        // in-flight encodes cannot see a torn descriptor write. Pass
+        // waitDevice=false when the caller already knows no submitted work still
+        // uses the previous binding (e.g. after its own fence wait). Resize and
+        // atlas growth still wait internally — those paths are infrequent.
+        void bindTarget(VkImageView imageView, bool waitDevice = true);
 
         // Phase A: queue text for this frame (CPU only, no VkCommandBuffer).
         void beginFrame();

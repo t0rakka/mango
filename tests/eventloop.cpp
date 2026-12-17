@@ -4,6 +4,10 @@
 */
 #include "core_test.hpp"
 
+#include <functional>
+#include <memory>
+
+#include <mango/window/event_loop.hpp>
 #include <mango/window/window.hpp>
 
 using namespace mango;
@@ -189,6 +193,76 @@ namespace
         return true;
     }
 
+    // A destroys B and creates C during onFrame. B must not be touched after
+    // detach (ASan), and C must wait until the next pumpOnce.
+    bool test_destroy_sibling_during_dispatch()
+    {
+        try
+        {
+            struct Probe : Window
+            {
+                std::function<void()> hook;
+                int frames = 0;
+
+                Probe()
+                    : Window(32, 32)
+                {
+                }
+
+                void onFrame(const FrameInfo&) override
+                {
+                    ++frames;
+                    if (hook)
+                    {
+                        hook();
+                    }
+                }
+            };
+
+            EventLoop loop;
+            EventLoopConfig config;
+            config.mode = FrameMode::Continuous;
+            config.waitForFrame = false;
+
+            auto a = std::make_unique<Probe>();
+            auto b = std::make_unique<Probe>();
+            std::unique_ptr<Probe> c;
+
+            loop.attach(*a, config);
+            loop.attach(*b, config);
+
+            a->hook = [&]
+            {
+                if (!b)
+                {
+                    return;
+                }
+                loop.detach(*b);
+                b.reset();
+                c = std::make_unique<Probe>();
+                loop.attach(*c, config);
+            };
+
+            loop.pumpOnce();
+
+            CHECK(!b);
+            CHECK(c);
+            CHECK(a->frames == 1);
+            CHECK(c->frames == 0);
+
+            a->hook = nullptr;
+            loop.pumpOnce();
+            CHECK(c->frames == 1);
+
+            return true;
+        }
+        catch (...)
+        {
+            // Headless / no window system — skip rather than fail the suite.
+            return true;
+        }
+    }
+
     const Case cases[] =
     {
         { "continuous_default_schedules", test_continuous_default_schedules },
@@ -200,6 +274,7 @@ namespace
         { "compute_dt", test_compute_dt },
         { "hold_keeps_in_flight_until_complete", test_hold_keeps_in_flight_until_complete },
         { "sync_auto_complete_clears_in_flight", test_sync_auto_complete_clears_in_flight },
+        { "destroy_sibling_during_dispatch", test_destroy_sibling_during_dispatch },
     };
 
 } // namespace

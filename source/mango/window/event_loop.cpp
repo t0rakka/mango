@@ -22,11 +22,26 @@ namespace mango
         clear();
     }
 
+    Window* EventLoop::findWindow(u64 id) const
+    {
+        for (const Registration& entry : m_windows)
+        {
+            if (entry.id == id)
+            {
+                return entry.window;
+            }
+        }
+        return nullptr;
+    }
+
     void EventLoop::attach(Window& window, const EventLoopConfig& config)
     {
-        if (std::find(m_windows.begin(), m_windows.end(), &window) != m_windows.end())
+        for (const Registration& entry : m_windows)
         {
-            return;
+            if (entry.window == &window)
+            {
+                return;
+            }
         }
 
         if (window.m_event_loop_runner && window.m_event_loop_runner != this)
@@ -37,7 +52,7 @@ namespace mango
         window.m_event_loop.config = config;
         window.syncDisplayRefreshRate();
 
-        m_windows.push_back(&window);
+        m_windows.push_back({ &window, m_next_id++ });
         window.m_event_loop_runner = this;
 
         if (!m_pump)
@@ -59,7 +74,7 @@ namespace mango
     {
         while (!m_windows.empty())
         {
-            detach(*m_windows.back());
+            detach(*m_windows.back().window);
         }
 
         m_pump = nullptr;
@@ -79,11 +94,11 @@ namespace mango
 
         m_running = true;
 
-        for (Window* window : m_windows)
+        for (const Registration& entry : m_windows)
         {
-            window->syncDisplayRefreshRate();
-            window->m_event_loop.reset();
-            window->onEventLoopStarting();
+            entry.window->syncDisplayRefreshRate();
+            entry.window->m_event_loop.reset();
+            entry.window->onEventLoopStarting();
         }
 
         window_peers::setActiveEventLoop(this);
@@ -92,9 +107,9 @@ namespace mango
 
         m_running = false;
 
-        for (Window* window : m_windows)
+        for (const Registration& entry : m_windows)
         {
-            window->m_event_loop.running = false;
+            entry.window->m_event_loop.running = false;
         }
     }
 
@@ -107,16 +122,43 @@ namespace mango
 
         m_running = false;
 
-        for (Window* window : m_windows)
+        for (const Registration& entry : m_windows)
         {
-            window->m_event_loop.running = false;
-            window->backend()->wakeEventLoop();
+            entry.window->m_event_loop.running = false;
+            entry.window->backend()->wakeEventLoop();
         }
     }
 
     bool EventLoop::isRunning() const
     {
         return m_running;
+    }
+
+    void EventLoop::pumpOnce()
+    {
+        if (m_running)
+        {
+            return;
+        }
+
+        if (m_windows.empty())
+        {
+            return;
+        }
+
+        m_running = true;
+        for (const Registration& entry : m_windows)
+        {
+            entry.window->m_event_loop.running = true;
+        }
+
+        dispatchFrames();
+
+        for (const Registration& entry : m_windows)
+        {
+            entry.window->m_event_loop.running = false;
+        }
+        m_running = false;
     }
 
     void EventLoop::dispatchFrames()
@@ -126,11 +168,22 @@ namespace mango
             return;
         }
 
-        // Snapshot so attach/detach from onFrame (e.g. opening a tool window) is safe.
-        const std::vector<Window*> snapshot = m_windows;
-        for (Window* window : snapshot)
+        // Snapshot registration ids, not pointers. A callback may detach and
+        // destroy another window (or allocate a new one that reuses the freed
+        // address). Resolve each id against the live table before dispatching;
+        // destroyed windows vanish, and windows attached mid-cycle wait until
+        // the next dispatchFrames().
+        std::vector<u64> snapshot;
+        snapshot.reserve(m_windows.size());
+        for (const Registration& entry : m_windows)
         {
-            if (window->m_event_loop_runner == this)
+            snapshot.push_back(entry.id);
+        }
+
+        for (u64 id : snapshot)
+        {
+            Window* window = findWindow(id);
+            if (window && window->m_event_loop_runner == this)
             {
                 window->dispatchFrame();
             }
@@ -146,9 +199,9 @@ namespace mango
 
         u32 timeout = EventLoopState::WAIT_INFINITE;
 
-        for (Window* window : m_windows)
+        for (const Registration& entry : m_windows)
         {
-            const u32 window_timeout = window->eventLoop().computeWaitTimeoutMs(now_us);
+            const u32 window_timeout = entry.window->eventLoop().computeWaitTimeoutMs(now_us);
 
             if (window_timeout == 0)
             {
@@ -175,11 +228,13 @@ namespace mango
             window.m_event_loop_runner = nullptr;
         }
 
-        m_windows.erase(std::remove(m_windows.begin(), m_windows.end(), &window), m_windows.end());
+        m_windows.erase(std::remove_if(m_windows.begin(), m_windows.end(),
+            [&] (const Registration& entry) { return entry.window == &window; }),
+            m_windows.end());
 
         if (m_pump == &window)
         {
-            m_pump = m_windows.empty() ? nullptr : m_windows.front();
+            m_pump = m_windows.empty() ? nullptr : m_windows.front().window;
         }
     }
 

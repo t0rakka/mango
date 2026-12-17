@@ -5,6 +5,7 @@
 #pragma once
 
 #include <vector>
+#include <mango/core/configure.hpp>
 #include <mango/window/window.hpp>
 
 namespace mango
@@ -19,6 +20,10 @@ namespace mango
     // EventLoop
     // -----------------------------------------------------------------------
 
+    // Multi-window frame pump. attach/detach are safe from onFrame:
+    // destroying another registered window during a callback must not
+    // use-after-free, and a window attached mid-dispatch waits until the
+    // next cycle (registration ids, not raw pointers, are snapshotted).
     class EventLoop : private NonCopyable
     {
     public:
@@ -39,11 +44,24 @@ namespace mango
         void dispatchFrames();
         u32 computeWaitTimeoutMs(u64 now_us) const;
 
+        // One dispatchFrames() without the native pump. For tests and tools that
+        // drive the loop themselves; no-op while run() is already active.
+        void pumpOnce();
+
     private:
         friend class Window;
         friend bool window_peers::isEventLoopPump(const Window* window);
 
-        std::vector<Window*> m_windows;
+        struct Registration
+        {
+            Window* window = nullptr;
+            u64 id = 0;
+        };
+
+        Window* findWindow(u64 id) const;
+
+        std::vector<Registration> m_windows;
+        u64 m_next_id = 1;
         Window* m_pump = nullptr;
         bool m_running = false;
     };

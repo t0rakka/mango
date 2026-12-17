@@ -595,7 +595,7 @@ namespace mango::vulkan
             reserveBatchBuffers(newExtent);
         }
 
-        void bindTargetView(VkImageView imageView)
+        void bindTargetView(VkImageView imageView, bool waitDevice)
         {
             if (!imageView || !targetDescriptorSet)
             {
@@ -607,7 +607,10 @@ namespace mango::vulkan
                 return;
             }
 
-            vkDeviceWaitIdle(device);
+            if (waitDevice)
+            {
+                vkDeviceWaitIdle(device);
+            }
             boundTargetView = imageView;
             writeTargetDescriptor(targetDescriptorSet, imageView);
         }
@@ -1466,9 +1469,9 @@ namespace mango::vulkan
         m_impl->resize(extent);
     }
 
-    void FontRenderer::bindTarget(VkImageView imageView)
+    void FontRenderer::bindTarget(VkImageView imageView, bool waitDevice)
     {
-        m_impl->bindTargetView(imageView);
+        m_impl->bindTargetView(imageView, waitDevice);
     }
 
     void FontRenderer::beginFrame()
