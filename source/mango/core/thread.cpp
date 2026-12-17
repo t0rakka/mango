@@ -337,7 +337,7 @@ namespace mango
             }
             else
             {
-                const u64 seen_epoch = m_wake_epoch.load(std::memory_order_acquire);
+                const auto seen_epoch = m_wake_epoch.load(std::memory_order_acquire);
 
                 const auto idle = steady_clock::now() - idle_start;
                 if (idle < kPauseFor)

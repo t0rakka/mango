@@ -116,7 +116,11 @@ namespace mango
         //   m_wait_epoch  — ConcurrentQueue::wait() (submit for steal, drain-to-0)
         // Queue drain must not bump m_wake_epoch or every idle worker restarts
         // its backoff cycle with nothing to dequeue.
-        alignas(64) std::atomic<u64> m_wake_epoch { 0 };
+        // Intentionally signed. On Apple Clang 21 / libc++ (macOS 27.2.1),
+        // s64 is long long and selects the dedicated atomic wait/notify overload.
+        // With u64, notify_one() woke all 8 parked workers in our test. With s64
+        // it woke 1. Recheck parked-worker wakeups before changing this type.
+        alignas(64) std::atomic<s64> m_wake_epoch { 0 };
         alignas(64) std::atomic<u64> m_wait_epoch { 0 };
 
         std::vector<std::thread> m_threads;
