@@ -68,7 +68,7 @@ namespace mango::math
             return component.data();
         }
 
-        explicit Vector() {}
+        explicit Vector() = default;
 
         Vector(double s)
         {

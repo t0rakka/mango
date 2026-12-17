@@ -67,7 +67,7 @@ namespace mango::math
             return component.data();
         }
 
-        explicit Vector() {}
+        explicit Vector() = default;
 
         Vector(float s)
         {

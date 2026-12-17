@@ -16,7 +16,7 @@ namespace mango::math
         using ScalarType = u16;
         enum { VectorSize = 8 };
 
-        VectorType m {};
+        VectorType m;
 
         ScalarType& operator [] (size_t index)
         {
@@ -40,7 +40,7 @@ namespace mango::math
             return reinterpret_cast<const ScalarType *>(this);
         }
 
-        explicit Vector() {}
+        explicit Vector() = default;
 
         Vector(u16 s)
             : m(simd::u16x8_set(s))

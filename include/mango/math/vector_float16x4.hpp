@@ -41,7 +41,7 @@ namespace mango::math
             return reinterpret_cast<const ScalarType *>(this);
         }
 
-        explicit Vector() {}
+        explicit Vector() = default;
 
         explicit Vector(const Vector<float, 4>& v)
             : m(simd::convert<simd::f16x4>(v.m))

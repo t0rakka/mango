@@ -40,7 +40,7 @@ namespace mango::math
             return reinterpret_cast<const ScalarType *>(this);
         }
 
-        explicit Vector() {}
+        explicit Vector() = default;
 
         Vector(s64 s)
             : m(simd::s64x8_set(s))

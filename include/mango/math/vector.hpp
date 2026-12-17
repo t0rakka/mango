@@ -304,9 +304,7 @@ namespace mango::math
             return component.data();
         }
 
-        explicit Vector()
-        {
-        }
+        explicit Vector() = default;
 
         explicit Vector(ScalarType s)
         {
@@ -396,9 +394,7 @@ namespace mango::math
             return component.data();
         }
 
-        explicit Vector()
-        {
-        }
+        explicit Vector() = default;
 
         explicit Vector(ScalarType s)
             : x(s), y(s)
@@ -483,9 +479,7 @@ namespace mango::math
             return component.data();
         }
 
-        explicit Vector()
-        {
-        }
+        explicit Vector() = default;
 
         explicit Vector(ScalarType s)
             : x(s)
@@ -584,9 +578,7 @@ namespace mango::math
             return component.data();
         }
 
-        explicit Vector()
-        {
-        }
+        explicit Vector() = default;
 
         explicit Vector(ScalarType s)
             : x(s)
@@ -925,6 +917,7 @@ namespace mango::math
     {
         VectorType m;
 
+        ScalarAccessor() = default;
         ScalarAccessor(const ScalarAccessor& accessor) = default;
 
         constexpr operator ScalarType () const noexcept
@@ -2243,6 +2236,38 @@ namespace mango::math
     {
         using ScalarType = typename T::ScalarType;
         return a * (ScalarType(1.0) / length(a));
+    }
+
+    // Like normalize(), but returns fallback when the vector has zero length.
+    // Keeps the fast normalize() unchanged for hot paths that already guarantee
+    // a non-zero input.
+    template <typename T, typename F>
+        requires resolves_to_vector<T> && (T::VectorSize >= 2 && T::VectorSize <= 4) &&
+                 (is_scalar<typename T::ScalarType>)
+    inline auto normalizeOr(const T& a, const F& fallback__)
+    {
+        using VectorType = T;
+        using ScalarType = typename T::ScalarType;
+        const ScalarType len2 = square(a);
+        if (len2 == ScalarType(0))
+            return VectorType(fallback__);
+        return a * (ScalarType(1.0) / math::sqrt(len2));
+    }
+
+    template <typename T, typename F>
+        requires resolves_to_vector<T> && (T::VectorSize >= 2 && T::VectorSize <= 4) &&
+                 (!is_scalar<typename T::ScalarType>)
+    inline auto normalizeOr(const T& a, const F& fallback__)
+    {
+        using VectorType = T;
+        using ScalarType = typename T::ScalarType;
+        VectorType fallback(fallback__);
+        const ScalarType len2 = square(a);
+        const ScalarType scale = simd::select(len2 > ScalarType(0),
+            ScalarType(1.0) / math::sqrt(len2), ScalarType(0));
+        const ScalarType use_fallback = simd::select(len2 > ScalarType(0),
+            ScalarType(0), ScalarType(1.0));
+        return a * scale + fallback * use_fallback;
     }
 
     template <typename A, typename B>

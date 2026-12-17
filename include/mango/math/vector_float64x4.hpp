@@ -23,7 +23,7 @@ namespace mango::math
 
         union
         {
-            simd::f64x4 m {};
+            simd::f64x4 m;
 
             LowAccessor<Vector<double, 2>, simd::f64x4> low;
             HighAccessor<Vector<double, 2>, simd::f64x4> high;
@@ -74,7 +74,7 @@ namespace mango::math
             return reinterpret_cast<const ScalarType *>(this);
         }
 
-        explicit Vector() {}
+        explicit Vector() = default;
 
         Vector(double s)
             : m(simd::f64x4_set(s))

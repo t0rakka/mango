@@ -24,7 +24,7 @@ namespace mango::math
 
         union
         {
-            simd::f32x4 m {};
+            simd::f32x4 m;
 
             LowAccessor<Vector<float, 2>, simd::f32x4> low;
             HighAccessor<Vector<float, 2>, simd::f32x4> high;
@@ -75,7 +75,7 @@ namespace mango::math
             return reinterpret_cast<const ScalarType *>(this);
         }
 
-        explicit Vector() {}
+        explicit Vector() = default;
 
         Vector(float s)
             : m(simd::f32x4_set(s))

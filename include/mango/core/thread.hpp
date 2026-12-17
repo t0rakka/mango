@@ -87,6 +87,7 @@ namespace mango
 
         void enqueue(Queue* queue, std::function<void()>&& func);
         void enqueue_bulk(Queue* queue, const std::vector<std::function<void()>>& functions);
+        void enqueue_bulk(Queue* queue, std::vector<std::function<void()>>&& functions);
         void process(Task& task);
         bool dequeue_and_process();
         void cancel(Queue* queue);
@@ -172,6 +173,7 @@ namespace mango
         }
 
         void enqueue_bulk(const std::vector<std::function<void()>>& functions);
+        void enqueue_bulk(std::vector<std::function<void()>>&& functions);
 
         bool isCancelled() const
         {

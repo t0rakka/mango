@@ -18,7 +18,7 @@ namespace mango::math
 
         union
         {
-            simd::u32x4 m {};
+            simd::u32x4 m;
 
             ScalarAccessor<u32, simd::u32x4, 0> x;
             ScalarAccessor<u32, simd::u32x4, 1> y;
@@ -66,7 +66,7 @@ namespace mango::math
             return reinterpret_cast<const ScalarType *>(this);
         }
 
-        explicit Vector() {}
+        explicit Vector() = default;
 
         Vector(u32 s)
             : m(simd::u32x4_set(s))

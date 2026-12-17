@@ -208,6 +208,23 @@ void test()
     test12(a, b);
 }
 
+void test_normalize_or_and_value_init()
+{
+    float32x3 zero(0, 0, 0);
+    float32x3 fallback(0, 1, 0);
+    check("[normalizeOr] zero:", normalizeOr(zero, fallback), 0, 1, 0);
+
+    float32x3 v(3, 0, 4);
+    float32x3 n = normalizeOr(v, fallback);
+    check("[normalizeOr] 3-4-5:", n, 0.6f, 0, 0.8f);
+
+    // Value-init zeroes; default-init may leave garbage (not asserted).
+    float32x3 a {};
+    float32x4 b {};
+    check("[value-init] float32x3 {}:", a, 0, 0, 0);
+    check("[value-init] float32x4 {}:", b, 0, 0, 0, 0);
+}
+
 void test_swizzle_assign()
 {
     // Same-type swizzle must write only the selected lanes.
@@ -1068,6 +1085,7 @@ int main()
     // validation
     test();
     test_swizzle_assign();
+    test_normalize_or_and_value_init();
 
     // regression testing
     test_vec_size();

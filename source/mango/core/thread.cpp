@@ -385,6 +385,35 @@ namespace mango
         m_wake_epoch.notify_all();
     }
 
+    void ThreadPool::enqueue_bulk(Queue* queue, std::vector<std::function<void()>>&& functions)
+    {
+        const size_t count = functions.size();
+        if (!count)
+            return;
+
+        std::vector<Task> tasks;
+        tasks.reserve(count);
+        for (size_t i = 0; i < count; ++i)
+        {
+            tasks.push_back(Task
+            {
+                .queue = queue,
+                .func = std::move(functions[i])
+            });
+        }
+        functions.clear();
+
+        queue->task_counter.fetch_add(count, std::memory_order_relaxed);
+        if (!m_queue->tasks.enqueue_bulk(std::make_move_iterator(tasks.begin()), count))
+        {
+            queue->task_counter.fetch_sub(count, std::memory_order_relaxed);
+            MANGO_EXCEPTION("[ThreadPool] Failed to enqueue bulk tasks.");
+        }
+
+        m_wake_epoch.fetch_add(1, std::memory_order_release);
+        m_wake_epoch.notify_all();
+    }
+
     void ThreadPool::process(Task& task)
     {
         Queue* queue = task.queue;
@@ -492,6 +521,8 @@ namespace mango
     {
         if (m_nested)
         {
+            // Increment only after a successful push so a throwing move cannot
+            // leave the counter permanently elevated.
             m_nested->tasks.emplace_back(std::move(func));
             ++m_queue.task_counter;
             return;
@@ -504,7 +535,9 @@ namespace mango
     {
         if (m_nested)
         {
-            size_t count = functions.size();
+            const size_t count = functions.size();
+            if (!count)
+                return;
             m_nested->tasks.insert(m_nested->tasks.end(), functions.begin(), functions.end());
             m_queue.task_counter += count;
             return;
@@ -513,12 +546,36 @@ namespace mango
         m_pool.enqueue_bulk(&m_queue, functions);
     }
 
+    void ConcurrentQueue::enqueue_bulk(std::vector<std::function<void()>>&& functions)
+    {
+        if (m_nested)
+        {
+            const size_t count = functions.size();
+            if (!count)
+                return;
+            m_nested->tasks.insert(m_nested->tasks.end(),
+                std::make_move_iterator(functions.begin()),
+                std::make_move_iterator(functions.end()));
+            functions.clear();
+            m_queue.task_counter += count;
+            return;
+        }
+
+        m_pool.enqueue_bulk(&m_queue, std::move(functions));
+    }
+
     void ConcurrentQueue::run_nested_task()
     {
         auto func = std::move(m_nested->tasks.front());
         m_nested->tasks.pop_front();
 
         ThreadPoolDepthGuard guard;
+
+        struct Complete
+        {
+            ThreadPool::Queue* queue;
+            ~Complete() { --queue->task_counter; }
+        } complete { &m_queue };
 
         if (!m_queue.cancelled)
         {
@@ -532,8 +589,6 @@ namespace mango
                 func();
             }
         }
-
-        --m_queue.task_counter;
     }
 
     ConcurrentQueue::ConcurrentQueue()
