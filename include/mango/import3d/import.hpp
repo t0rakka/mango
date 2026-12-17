@@ -6,6 +6,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <mango/import3d/mesh.hpp>
 #include <mango/import3d/import_3ds.hpp>
@@ -33,5 +34,12 @@ namespace mango::import3d
     // directly with the same contract, or resolve path/filename yourself.
     // Throws on unsupported extension or importer failure.
     std::shared_ptr<Scene> importScene(const filesystem::Path& path, const std::string& filename);
+
+    // Like isImageDecoder: filename, ".gltf", or "gltf". Case-insensitive.
+    // Matches the formats importScene() accepts (not .bvh — that is ImportBVH).
+    bool isImport3D(const std::string& filename);
+
+    // Lowercase extensions with a leading dot, e.g. ".gltf". Stable order.
+    std::vector<std::string> getImport3DExtensions();
 
 } // namespace mango::import3d
