@@ -93,15 +93,31 @@ namespace mango
         void cancel(Queue* queue);
         void wait(Queue* queue);
 
+        // Worker parking (submission / shutdown only — never on queue drain).
+        void wake_one_worker();
+        void wake_all_workers();
+        // Cooperative waiters + zero-worker steal (submission and drain-to-zero).
+        void notify_waiters();
+        // Publication of new work: wake workers and cooperative stealers.
+        void signal_work(bool wake_all);
+        // Counter decrement used by process() and failed-publish rollback.
+        // Notifies waiters iff the outstanding count reaches zero. Touches only
+        // pool notify state after the sub so a waiter may destroy the queue.
+        void account_completed(Queue* queue, size_t count);
+
     private:
         struct TaskQueue;
         alignas(64) TaskQueue* m_queue;
 
         alignas(64) std::atomic<bool> m_stop { false };
-        // C++20 atomic wait/notify — no mutex. Producers bump the epoch and
-        // notify; workers park with wait(seen). Avoids the lost-wakeup race of
-        // condition_variable when the producer never takes the wait mutex.
+        // C++20 atomic wait/notify — no mutex. Two epochs keep worker parking
+        // separate from cooperative completion:
+        //   m_wake_epoch  — idle workers (submit / shutdown)
+        //   m_wait_epoch  — ConcurrentQueue::wait() (submit for steal, drain-to-0)
+        // Queue drain must not bump m_wake_epoch or every idle worker restarts
+        // its backoff cycle with nothing to dequeue.
         alignas(64) std::atomic<u64> m_wake_epoch { 0 };
+        alignas(64) std::atomic<u64> m_wait_epoch { 0 };
 
         std::vector<std::thread> m_threads;
         std::vector<WorkerState> m_workers;

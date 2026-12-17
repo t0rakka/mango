@@ -163,8 +163,8 @@ namespace mango
     ThreadPool::~ThreadPool()
     {
         m_stop.store(true, std::memory_order_release);
-        m_wake_epoch.fetch_add(1, std::memory_order_release);
-        m_wake_epoch.notify_all();
+        wake_all_workers();
+        notify_waiters();
 
         for (auto& thread : m_threads)
         {
@@ -212,10 +212,48 @@ namespace mango
         constexpr auto kPauseFor = microseconds(32);
         constexpr auto kYieldFor = microseconds(256);
 
-        // Cooperative wait: steal, then brief spin/yield, then park on the wake
-        // epoch until work appears or the queue drains (workers notify on 0).
+        // Cooperative wait: steal, then brief spin/yield, then park on the wait
+        // epoch until new work appears (steal) or the queue drains to zero.
         constexpr u32 kCoopPauseSpins = 64;
         constexpr u32 kCoopYieldSpins = 256;
+    }
+
+    void ThreadPool::wake_one_worker()
+    {
+        m_wake_epoch.fetch_add(1, std::memory_order_release);
+        m_wake_epoch.notify_one();
+    }
+
+    void ThreadPool::wake_all_workers()
+    {
+        m_wake_epoch.fetch_add(1, std::memory_order_release);
+        m_wake_epoch.notify_all();
+    }
+
+    void ThreadPool::notify_waiters()
+    {
+        m_wait_epoch.fetch_add(1, std::memory_order_release);
+        m_wait_epoch.notify_all();
+    }
+
+    void ThreadPool::signal_work(bool wake_all)
+    {
+        if (wake_all)
+            wake_all_workers();
+        else
+            wake_one_worker();
+
+        // Waiters steal for forward progress (required when the pool has zero
+        // workers). Submission must not take a mutex.
+        notify_waiters();
+    }
+
+    void ThreadPool::account_completed(Queue* queue, size_t count)
+    {
+        // Last outstanding task: wake cooperative waiters only. Never bump
+        // m_wake_epoch here — idle workers have nothing to dequeue.
+        if (queue->task_counter.fetch_sub(count, std::memory_order_acq_rel) == count)
+            notify_waiters();
     }
 
     std::vector<float> ThreadPool::utilization()
@@ -347,12 +385,11 @@ namespace mango
         queue->task_counter.fetch_add(1, std::memory_order_relaxed);
         if (!m_queue->tasks.enqueue(std::move(task)))
         {
-            queue->task_counter.fetch_sub(1, std::memory_order_relaxed);
+            account_completed(queue, 1);
             MANGO_EXCEPTION("[ThreadPool] Failed to enqueue task.");
         }
 
-        m_wake_epoch.fetch_add(1, std::memory_order_release);
-        m_wake_epoch.notify_one();
+        signal_work(false);
     }
 
     void ThreadPool::enqueue_bulk(Queue* queue, const std::vector<std::function<void()>>& functions)
@@ -377,12 +414,11 @@ namespace mango
         queue->task_counter.fetch_add(count, std::memory_order_relaxed);
         if (!m_queue->tasks.enqueue_bulk(std::make_move_iterator(tasks.begin()), count))
         {
-            queue->task_counter.fetch_sub(count, std::memory_order_relaxed);
+            account_completed(queue, count);
             MANGO_EXCEPTION("[ThreadPool] Failed to enqueue bulk tasks.");
         }
 
-        m_wake_epoch.fetch_add(1, std::memory_order_release);
-        m_wake_epoch.notify_all();
+        signal_work(true);
     }
 
     void ThreadPool::enqueue_bulk(Queue* queue, std::vector<std::function<void()>>&& functions)
@@ -406,12 +442,11 @@ namespace mango
         queue->task_counter.fetch_add(count, std::memory_order_relaxed);
         if (!m_queue->tasks.enqueue_bulk(std::make_move_iterator(tasks.begin()), count))
         {
-            queue->task_counter.fetch_sub(count, std::memory_order_relaxed);
+            account_completed(queue, count);
             MANGO_EXCEPTION("[ThreadPool] Failed to enqueue bulk tasks.");
         }
 
-        m_wake_epoch.fetch_add(1, std::memory_order_release);
-        m_wake_epoch.notify_all();
+        signal_work(true);
     }
 
     void ThreadPool::process(Task& task)
@@ -427,12 +462,7 @@ namespace mango
             Queue* queue;
             ~Complete()
             {
-                if (queue->task_counter.fetch_sub(1, std::memory_order_acq_rel) == 1)
-                {
-                    // Last task drained — wake cooperative waiters (and any idle workers).
-                    pool->m_wake_epoch.fetch_add(1, std::memory_order_release);
-                    pool->m_wake_epoch.notify_all();
-                }
+                pool->account_completed(queue, 1);
             }
         } complete { this, queue };
 
@@ -474,7 +504,7 @@ namespace mango
             }
 
             // Remaining work is running on workers (or will be). Avoid burning a
-            // core: brief pause/yield, then park until a wake (new work or drain).
+            // core: brief pause/yield, then park until new work (steal) or drain.
             if (spins < kCoopPauseSpins)
             {
                 pause();
@@ -487,7 +517,7 @@ namespace mango
             }
             else
             {
-                const u64 seen = m_wake_epoch.load(std::memory_order_acquire);
+                const u64 seen = m_wait_epoch.load(std::memory_order_acquire);
                 if (queue->task_counter.load(std::memory_order_acquire) == 0)
                     break;
                 if (dequeue_and_process())
@@ -495,7 +525,7 @@ namespace mango
                     spins = 0;
                     continue;
                 }
-                m_wake_epoch.wait(seen, std::memory_order_acquire);
+                m_wait_epoch.wait(seen, std::memory_order_acquire);
                 spins = 0;
             }
         }
