@@ -2,6 +2,7 @@
     MANGO Multimedia Development Platform
     Copyright (C) 2012-2026 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
+#include <type_traits>
 #include <mango/math/math.hpp>
 #include <mango/core/system.hpp>
 
@@ -205,6 +206,45 @@ void test()
     test10(a, b);
     test11(a, b);
     test12(a, b);
+}
+
+void test_swizzle_assign()
+{
+    // Same-type swizzle must write only the selected lanes.
+    {
+        float32x3 a(1, 2, 3);
+        float32x3 b(4, 5, 6);
+        a.xy = b.xy;
+        check("[swizzle] a.xy = b.xy:", a, 4, 5, 3);
+    }
+    {
+        float32x4 a(1, 2, 3, 4);
+        float32x4 b(5, 6, 7, 8);
+        a.xy = b.xy;
+        check("[swizzle] a4.xy = b4.xy:", a, 5, 6, 3, 4);
+    }
+
+    // Aliased permute: materialize source before writing.
+    {
+        float32x3 a(1, 2, 3);
+        a.yxz = a;
+        check("[swizzle] a.yxz = a:", a, 2, 1, 3);
+    }
+    {
+        float32x3 a(1, 2, 3);
+        a.xy = a.yx;
+        check("[swizzle] a.xy = a.yx:", a, 2, 1, 3);
+    }
+    {
+        float32x4 a(1, 2, 3, 4);
+        a.wzyx = a;
+        check("[swizzle] a.wzyx = a:", a, 4, 3, 2, 1);
+    }
+
+    // Repeated-index destinations must not be assignable.
+    static_assert(!std::is_assignable_v<decltype(float32x3{}.xx), float32x2>);
+    static_assert(!std::is_assignable_v<decltype(float32x3{}.xx), decltype(float32x3{}.xx)>);
+    static_assert(std::is_assignable_v<decltype(float32x3{}.xy), float32x2>);
 }
 
 // ----------------------------------------------------------------------
@@ -1027,6 +1067,7 @@ int main()
 
     // validation
     test();
+    test_swizzle_assign();
 
     // regression testing
     test_vec_size();

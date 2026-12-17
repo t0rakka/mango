@@ -97,10 +97,10 @@ namespace mango
         alignas(64) TaskQueue* m_queue;
 
         alignas(64) std::atomic<bool> m_stop { false };
+        // C++20 atomic wait/notify — no mutex. Producers bump the epoch and
+        // notify; workers park with wait(seen). Avoids the lost-wakeup race of
+        // condition_variable when the producer never takes the wait mutex.
         alignas(64) std::atomic<u64> m_wake_epoch { 0 };
-
-        std::mutex m_queue_mutex;
-        std::condition_variable m_queue_condition;
 
         std::vector<std::thread> m_threads;
         std::vector<WorkerState> m_workers;

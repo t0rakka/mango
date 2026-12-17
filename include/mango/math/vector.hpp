@@ -1025,11 +1025,24 @@ namespace mango::math
             return VectorType(x, y);
         }
 
-        constexpr ShuffleAccessor& operator = (const VectorType& v) noexcept
+        constexpr ShuffleAccessor& operator = (const ShuffleAccessor& other) noexcept
             requires is_writable
         {
-            m[X] = v.x;
-            m[Y] = v.y;
+            // Same-type assign must not copy whole storage (would clobber other lanes).
+            const VectorType temp = other;
+            return *this = temp;
+        }
+
+        ShuffleAccessor& operator = (const ShuffleAccessor&) noexcept
+            requires (!is_writable) = delete;
+
+        constexpr ShuffleAccessor& operator = (VectorType v) noexcept
+            requires is_writable
+        {
+            // By-value materializes the source before any write (alias-safe).
+            const VectorType temp = v;
+            m[X] = temp.x;
+            m[Y] = temp.y;
             return *this;
         }
     };
@@ -1053,12 +1066,25 @@ namespace mango::math
             return VectorType(x, y, z);
         }
 
-        constexpr ShuffleAccessor& operator = (const VectorType& v) noexcept
+        constexpr ShuffleAccessor& operator = (const ShuffleAccessor& other) noexcept
             requires is_writable
         {
-            m[X] = v.x;
-            m[Y] = v.y;
-            m[Z] = v.z;
+            // Same-type assign must not copy whole storage (would clobber other lanes).
+            const VectorType temp = other;
+            return *this = temp;
+        }
+
+        ShuffleAccessor& operator = (const ShuffleAccessor&) noexcept
+            requires (!is_writable) = delete;
+
+        constexpr ShuffleAccessor& operator = (VectorType v) noexcept
+            requires is_writable
+        {
+            // By-value materializes the source before any write (alias-safe).
+            const VectorType temp = v;
+            m[X] = temp.x;
+            m[Y] = temp.y;
+            m[Z] = temp.z;
             return *this;
         }
     };
@@ -1083,13 +1109,26 @@ namespace mango::math
             return VectorType(x, y, z, w);
         }
 
-        constexpr ShuffleAccessor& operator = (const VectorType& v) noexcept
+        constexpr ShuffleAccessor& operator = (const ShuffleAccessor& other) noexcept
             requires is_writable
         {
-            m[X] = v.x;
-            m[Y] = v.y;
-            m[Z] = v.z;
-            m[W] = v.w;
+            // Same-type assign must not copy whole storage (would clobber other lanes).
+            const VectorType temp = other;
+            return *this = temp;
+        }
+
+        ShuffleAccessor& operator = (const ShuffleAccessor&) noexcept
+            requires (!is_writable) = delete;
+
+        constexpr ShuffleAccessor& operator = (VectorType v) noexcept
+            requires is_writable
+        {
+            // By-value materializes the source before any write (alias-safe).
+            const VectorType temp = v;
+            m[X] = temp.x;
+            m[Y] = temp.y;
+            m[Z] = temp.z;
+            m[W] = temp.w;
             return *this;
         }
     };
@@ -1114,11 +1153,22 @@ namespace mango::math
             return VectorType(x, y);
         }
 
-        constexpr ShuffleAccessor& operator = (const VectorType& v) noexcept
+        constexpr ShuffleAccessor& operator = (const ShuffleAccessor& other) noexcept
             requires is_writable
         {
-            m = simd::set_component<X>(m, v.x);
-            m = simd::set_component<Y>(m, v.y);
+            const VectorType temp = other;
+            return *this = temp;
+        }
+
+        ShuffleAccessor& operator = (const ShuffleAccessor&) noexcept
+            requires (!is_writable) = delete;
+
+        constexpr ShuffleAccessor& operator = (VectorType v) noexcept
+            requires is_writable
+        {
+            const VectorType temp = v;
+            m = simd::set_component<X>(m, temp.x);
+            m = simd::set_component<Y>(m, temp.y);
             return *this;
         }
     };
@@ -1142,12 +1192,23 @@ namespace mango::math
             return VectorType(x, y, z);
         }
 
-        constexpr ShuffleAccessor& operator = (const VectorType& v) noexcept
+        constexpr ShuffleAccessor& operator = (const ShuffleAccessor& other) noexcept
             requires is_writable
         {
-            m = simd::set_component<X>(m, v.x);
-            m = simd::set_component<Y>(m, v.y);
-            m = simd::set_component<Z>(m, v.z);
+            const VectorType temp = other;
+            return *this = temp;
+        }
+
+        ShuffleAccessor& operator = (const ShuffleAccessor&) noexcept
+            requires (!is_writable) = delete;
+
+        constexpr ShuffleAccessor& operator = (VectorType v) noexcept
+            requires is_writable
+        {
+            const VectorType temp = v;
+            m = simd::set_component<X>(m, temp.x);
+            m = simd::set_component<Y>(m, temp.y);
+            m = simd::set_component<Z>(m, temp.z);
             return *this;
         }
     };
@@ -1168,14 +1229,24 @@ namespace mango::math
             return simd::shuffle<X, Y, Z, W>(m);
         }
 
-        constexpr ShuffleAccessor& operator = (const VectorType& v) noexcept
+        constexpr ShuffleAccessor& operator = (const ShuffleAccessor& other) noexcept
             requires is_writable
         {
-            // NOTE: We can optimize this into a shuffle when input is 4-lane simd vector.
-            m = simd::set_component<X>(m, v.x);
-            m = simd::set_component<Y>(m, v.y);
-            m = simd::set_component<Z>(m, v.z);
-            m = simd::set_component<W>(m, v.w);
+            const VectorType temp = other;
+            return *this = temp;
+        }
+
+        ShuffleAccessor& operator = (const ShuffleAccessor&) noexcept
+            requires (!is_writable) = delete;
+
+        constexpr ShuffleAccessor& operator = (VectorType v) noexcept
+            requires is_writable
+        {
+            const VectorType temp = v;
+            m = simd::set_component<X>(m, temp.x);
+            m = simd::set_component<Y>(m, temp.y);
+            m = simd::set_component<Z>(m, temp.z);
+            m = simd::set_component<W>(m, temp.w);
             return *this;
         }
     };
@@ -2187,7 +2258,7 @@ namespace mango::math
 
     template <typename A, typename B>
         requires resolves_to_vector<A> && (A::VectorSize == 2 || A::VectorSize == 3) &&
-                 resolves_to_vector<B> && (B::VectorSize == 2 || B::VectorSize == 3)
+                 resolves_to_vector<B> && (A::VectorSize == B::VectorSize)
     inline auto reflect(const A& v__, const B& normal__)
     {
         using VectorType = resolve_t<A, B>;
@@ -2199,7 +2270,7 @@ namespace mango::math
 
     template <typename A, typename B, typename S>
         requires resolves_to_vector<A> && (A::VectorSize == 2 || A::VectorSize == 3) &&
-                 resolves_to_vector<B> && (B::VectorSize == 2 || B::VectorSize == 3) &&
+                 resolves_to_vector<B> && (A::VectorSize == B::VectorSize) &&
                  (is_scalar<typename A::ScalarType> || is_scalar<typename B::ScalarType>)
     inline auto refract(const A& v__, const B& normal__, S factor__)
     {
@@ -2220,7 +2291,7 @@ namespace mango::math
 
     template <typename A, typename B, typename S>
         requires resolves_to_vector<A> && (A::VectorSize == 2 || A::VectorSize == 3) &&
-                 resolves_to_vector<B> && (B::VectorSize == 2 || B::VectorSize == 3) &&
+                 resolves_to_vector<B> && (A::VectorSize == B::VectorSize) &&
                  (!is_scalar<typename A::ScalarType> && !is_scalar<typename B::ScalarType>)
     inline auto refract(const A& v__, const B& normal__, S factor__)
     {
@@ -2231,8 +2302,8 @@ namespace mango::math
         ScalarType factor = ScalarType(factor__);
         ScalarType vdotn = dot(v, normal);
         ScalarType p = ScalarType(1.0) - factor * factor * (ScalarType(1.0) - vdotn * vdotn);
-        // NOTE: This must be simd vector, scalars can't select
-        ScalarType scale = simd::select(p > ScalarType(0.0), ScalarType(1.0), ScalarType(0.0));
+        // Match scalar: transmit when p >= 0 (critical-angle boundary).
+        ScalarType scale = simd::select(p >= ScalarType(0.0), ScalarType(1.0), ScalarType(0.0));
         return (v * factor - normal * (math::sqrt(p * scale) + factor * vdotn)) * scale;
     }
 

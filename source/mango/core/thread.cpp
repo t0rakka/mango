@@ -4,6 +4,7 @@
 */
 #include <chrono>
 #include <deque>
+#include <iterator>
 #include <mango/core/system.hpp>
 #include <mango/core/thread.hpp>
 #include "../../external/concurrentqueue/concurrentqueue.h"
@@ -161,9 +162,9 @@ namespace mango
 
     ThreadPool::~ThreadPool()
     {
-        m_stop = true;
+        m_stop.store(true, std::memory_order_release);
         m_wake_epoch.fetch_add(1, std::memory_order_release);
-        m_queue_condition.notify_all();
+        m_wake_epoch.notify_all();
 
         for (auto& thread : m_threads)
         {
@@ -205,11 +206,16 @@ namespace mango
                 steady_clock::now().time_since_epoch()).count());
         }
 
-        // Worker idle backoff: brief pause/yield, then park on the condition variable.
-        // Wake is notify-driven via m_wake_epoch (no timed wait — avoids libc++ /
+        // Worker idle backoff: brief pause/yield, then park on atomic wait.
+        // Wake is epoch + notify (no timed wait — avoids libc++ /
         // pthread_cond_timedwait aborts after long uptime / sleep-wake on macOS).
         constexpr auto kPauseFor = microseconds(32);
         constexpr auto kYieldFor = microseconds(256);
+
+        // Cooperative wait: steal, then brief spin/yield, then park on the wake
+        // epoch until work appears or the queue drains (workers notify on 0).
+        constexpr u32 kCoopPauseSpins = 64;
+        constexpr u32 kCoopYieldSpins = 256;
     }
 
     std::vector<float> ThreadPool::utilization()
@@ -228,7 +234,8 @@ namespace mango
             {
                 u64 busy = m_workers[i].busy_ns.load(std::memory_order_relaxed);
                 const u64 stamp = m_workers[i].busy_stamp_ns.load(std::memory_order_relaxed);
-                if (stamp)
+                // stamp can exceed now_ns if the worker started after our sample time.
+                if (stamp && stamp <= now_ns)
                     busy += now_ns - stamp;
                 m_utilization_busy_ns[i] = busy;
             }
@@ -244,8 +251,12 @@ namespace mango
         {
             u64 busy = m_workers[i].busy_ns.load(std::memory_order_relaxed);
             const u64 stamp = m_workers[i].busy_stamp_ns.load(std::memory_order_relaxed);
-            if (stamp)
+            if (stamp && stamp <= now_ns)
                 busy += now_ns - stamp;
+
+            // Never let the accumulated sample regress (stamp clear/race windows).
+            if (busy < m_utilization_busy_ns[i])
+                busy = m_utilization_busy_ns[i];
 
             const u64 delta = busy - m_utilization_busy_ns[i];
             m_utilization_busy_ns[i] = busy;
@@ -313,15 +324,11 @@ namespace mango
 
                     idle_start = steady_clock::now();
                 }
-                else
+                else if (!m_stop.load(std::memory_order_acquire))
                 {
-                    std::unique_lock<std::mutex> lock(m_queue_mutex);
-                    m_queue_condition.wait(lock, [this, seen_epoch]
-                    {
-                        return m_stop.load(std::memory_order_relaxed)
-                            || m_wake_epoch.load(std::memory_order_acquire) != seen_epoch;
-                    });
-
+                    // If the producer bumped the epoch after seen_epoch was loaded,
+                    // wait returns immediately — no lost wakeup.
+                    m_wake_epoch.wait(seen_epoch, std::memory_order_acquire);
                     idle_start = steady_clock::now();
                 }
             }
@@ -336,32 +343,46 @@ namespace mango
             .func = std::move(func)
         };
 
-        ++queue->task_counter;
+        // Account only after the task object exists; roll back if publish fails.
+        queue->task_counter.fetch_add(1, std::memory_order_relaxed);
+        if (!m_queue->tasks.enqueue(std::move(task)))
+        {
+            queue->task_counter.fetch_sub(1, std::memory_order_relaxed);
+            MANGO_EXCEPTION("[ThreadPool] Failed to enqueue task.");
+        }
 
-        m_queue->tasks.enqueue(std::move(task));
         m_wake_epoch.fetch_add(1, std::memory_order_release);
-        m_queue_condition.notify_one();
+        m_wake_epoch.notify_one();
     }
 
     void ThreadPool::enqueue_bulk(Queue* queue, const std::vector<std::function<void()>>& functions)
     {
-        size_t count = functions.size();
-        queue->task_counter += count;
+        const size_t count = functions.size();
+        if (!count)
+            return;
 
-        std::vector<Task> tasks(count);
-
+        // Build the task array before touching the counter so a throwing
+        // callable copy cannot leave outstanding work.
+        std::vector<Task> tasks;
+        tasks.reserve(count);
         for (size_t i = 0; i < count; ++i)
         {
-            tasks[i] =
+            tasks.push_back(Task
             {
                 .queue = queue,
-                .func = std::move(functions[i])
-            };
+                .func = functions[i]
+            });
         }
 
-        m_queue->tasks.enqueue_bulk(tasks.data(), count);
+        queue->task_counter.fetch_add(count, std::memory_order_relaxed);
+        if (!m_queue->tasks.enqueue_bulk(std::make_move_iterator(tasks.begin()), count))
+        {
+            queue->task_counter.fetch_sub(count, std::memory_order_relaxed);
+            MANGO_EXCEPTION("[ThreadPool] Failed to enqueue bulk tasks.");
+        }
+
         m_wake_epoch.fetch_add(1, std::memory_order_release);
-        m_queue_condition.notify_all();
+        m_wake_epoch.notify_all();
     }
 
     void ThreadPool::process(Task& task)
@@ -370,7 +391,22 @@ namespace mango
 
         ThreadPoolDepthGuard guard;
 
-        // check if the task is cancelled
+        // Always complete accounting, even if the callable throws.
+        struct Complete
+        {
+            ThreadPool* pool;
+            Queue* queue;
+            ~Complete()
+            {
+                if (queue->task_counter.fetch_sub(1, std::memory_order_acq_rel) == 1)
+                {
+                    // Last task drained — wake cooperative waiters (and any idle workers).
+                    pool->m_wake_epoch.fetch_add(1, std::memory_order_release);
+                    pool->m_wake_epoch.notify_all();
+                }
+            }
+        } complete { this, queue };
+
         if (!queue->cancelled)
         {
             if (queue->name.empty())
@@ -383,8 +419,6 @@ namespace mango
                 task.func();
             }
         }
-
-        --queue->task_counter;
     }
 
     bool ThreadPool::dequeue_and_process()
@@ -401,9 +435,40 @@ namespace mango
 
     void ThreadPool::wait(Queue* queue)
     {
-        while (queue->task_counter > 0)
+        u32 spins = 0;
+        while (queue->task_counter.load(std::memory_order_acquire) > 0)
         {
-            dequeue_and_process();
+            if (dequeue_and_process())
+            {
+                spins = 0;
+                continue;
+            }
+
+            // Remaining work is running on workers (or will be). Avoid burning a
+            // core: brief pause/yield, then park until a wake (new work or drain).
+            if (spins < kCoopPauseSpins)
+            {
+                pause();
+                ++spins;
+            }
+            else if (spins < kCoopYieldSpins)
+            {
+                std::this_thread::yield();
+                ++spins;
+            }
+            else
+            {
+                const u64 seen = m_wake_epoch.load(std::memory_order_acquire);
+                if (queue->task_counter.load(std::memory_order_acquire) == 0)
+                    break;
+                if (dequeue_and_process())
+                {
+                    spins = 0;
+                    continue;
+                }
+                m_wake_epoch.wait(seen, std::memory_order_acquire);
+                spins = 0;
+            }
         }
     }
 
@@ -479,10 +544,7 @@ namespace mango
         {
             m_nested = std::make_unique<NestedQueue>();
         }
-        else
-        {
-            m_pool.m_queue_condition.notify_one();
-        }
+        // Nested queues stay local; no wake — nothing was submitted yet.
     }
 
     ConcurrentQueue::ConcurrentQueue(const std::string& name)
@@ -493,10 +555,7 @@ namespace mango
         {
             m_nested = std::make_unique<NestedQueue>();
         }
-        else
-        {
-            m_pool.m_queue_condition.notify_one();
-        }
+        // Nested queues stay local; no wake — nothing was submitted yet.
     }
 
     ConcurrentQueue::ConcurrentQueue(ThreadPool& pool)
@@ -507,10 +566,7 @@ namespace mango
         {
             m_nested = std::make_unique<NestedQueue>();
         }
-        else
-        {
-            m_pool.m_queue_condition.notify_one();
-        }
+        // Nested queues stay local; no wake — nothing was submitted yet.
     }
 
     ConcurrentQueue::ConcurrentQueue(ThreadPool& pool, const std::string& name)
@@ -521,10 +577,7 @@ namespace mango
         {
             m_nested = std::make_unique<NestedQueue>();
         }
-        else
-        {
-            m_pool.m_queue_condition.notify_one();
-        }
+        // Nested queues stay local; no wake — nothing was submitted yet.
     }
 
     ConcurrentQueue::~ConcurrentQueue()
