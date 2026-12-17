@@ -384,8 +384,11 @@ namespace mango::vulkan
             },
         };
 
+        // src stage matches the acquire semaphore wait (COLOR_ATTACHMENT_OUTPUT).
+        // TOP_OF_PIPE would let the transition race the presentation engine's
+        // read of the previous present (SYNC-HAZARD-WRITE-AFTER-READ).
         vkCmdPipelineBarrier(commandBuffer,
-            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
             0, 0, nullptr, 0, nullptr, 1, &barrier);
     }
@@ -412,8 +415,9 @@ namespace mango::vulkan
             },
         };
 
+        // Same acquire wait as transitionImageToColorAttachment.
         vkCmdPipelineBarrier(commandBuffer,
-            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             0, 0, nullptr, 0, nullptr, 1, &barrier);
     }

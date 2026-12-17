@@ -159,9 +159,12 @@ namespace mango
     math::int32x2 WindowContext::getCursorPosition() const
     {
         NSWindow* win = (__bridge NSWindow*)ns_window;
-        NSRect rect = [[win contentView] frame];
+        NSView* view = [win contentView];
         NSPoint point = [win mouseLocationOutsideOfEventStream];
-        return math::int32x2(int(point.x), int(rect.size.height - point.y - 1));
+        // Same backing-pixel space as onMouseMove / getWindowSize.
+        NSRect frame = [view convertRectToBacking:[view frame]];
+        point = [view convertPointToBacking:point];
+        return math::int32x2(int(point.x), int(frame.size.height - point.y - 1));
     }
 
     bool WindowContext::isKeyPressed(Keycode code) const

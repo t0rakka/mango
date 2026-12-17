@@ -185,15 +185,25 @@ namespace mango::cocoa
             return;
     }
 
+    // Event location and view frame both converted to backing pixels so
+    // Y flip uses the same space as onResize / swapchain extent (Retina).
+    static
+    void mousePositionInBacking(NSView* view, NSEvent* event, int& x, int& y)
+    {
+        NSPoint pos = [view convertPoint:[event locationInWindow] fromView:nil];
+        NSRect frame = [view convertRectToBacking:[view frame]];
+        pos = [view convertPointToBacking:pos];
+
+        x = int(pos.x);
+        y = int(frame.size.height - pos.y);
+    }
+
     static
     void dispatchMouseMoveInternal(Window* window, NSView* view, NSEvent* event)
     {
-        NSPoint pos = [view convertPoint:[event locationInWindow] fromView:nil];
-        NSRect frame = [view frame];
-        pos = [view convertPointToBacking:pos];
-
-        int x = int(pos.x);
-        int y = int(frame.size.height - pos.y);
+        int x = 0;
+        int y = 0;
+        mousePositionInBacking(view, event, x, y);
         window->onMouseMove(x, y);
     }
 
@@ -204,12 +214,9 @@ namespace mango::cocoa
 
     void viewMouseClick(Window* window, NSView* view, NSEvent* event, MouseButton button, int clickCount)
     {
-        NSPoint pos = [view convertPoint:[event locationInWindow] fromView:nil];
-        NSRect frame = [view frame];
-        pos = [view convertPointToBacking:pos];
-
-        int x = int(pos.x);
-        int y = int(frame.size.height - pos.y);
+        int x = 0;
+        int y = 0;
+        mousePositionInBacking(view, event, x, y);
         window->onMouseClick(x, y, button, clickCount);
     }
 
