@@ -119,6 +119,28 @@ namespace mango
     // EventLoopState
     // ------------------------------------------------------------------------------
 
+    // Milliseconds until another frame is allowed. 0 means a frame may run now:
+    // pacing is off, no frame has been drawn yet, or the slot is already due.
+    // The cap is the display rate (with headroom). It applies to a continuous
+    // demand too — a stream of invalidate() / requestFrameIn(0) must not spin.
+    u32 framePaceRemainingMs(const EventLoopState& state, u64 now_us)
+    {
+        if (state.config.maxFrameRate <= 0.0 || state.last_frame_time_us == 0)
+        {
+            return 0;
+        }
+
+        const u64 interval_us = u64(1'000'000.0 / state.config.maxFrameRate);
+        const u64 next_us = state.last_frame_time_us + interval_us;
+        if (now_us >= next_us)
+        {
+            return 0;
+        }
+
+        const u64 remaining_ms = (next_us - now_us + 999) / 1000;
+        return remaining_ms > 0x7fffffffull ? 0x7fffffffu : u32(remaining_ms);
+    }
+
     void EventLoopState::reset()
     {
         running = true;
@@ -143,6 +165,13 @@ namespace mango
             return false;
         }
 
+        // Hold a redraw or an already-due deadline until the refresh slot.
+        // A one-shot invalidate still paints immediately once that slot has passed.
+        if (framePaceRemainingMs(*this, now_us) > 0)
+        {
+            return false;
+        }
+
         if (needs_redraw)
         {
             return true;
@@ -160,7 +189,7 @@ namespace mango
             return false;
         }
 
-        if (config.maxFrameRate > 0.0)
+        if (config.maxFrameRate > 0.0 && last_frame_time_us > 0)
         {
             const u64 interval_us = u64(1'000'000.0 / config.maxFrameRate);
             if (now_us - last_frame_time_us < interval_us)
@@ -182,7 +211,19 @@ namespace mango
             return config.pollTimeoutMs;
         }
 
-        // A redraw is already queued; resolve it on the next pass without sleeping.
+        const bool frame_wanted = needs_redraw
+            || next_frame_deadline_us != 0
+            || config.mode != FrameMode::OnDemand;
+        if (frame_wanted)
+        {
+            const u32 pace_ms = framePaceRemainingMs(*this, now_us);
+            if (pace_ms > 0)
+            {
+                return pace_ms;
+            }
+        }
+
+        // A redraw is queued and the refresh slot is due.
         if (needs_redraw)
         {
             return 0;
@@ -531,6 +572,7 @@ namespace mango
         info.trigger = trigger;
 
         // Invalidate is a repaint of current content — do not advance the animation clock.
+        // The pacing stamp still moves, so a stream of invalidates stays on the refresh cap.
         if (trigger == FrameTrigger::Invalidate)
         {
             info.dt = 0.0;
@@ -538,8 +580,8 @@ namespace mango
         else
         {
             info.dt = m_event_loop.computeDt(now);
-            m_event_loop.last_frame_time_us = now;
         }
+        m_event_loop.last_frame_time_us = now;
 
         if (m_event_loop.config.waitForFrame)
         {

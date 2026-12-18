@@ -112,6 +112,34 @@ namespace
         return true;
     }
 
+    bool test_continuous_demand_is_paced()
+    {
+        EventLoopState state;
+        state.config.mode = FrameMode::OnDemand;
+        state.config.waitForFrame = true;
+        state.config.maxFrameRate = 100.0; // 10 ms interval
+        state.reset();
+        state.needs_redraw = false;
+        state.last_frame_time_us = 1'000'000;
+
+        // Debug-style demand: invalidate plus an already-due requestFrameIn(0).
+        state.invalidate();
+        state.next_frame_deadline_us = 1'000'000;
+        CHECK(!state.shouldScheduleFrame(1'005'000));
+        CHECK(state.computeWaitTimeoutMs(1'005'000) == 5);
+        CHECK(state.shouldScheduleFrame(1'010'000));
+        CHECK(state.computeWaitTimeoutMs(1'010'000) == 0);
+
+        // A single invalidate well after the last frame still paints immediately.
+        state.needs_redraw = false;
+        state.next_frame_deadline_us = 0;
+        state.invalidate();
+        CHECK(state.shouldScheduleFrame(1'050'000));
+        CHECK(state.computeWaitTimeoutMs(1'050'000) == 0);
+
+        return true;
+    }
+
     bool test_consume_invalidated()
     {
         EventLoopState state;
@@ -270,6 +298,7 @@ namespace
         { "wait_for_frame_disabled_ignores_in_flight", test_wait_for_frame_disabled_ignores_in_flight },
         { "ondemand_idle_until_invalidate_or_deadline", test_ondemand_idle_until_invalidate_or_deadline },
         { "max_frame_rate_gate", test_max_frame_rate_gate },
+        { "continuous_demand_is_paced", test_continuous_demand_is_paced },
         { "consume_invalidated", test_consume_invalidated },
         { "compute_dt", test_compute_dt },
         { "hold_keeps_in_flight_until_complete", test_hold_keeps_in_flight_until_complete },
