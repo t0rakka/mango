@@ -1707,6 +1707,36 @@ struct TextureDecoder::Impl
                 job->report.record_wait_ms = double(record_start - job->prepared_us) / 1000.0;
             if (!recordJob(*job))
             {
+                // Compute can still fail after prepare, for example when the
+                // coefficient address is unavailable. The reduced CPU decode
+                // writes the same fitted image, so the frame still completes.
+                if (job->path == Path::Compute && !job->cancelled)
+                {
+                    if (job->compute)
+                    {
+                        m_compute->release(*job->compute);
+                        job->compute.reset();
+                    }
+                    if (job->storage_view)
+                    {
+                        vkDestroyImageView(m_device, job->storage_view, nullptr);
+                        job->storage_view = VK_NULL_HANDLE;
+                    }
+                    if (job->cmd)
+                    {
+                        vkResetCommandBuffer(job->cmd, 0);
+                        m_free_cmds.push_back(job->cmd);
+                        job->cmd = VK_NULL_HANDLE;
+                    }
+                    job->report.fallback_reason = job->error.empty()
+                        ? "compute record failed" : job->error;
+                    job->error.clear();
+                    job->path = Path::Cpu;
+                    std::lock_guard lock(m_mutex);
+                    startCpuLocked(job);
+                    continue;
+                }
+
                 job->status = TextureStatus::Failed;
                 retire(*job);
                 fire(job);

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cstring>
 #include <future>
 #include <iterator>
@@ -110,6 +111,7 @@ struct TablesCacheEntry
 };
 
 static_assert(sizeof(JpegComputePush) <= 128, "push constants");
+static_assert(offsetof(JpegComputePush, coef_lo) == 120, "coefficient address alignment");
 
 u64 mixHash(u64 h, u64 v)
 {
@@ -138,8 +140,15 @@ u64 pipelineSetKey(int ntables, const JpegComputePush& push)
     return h;
 }
 
+u64 pipelineSetKey(int ntables, const JpegComputePush& push, bool coef_bda, bool coef_index64)
+{
+    u64 h = pipelineSetKey(ntables, push);
+    h = mixHash(h, coef_bda ? 1u : 0u);
+    h = mixHash(h, coef_index64 ? 1u : 0u);
+    return h;
+}
+
 constexpr char kCommon[] = R"glsl(
-#version 450
 layout(std430, binding = 0) readonly buffer Words { uint words[]; };
 struct Chunk { uvec2 bit0; uvec2 bit1; uvec2 seg0; uvec2 seg1; int block0; int block1; };
 layout(std430, binding = 1) readonly buffer Chunks { Chunk chunks[]; };
@@ -152,7 +161,22 @@ layout(std430, binding = 6) buffer Cnt { int cnt[]; };
 layout(std430, binding = 7) buffer Cps { uvec2 cps[]; };
 layout(std430, binding = 8) buffer Cpc { int cpc[]; };
 layout(std430, binding = 9) buffer First { int firstb[]; };
+#if COEF_BDA
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer CoefRef { uint v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Coef4Ref { uvec4 v[]; };
+#define coef_u(i) CoefRef(pc.coefAddr).v[uint(i)]
+#define coef4_u(i) Coef4Ref(pc.coefAddr).v[uint(i)]
+#define coef_block(b) (uint(b) * 32u)
+#define coef4_block(b, c) (uint(b) * 8u + uint(c))
+#define CoefIndex uint
+#else
 layout(std430, binding = 10) buffer Coef { uint coef[]; };
+#define coef_u(i) coef[uint(i)]
+#define coef4_u(i) coef4[uint(i)]
+#define coef_block(b) (uint(b) * 32u)
+#define coef4_block(b, c) (uint(b) * 8u + uint(c))
+#define CoefIndex uint
+#endif
 layout(std430, binding = 11) buffer Dcd { int dcd[]; };
 layout(std430, binding = 12) readonly buffer Qt { int qt[256]; };
 layout(std430, binding = 13) buffer Flags { uint flags[]; };
@@ -175,6 +199,8 @@ layout(push_constant) uniform Push {
     int mcusPerGroup;
     int nmcu;
     int reduce;
+    uint coefPad;
+    uvec2 coefAddr;
 } pc;
 )glsl";
 
@@ -570,7 +596,7 @@ void main()
         return;
     Rd r;
     seek(r, pos);
-    uint base = uint(B) * 32u;
+    CoefIndex base = coef_block(B);
     int dcv = 0;
     uint pend = 0u;
     uint w0 = 0u;
@@ -599,9 +625,9 @@ void main()
                     if (pq == 0)
                         w0 = pend;
                     else
-                        coef[base + uint(pq)] = pend;
+                        coef_u(base + uint(pq)) = pend;
                     for (int k = pq + 1; k < q; ++k)
-                        coef[base + uint(k)] = 0u;
+                        coef_u(base + uint(k)) = 0u;
                     pend = 0u;
                     pq = q;
                 }
@@ -617,8 +643,8 @@ void main()
                 if (pq == 0)
                     w0 = pend;
                 else
-                    coef[base + uint(pq)] = pend;
-                coef[base] = (w0 & 0xffff0000u) | uint(pq + 1);
+                    coef_u(base + uint(pq)) = pend;
+                coef_u(base) = (w0 & 0xffff0000u) | uint(pq + 1);
                 dcd[B] = dcv;
             }
             skip = false;
@@ -627,7 +653,7 @@ void main()
             ++B;
             if (!(posLess(pos, mark) && B < ch.block1))
                 break;
-            base = uint(B) * 32u;
+            base = coef_block(B);
             dcv = 0;
             pend = 0u;
             w0 = 0u;
@@ -767,7 +793,9 @@ const int zigzag[64] = int[](
     53, 60, 61, 54, 47, 55, 62, 63
 );
 
+#if !COEF_BDA
 layout(std430, binding = 10) readonly buffer Coef4 { uvec4 coef4[]; };
+#endif
 
 // 32 block slots of 8 lanes. nat holds dezigzag'd coeffs, then the finished
 // samples. The frame layout (BPM, XB, YB, *_H, *_V, *_OFF, NCOMP, MPG)
@@ -889,7 +917,7 @@ void main()
     bool dcOnly = false;
     if (live)
     {
-        uint w0 = coef[uint(blk) * 32u];
+        uint w0 = coef_u(coef_block(blk));
         uint nw = w0 & 0xffffu;
         int dc = dcd[blk];
         dcOnly = nw == 1u && (w0 >> 16) == 0u;
@@ -915,7 +943,7 @@ void main()
 #endif
             {
                 uint w4 = uint(col * 4);
-                uvec4 w = w4 < nw ? coef4[uint(blk) * 8u + uint(col)] : uvec4(0u);
+                uvec4 w = w4 < nw ? coef4_u(coef4_block(blk, col)) : uvec4(0u);
                 w = mix(uvec4(0u), w, lessThan(uvec4(w4) + uvec4(0u, 1u, 2u, 3u), uvec4(nw)));
                 for (int k = 0; k < 4; ++k)
                 {
@@ -1372,9 +1400,36 @@ JpegCompute::JpegCompute(VkPhysicalDevice physicalDevice, VkDevice device, Alloc
     VkPhysicalDeviceProperties props = {};
     vkGetPhysicalDeviceProperties(physicalDevice, &props);
     m_tick_ns = props.limits.timestampPeriod;
+    m_max_storage_range = props.limits.maxStorageBufferRange;
     m_unified = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
         || props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
 
+    VkPhysicalDeviceVulkan12Features features12 =
+    {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+    };
+    VkPhysicalDeviceFeatures2 features2 =
+    {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+        .pNext = &features12,
+    };
+    if (props.apiVersion >= VK_API_VERSION_1_2)
+    {
+        vkGetPhysicalDeviceFeatures2(physicalDevice, &features2);
+        m_buffer_address = features12.bufferDeviceAddress == VK_TRUE;
+    }
+    else if (props.apiVersion >= VK_API_VERSION_1_1)
+    {
+        VkPhysicalDeviceBufferDeviceAddressFeatures address =
+        {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES,
+        };
+        features2.pNext = &address;
+        vkGetPhysicalDeviceFeatures2(physicalDevice, &features2);
+        m_buffer_address = address.bufferDeviceAddress == VK_TRUE;
+    }
+    // Vulkan 1.3 requires the feature. A 1.3 device that reports it is the path
+    // the decoder uses once the coefficient range exceeds maxStorageBufferRange.
     VkPhysicalDeviceMemoryProperties memory = {};
     vkGetPhysicalDeviceMemoryProperties(physicalDevice, &memory);
     for (u32 i = 0; i < memory.memoryHeapCount; ++i)
@@ -1544,6 +1599,11 @@ JpegCompute::~JpegCompute()
     {
         vkDestroyDescriptorSetLayout(m_device, m_set_layout, nullptr);
     }
+
+    if (m_coef_dummy)
+    {
+        m_allocator.destroyBuffer(m_coef_dummy);
+    }
 }
 
 const char* JpegCompute::classify(const image::jpeg::JpegInfo& info)
@@ -1590,18 +1650,31 @@ const char* JpegCompute::classify(const image::jpeg::JpegInfo& info)
     return nullptr;
 }
 
-void JpegCompute::pipelineSpecs(int ntables, const JpegComputePush& push, PipelineSpec (&specs)[7])
+void JpegCompute::pipelineSpecs(int ntables, const JpegComputePush& push, PipelineSpec (&specs)[7],
+    bool coef_bda, bool coef_index64)
 {
     const std::string huff_sync = huffmanDefines(ntables, kSyncWg, "SYNC_WG");
     const std::string huff_write = huffmanDefines(ntables, kWriteWg, "WRITE_WG");
     const std::string idct = idctDefines(push);
-    specs[0] = { "sync" + huff_sync, std::string(kCommon) + huff_sync + kHuffman + kSyncMain };
-    specs[1] = { "syncgate", std::string(kCommon) + kSyncGateMain };
-    specs[2] = { "prefix", std::string(kCommon) + kPrefixMain };
-    specs[3] = { "write" + huff_write, std::string(kCommon) + huff_write + kHuffman + kWriteMain };
-    specs[4] = { "dclocal", std::string(kCommon) + kDcScan + kDcLocalMain };
-    specs[5] = { "dcgroups", std::string(kCommon) + kDcScan + kDcGroupsMain };
-    specs[6] = { "idct" + idct, std::string(kCommon) + idct + kIdctMain };
+    // Only the coefficient write and the iDCT touch the coefficient buffer.
+    const std::string prefix = std::string("#version 450\n#define COEF_BDA 0\n#define COEF_INDEX64 0\n");
+    std::string coef_prefix = std::string("#version 450\n#define COEF_BDA ")
+        + (coef_bda ? "1" : "0") + "\n#define COEF_INDEX64 " + (coef_index64 ? "1" : "0") + "\n";
+    if (coef_bda)
+    {
+        // This glslang accepts only a 32-bit index on a buffer reference.
+        // That still covers a coefficient slab up to 16 GiB.
+        coef_prefix += "#extension GL_EXT_buffer_reference : require\n"
+                       "#extension GL_EXT_buffer_reference_uvec2 : require\n";
+    }
+    const std::string tag = coef_bda ? (coef_index64 ? " bda64" : " bda") : "";
+    specs[0] = { "sync" + huff_sync, prefix + kCommon + huff_sync + kHuffman + kSyncMain };
+    specs[1] = { "syncgate", prefix + kCommon + kSyncGateMain };
+    specs[2] = { "prefix", prefix + kCommon + kPrefixMain };
+    specs[3] = { "write" + huff_write + tag, coef_prefix + kCommon + huff_write + kHuffman + kWriteMain };
+    specs[4] = { "dclocal", prefix + kCommon + kDcScan + kDcLocalMain };
+    specs[5] = { "dcgroups", prefix + kCommon + kDcScan + kDcGroupsMain };
+    specs[6] = { "idct" + idct + tag, coef_prefix + kCommon + idct + kIdctMain };
 }
 
 void JpegCompute::enqueueMissing(PipelineSpec* specs, int count, bool front)
@@ -1735,7 +1808,7 @@ void JpegCompute::enqueueWarmup()
     for (const Variant& variant : variants)
     {
         PipelineSpec specs[7];
-        pipelineSpecs(variant.ntables, warmLayout(variant.components, variant.yh, variant.yv), specs);
+        pipelineSpecs(variant.ntables, warmLayout(variant.components, variant.yh, variant.yv), specs, false, false);
         enqueueMissing(specs, 7, false);
     }
 }
@@ -2178,7 +2251,7 @@ bool JpegCompute::prepare(image::jpeg::JpegDecoder& decoder, JpegComputeJob& job
         // Without waiting, missing variants are queued and this image takes the CPU path.
         const Resolve mode = wait_for_pipelines ? Resolve::Wait : Resolve::Try;
         const u64 t_pipe0 = Time::us();
-        resolved = resolvePipelines(ntables, push, job.pipelines, mode, job.compile_ms, error);
+        resolved = resolvePipelines(ntables, push, job.pipelines, mode, job.compile_ms, error, false, false);
         job.pipelines_ms = double(Time::us() - t_pipe0) / 1000.0;
         if (!resolved && error.empty())
             error = "compute pipelines compiling";
@@ -2246,6 +2319,47 @@ bool JpegCompute::prepare(image::jpeg::JpegDecoder& decoder, JpegComputeJob& job
     need[BindSegStart] = seg_start_words * 4;
     need[BindAgg] = VkDeviceSize(std::max(dc_groups, 1)) * 2 * 16;
 
+    // A storage descriptor range is at most maxStorageBufferRange. The coefficient
+    // slab is the binding that passes that on a large frame; address it directly
+    // when the device can, and leave every other oversized binding to the CPU path.
+    job.coef_bda = false;
+    if (m_max_storage_range != 0)
+    {
+        for (u32 i = 0; i < kJpegComputeBindings; ++i)
+        {
+            if (i == BindImage || i == BindCoef || need[i] <= m_max_storage_range)
+                continue;
+            m_staging.release(job.staging);
+            error = "storage buffer exceeds descriptor range";
+            return false;
+        }
+        if (need[BindCoef] > m_max_storage_range)
+        {
+            // Buffer-reference indices are 32-bit, so the slab must stay within 16 GiB.
+            const u64 index_limit = u64(std::numeric_limits<u32>::max()) / 32u;
+            if (!m_buffer_address || u64(nblk_alloc) > index_limit)
+            {
+                m_staging.release(job.staging);
+                error = "coefficient buffer exceeds descriptor range";
+                return false;
+            }
+            job.coef_bda = true;
+            const Resolve mode = wait_for_pipelines ? Resolve::Wait : Resolve::Try;
+            const u64 t_pipe0 = Time::us();
+            double compile_ms = 0.0;
+            if (!resolvePipelines(tab_entry->ntables, push, job.pipelines, mode, compile_ms, error,
+                    true, false))
+            {
+                m_staging.release(job.staging);
+                if (error.empty())
+                    error = "compute pipelines compiling";
+                return false;
+            }
+            job.compile_ms += compile_ms;
+            job.pipelines_ms += double(Time::us() - t_pipe0) / 1000.0;
+        }
+    }
+
     for (Binding b : uploads)
         job.src_size[b] = need[b];
 
@@ -2261,9 +2375,10 @@ bool JpegCompute::prepare(image::jpeg::JpegDecoder& decoder, JpegComputeJob& job
 // Huffman pipelines vary by table count, the IDCT by frame layout.
 // The seven pipelines compile together: wall time is the slowest one.
 bool JpegCompute::resolvePipelines(int ntables, const JpegComputePush& push,
-    JpegComputePipelines& p, Resolve mode, double& ms, std::string& error)
+    JpegComputePipelines& p, Resolve mode, double& ms, std::string& error,
+    bool coef_bda, bool coef_index64)
 {
-    const u64 set_key = pipelineSetKey(ntables, push);
+    const u64 set_key = pipelineSetKey(ntables, push, coef_bda, coef_index64);
     {
         std::lock_guard lock(m_pipeline_mutex);
         auto it = m_pipeline_sets.find(set_key);
@@ -2277,7 +2392,7 @@ bool JpegCompute::resolvePipelines(int ntables, const JpegComputePush& push,
     }
 
     PipelineSpec specs[7];
-    pipelineSpecs(ntables, push, specs);
+    pipelineSpecs(ntables, push, specs, coef_bda, coef_index64);
     // Queue the whole set before deciding it is a miss, and ahead of warmup
     // variants that have not started yet.
     enqueueMissing(specs, 7, true);
@@ -2403,18 +2518,28 @@ bool JpegCompute::record(VkCommandBuffer cmd, JpegComputeJob& job, VkImage image
     // the old ones can go right away. Direct uploads need no device-local twin.
     for (u32 i = 0; i < kJpegComputeBindings; ++i)
     {
-        if (i == BindImage || (direct_uploads && isUpload(i)) || slot.capacity[i] >= job.need[i])
+        const bool coef_mode_changed = i == BindCoef && slot.coef_bda != job.coef_bda;
+        if (i == BindImage || (direct_uploads && isUpload(i)) || (slot.capacity[i] >= job.need[i] && !coef_mode_changed))
             continue;
 
         if (slot.buffer[i])
             m_allocator.destroyBuffer(slot.buffer[i]);
 
         // 25% headroom keeps a stream of similar images from reallocating each time.
-        const VkDeviceSize size = std::max<VkDeviceSize>(align16(job.need[i] + job.need[i] / 4), 16);
+        // Descriptor-backed buffers stay inside maxStorageBufferRange; the grown
+        // size is only a cache, and the frame itself still fits.
+        VkDeviceSize size = std::max<VkDeviceSize>(align16(job.need[i] + job.need[i] / 4), 16);
+        const bool coef_bda = i == BindCoef && job.coef_bda;
+        if (!coef_bda && m_max_storage_range != 0 && size > m_max_storage_range)
+            size = std::max<VkDeviceSize>(align16(job.need[i]), 16);
         VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         if (i == BindFlags)
             usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+        if (coef_bda)
+            usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
         slot.buffer[i] = m_allocator.createBuffer(size, usage, MemoryUsage::GpuOnly, false);
+        if (i == BindCoef)
+            slot.coef_bda = job.coef_bda;
         if (!slot.buffer[i])
         {
             slot.capacity[i] = 0;
@@ -2431,10 +2556,39 @@ bool JpegCompute::record(VkCommandBuffer cmd, JpegComputeJob& job, VkImage image
     {
         if (i == BindImage)
             continue;
-        if (direct_uploads && isUpload(i) && job.src_size[i])
+        if (i == BindCoef && job.coef_bda)
+        {
+            if (!m_coef_dummy)
+                m_coef_dummy = m_allocator.createBuffer(16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, MemoryUsage::GpuOnly, false);
+            if (!m_coef_dummy || !slot.buffer[BindCoef])
+            {
+                error = "jpeg compute coefficient address failed";
+                return false;
+            }
+            VkBufferDeviceAddressInfo address_info =
+            {
+                .sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO,
+                .buffer = slot.buffer[BindCoef].buffer,
+            };
+            const VkDeviceAddress address = vkGetBufferDeviceAddress(m_device, &address_info);
+            if (!address)
+            {
+                error = "jpeg compute coefficient address failed";
+                return false;
+            }
+            job.push.coef_lo = u32(address);
+            job.push.coef_hi = u32(address >> 32);
+            buffer_info[i] = { m_coef_dummy.buffer, 0, 16 };
+        }
+        else if (direct_uploads && isUpload(i) && job.src_size[i])
             buffer_info[i] = { job.staging.buffer, job.staging.offset + job.src_offset[i], job.src_size[i] };
         else
-            buffer_info[i] = { slot.buffer[i].buffer, 0, VK_WHOLE_SIZE };
+        {
+            VkDeviceSize range = slot.capacity[i] ? slot.capacity[i] : job.need[i];
+            if (m_max_storage_range != 0 && range > m_max_storage_range)
+                range = job.need[i];
+            buffer_info[i] = { slot.buffer[i].buffer, 0, range };
+        }
         writes[i] =
         {
             .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,

@@ -75,6 +75,12 @@ namespace mango::vulkan
     // quarter, or eighth the frame). TextureInfo width and height are that
     // decoded size. Anything else too large is downscaled on the CPU.
     //
+    // The coefficient buffer of a large frame can exceed maxStorageBufferRange.
+    // Compute then addresses that buffer directly when the device was created
+    // with bufferDeviceAddress enabled (Vulkan 1.3 requires the feature).
+    // Otherwise the same reduced iDCT runs on the CPU and the fitted image is
+    // uploaded. A compute failure takes that CPU path as well.
+    //
     // The callback fires exactly once per handle from process(), on the thread
     // that calls process(). Status Ready means the image is in
     // VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL and safe to sample — that is the

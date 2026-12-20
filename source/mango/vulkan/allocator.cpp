@@ -111,6 +111,12 @@ namespace mango::vulkan
         createInfo.device = device;
         createInfo.instance = instance;
         createInfo.vulkanApiVersion = apiVersion;
+        // JPEG compute addresses coefficient buffers larger than maxStorageBufferRange
+        // through vkGetBufferDeviceAddress. The device must have bufferDeviceAddress enabled.
+        if (apiVersion >= VK_API_VERSION_1_2)
+        {
+            createInfo.flags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
+        }
 
 #if defined(VK_NO_PROTOTYPES)
         // VMA loads the rest of its functions from these two. With the application's

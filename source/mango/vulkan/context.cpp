@@ -224,9 +224,14 @@ namespace mango::vulkan
             deviceFeatures.samplerAnisotropy = VK_TRUE;
         }
 
+        VkPhysicalDeviceVulkan12Features supported12
+        {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+        };
         VkPhysicalDeviceDescriptorIndexingFeatures supportedIndexing
         {
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES,
+            .pNext = &supported12,
         };
 
         VkPhysicalDeviceFeatures2 supportedFeatures2
@@ -237,12 +242,15 @@ namespace mango::vulkan
 
         vkGetPhysicalDeviceFeatures2(m_physicalDevice, &supportedFeatures2);
 
+        // Oversized JPEG coefficient buffers are addressed directly. The feature
+        // is optional in 1.2 and required in 1.3; enable it whenever the device has it.
         VkPhysicalDeviceVulkan12Features features12 =
         {
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
             .descriptorBindingStorageBufferUpdateAfterBind =
                 supportedIndexing.descriptorBindingStorageBufferUpdateAfterBind,
             .timelineSemaphore = VK_TRUE,
+            .bufferDeviceAddress = supported12.bufferDeviceAddress,
         };
 
         VkPhysicalDeviceVulkan13Features features13 =

@@ -39,6 +39,9 @@ namespace mango::vulkan::detail
         s32 mcus_per_group;
         s32 nmcu;
         s32 reduce;                 // 1, 2, 4, or 8. Output is ceil(frame / reduce).
+        u32 coef_pad;
+        u32 coef_lo;                // device address of the coefficient buffer, low 32 bits
+        u32 coef_hi;                // high 32 bits. Used when coef_bda is set.
     };
 
     struct JpegComputePipelines
@@ -88,6 +91,7 @@ namespace mango::vulkan::detail
         double device_alloc_ms = 0.0;
         double descriptor_ms = 0.0;
         int slot = -1;
+        bool coef_bda = false;          // coefficient buffer is read through a device address
     };
 
     class JpegCompute : private NonCopyable
@@ -134,6 +138,7 @@ namespace mango::vulkan::detail
             VkDescriptorSet set = VK_NULL_HANDLE;
             VkQueryPool queries = VK_NULL_HANDLE;
             bool busy = false;
+            bool coef_bda = false;      // slot coefficient buffer was created with a device address
         };
 
         enum class Resolve
@@ -158,10 +163,12 @@ namespace mango::vulkan::detail
             std::string source;
         };
 
-        void pipelineSpecs(int ntables, const JpegComputePush& push, PipelineSpec (&specs)[7]);
+        void pipelineSpecs(int ntables, const JpegComputePush& push, PipelineSpec (&specs)[7],
+                           bool coef_bda, bool coef_index64);
         VkPipeline compilePipeline(const std::string& key, const std::string& source, std::string& error);
         bool resolvePipelines(int ntables, const JpegComputePush& push, JpegComputePipelines& pipelines,
-                              Resolve mode, double& compile_ms, std::string& error);
+                              Resolve mode, double& compile_ms, std::string& error,
+                              bool coef_bda, bool coef_index64);
 
         // Queue specs that are not already compiled or queued. front puts a
         // decode's own set ahead of speculative warmup.
@@ -190,8 +197,11 @@ namespace mango::vulkan::detail
         StagingArena& m_staging;
         bool m_supported = false;
         bool m_unified = false;             // integrated / CPU: staging shares the device heap
+        bool m_buffer_address = false;      // device reports bufferDeviceAddress
         VkDeviceSize m_device_heap = 0;     // largest DEVICE_LOCAL heap
+        VkDeviceSize m_max_storage_range = 0;
         float m_tick_ns = 0.0f;
+        BufferAllocation m_coef_dummy;      // bound when the coefficient shader uses a device address
 
         VkDescriptorSetLayout m_set_layout = VK_NULL_HANDLE;
         VkPipelineLayout m_pipeline_layout = VK_NULL_HANDLE;
