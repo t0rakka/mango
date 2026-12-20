@@ -15,3 +15,5 @@ Same as Linux:
     cmake --preset default
     cmake --build build
     sudo cmake --install build
+
+Installs the libraries, headers, and the CLI tools `mango-compress`, `mango-decompress`, and `mango-image-encoder`.

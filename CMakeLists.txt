@@ -1519,6 +1519,10 @@ if (MANGO_INSTALL)
     set(MANGO_INSTALL_BINDIR "$<IF:$<CONFIG:Debug>,debug/${CMAKE_INSTALL_BINDIR},${CMAKE_INSTALL_BINDIR}>")
     set(MANGO_INSTALL_LIBDIR "$<IF:$<CONFIG:Debug>,debug/${CMAKE_INSTALL_LIBDIR},${CMAKE_INSTALL_LIBDIR}>")
 
+    foreach (_lib IN LISTS MANGO_LIBRARY_TARGETS)
+        mango_set_install_rpath(${_lib})
+    endforeach ()
+
     install(TARGETS ${MANGO_LIBRARY_TARGETS}
         EXPORT mango-config
         RUNTIME DESTINATION ${MANGO_INSTALL_BINDIR}

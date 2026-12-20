@@ -89,7 +89,7 @@ File file(path, "test/flower.jpg");
 
 **Mango hbs:**
 ```bash
-> hcompress silesia/ deflate.zlib 4
+> mango-compress silesia/ deflate.zlib 4
 Compressed: 202.1 MB --> 66.3 MB (32.8%) in 0.12 seconds (deflate.zlib-4, 1710 MB/s)
 ```
 

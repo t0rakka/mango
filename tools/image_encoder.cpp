@@ -308,7 +308,7 @@ namespace
             if (!caps.indexed() && !caps.indexedAutoQuantize())
             {
                 ImageEncodeStatus status;
-                status.setError("[image_encoder] Format \"{}\" does not support indexed encoding.", extension);
+                status.setError("[mango-image-encoder] Format \"{}\" does not support indexed encoding.", extension);
                 return status;
             }
 

@@ -59,14 +59,14 @@ namespace
     {
         if (archive.size < hbs_index_size)
         {
-            MANGO_EXCEPTION("[hdecompress] Archive is too small.");
+            MANGO_EXCEPTION("[mango-decompress] Archive is too small.");
         }
 
         LittleEndianConstPointer p = archive.address;
         u32 magic0 = p.read32();
         if (magic0 != HBS_MAGIC0)
         {
-            MANGO_EXCEPTION("[hdecompress] Incorrect archive identifier ({:#x}).", magic0);
+            MANGO_EXCEPTION("[mango-decompress] Incorrect archive identifier ({:#x}).", magic0);
         }
 
         u64 index_offset = archive.size - hbs_index_size;
@@ -75,7 +75,7 @@ namespace
         u32 magic3 = p.read32();
         if (magic3 != HBS_MAGIC3)
         {
-            MANGO_EXCEPTION("[hdecompress] Incorrect index identifier ({:#x}).", magic3);
+            MANGO_EXCEPTION("[mango-decompress] Incorrect index identifier ({:#x}).", magic3);
         }
 
         p.read32(); // version
@@ -116,7 +116,7 @@ namespace
     {
         if (block_offset > block_memory.size || size > block_memory.size - block_offset)
         {
-            MANGO_EXCEPTION("[hdecompress] {} slice out of bounds (offset={}, size={}, block={}).",
+            MANGO_EXCEPTION("[mango-decompress] {} slice out of bounds (offset={}, size={}, block={}).",
                 context, block_offset, size, block_memory.size);
         }
 
@@ -128,7 +128,7 @@ namespace
     {
         if (block.offset > archive.size || block.compressed > archive.size - block.offset)
         {
-            MANGO_EXCEPTION("[hdecompress] Block offset out of archive bounds (offset={}, compressed={}, archive={}).",
+            MANGO_EXCEPTION("[mango-decompress] Block offset out of archive bounds (offset={}, compressed={}, archive={}).",
                 block.offset, block.compressed, archive.size);
         }
     }
@@ -296,7 +296,7 @@ namespace
 
         if (!multi.pending.emplace(segment_index, copySlice(slice)).second)
         {
-            MANGO_EXCEPTION("[hdecompress] Duplicate segment index {}.", segment_index);
+            MANGO_EXCEPTION("[mango-decompress] Duplicate segment index {}.", segment_index);
         }
 
         drainPending(multi, extract_progress);
@@ -470,7 +470,7 @@ namespace
 
         if (indexed_bytes != total_bytes)
         {
-            MANGO_EXCEPTION("[hdecompress] Block coverage mismatch ({} bytes indexed, {} bytes in files).",
+            MANGO_EXCEPTION("[mango-decompress] Block coverage mismatch ({} bytes indexed, {} bytes in files).",
                 indexed_bytes, total_bytes);
         }
 
@@ -488,7 +488,7 @@ namespace
         const size_t concurrency = ThreadPool::getHardwareConcurrency();
         const size_t max_in_flight = std::max(size_t(2), concurrency * 2);
 
-        ConcurrentQueue q("hdecompress.blocks");
+        ConcurrentQueue q("mango-decompress.blocks");
         std::atomic<size_t> schedule_pos { 0 };
         std::atomic<size_t> blocks_in_flight { 0 };
         std::atomic<u64> counter_bytes { 0 };
@@ -774,13 +774,13 @@ namespace
             {
                 if (multi->next_segment != file.segments.size() || !multi->pending.empty())
                 {
-                    MANGO_EXCEPTION("[hdecompress] Incomplete multi-segment extract for \"{}\" (next={}, pending={}, segments={}).",
+                    MANGO_EXCEPTION("[mango-decompress] Incomplete multi-segment extract for \"{}\" (next={}, pending={}, segments={}).",
                         file.filename, multi->next_segment, multi->pending.size(), file.segments.size());
                 }
             }
             else if (multi->segments_received != file.segments.size())
             {
-                MANGO_EXCEPTION("[hdecompress] Incomplete multi-segment verify for \"{}\" (received={}, segments={}).",
+                MANGO_EXCEPTION("[mango-decompress] Incomplete multi-segment verify for \"{}\" (received={}, segments={}).",
                     file.filename, multi->segments_received, file.segments.size());
             }
 

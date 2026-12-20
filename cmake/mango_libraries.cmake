@@ -420,3 +420,38 @@ if (UNIX AND NOT APPLE)
     target_link_options(mango-image PRIVATE "$<$<CONFIG:Release>:LINKER:-s>")
 endif ()
 
+# CMake drops the build rpath on install. Installed dylibs/so use @rpath / $ORIGIN
+# names, so the installed image needs an rpath to <prefix>/lib.
+function(mango_set_install_rpath target)
+    if (NOT BUILD_SHARED_LIBS OR EMSCRIPTEN OR WIN32)
+        return()
+    endif ()
+
+    set(_libdir "${CMAKE_INSTALL_LIBDIR}")
+    if (NOT _libdir)
+        set(_libdir lib)
+    endif ()
+
+    get_target_property(_type ${target} TYPE)
+    if (APPLE)
+        if (_type STREQUAL "SHARED_LIBRARY")
+            set(_rpath "@loader_path")
+        else ()
+            set(_rpath "@loader_path/../${_libdir}")
+        endif ()
+    elseif (UNIX)
+        if (_type STREQUAL "SHARED_LIBRARY")
+            set(_rpath "$ORIGIN")
+        else ()
+            set(_rpath "$ORIGIN/../${_libdir}")
+        endif ()
+    else ()
+        return()
+    endif ()
+
+    set_target_properties(${target} PROPERTIES
+        INSTALL_RPATH "${_rpath}"
+        INSTALL_RPATH_USE_LINK_PATH TRUE
+    )
+endfunction()
+

@@ -28,6 +28,8 @@ Presets are toolchain selectors (Ninja + Release by default):
     cmake --build --preset vcpkg
     cmake --install build
 
+Installs the libraries, headers, and the CLI tools `mango-compress`, `mango-decompress`, and `mango-image-encoder`.
+
 Override build type when needed, e.g. `cmake --preset vcpkg -DCMAKE_BUILD_TYPE=Debug`.
 
 Fine-grained control of what mango compiles is via CMake options in `CMakeLists.txt`. Re-run configure in the build directory to see the install prefix.

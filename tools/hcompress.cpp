@@ -555,7 +555,7 @@ void compactBlocks(BlockManager& manager)
             u32 block = segment.block;
             if (block >= remap.size() || remap[block] == u32(-1))
             {
-                MANGO_EXCEPTION("[hcompress] File \"{}\" references unwritten block {}.",
+                MANGO_EXCEPTION("[mango-compress] File \"{}\" references unwritten block {}.",
                     file.filename, block);
             }
 

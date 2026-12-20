@@ -31,6 +31,8 @@ Manjaro, EndeavourOS, and other pacman-based distros use the same packages.
     ninja
     sudo ninja install
 
+Installs the libraries, headers, and the CLI tools `mango-compress`, `mango-decompress`, and `mango-image-encoder`.
+
 Or use the repo preset: `cmake --preset default` then `cmake --build build`.
 
 Omit `-G "Ninja"` if you prefer Make. Tune mango with CMake options in `CMakeLists.txt` before building.

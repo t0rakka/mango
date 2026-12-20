@@ -26,6 +26,8 @@ cmake --preset default
 cmake --build build
 ```
 
+`ninja install` / `cmake --install build` also installs the CLI tools `mango-compress`, `mango-decompress`, and `mango-image-encoder` into the prefix `bin` directory when `MANGO_BUILD_TOOLS` and `MANGO_INSTALL` are on (the top-level default).
+
 Presets are described on [setup-windows.md](setup-windows.md#building) and [setup-emscripten.md](setup-emscripten.md); Linux and macOS usually start with `default`.
 
 ---
