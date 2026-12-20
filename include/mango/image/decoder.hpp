@@ -112,6 +112,8 @@ namespace mango::image
 
         // JPEG only. 1 is the full 8x8 iDCT. 2, 4 and 8 request a 4x4, 2x2, or
         // DC-only iDCT; the destination is then ceil(width/scale) by ceil(height/scale).
+        // Sequential, progressive, Huffman and arithmetic DCT frames honor the scale.
+        // Lossless and 12-bit frames ignore it and stay full size.
         int jpeg_idct_scale = 1;
 
         // Requested GPU block format for supercompressed sources (Basis/UASTC).

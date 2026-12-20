@@ -194,7 +194,9 @@ namespace mango::image::jpeg
 
         // 1 keeps the 8x8 iDCT. 2, 4 and 8 decode with a 4x4, 2x2, or DC-only
         // iDCT. decodePixels then writes ceil(width/scale) by ceil(height/scale).
-        // Any other value selects 1. Lossless and 12-bit frames stay full size.
+        // Any other value selects 1. Sequential and progressive DCT frames,
+        // Huffman or arithmetic, honor the scale. Lossless and 12-bit frames
+        // ignore it and stay full size.
         void setIdctScale(int scale);
         int idctScale() const;
 

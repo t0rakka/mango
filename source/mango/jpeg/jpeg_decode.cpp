@@ -192,18 +192,34 @@ namespace mango::image::jpeg
 
     void StreamDecoder::applyOutputScale()
     {
+        // Rebuild from the file geometry every time. decode() can run again on
+        // the same parser, and a previous reduced iDCT must not stick.
+        m_width = m_file_width;
+        m_height = m_file_height;
+        xblock = m_file_xblock;
+        yblock = m_file_yblock;
+
         const int scale = (m_idct_scale == 2 || m_idct_scale == 4 || m_idct_scale == 8) ? m_idct_scale : 1;
-        if (scale == 1 || is_lossless || m_precision != 8 || m_file_width <= 0 || m_file_xblock < scale || m_file_yblock < scale)
+        // Lossless has no DCT. 12-bit frames keep the full 8x8 path. An MCU
+        // smaller than the scale cannot emit a reduced block.
+        const bool reduce = scale != 1 && !is_lossless && m_precision == 8 &&
+            m_file_width > 0 && m_file_xblock >= scale && m_file_yblock >= scale;
+
+        if (reduce)
+        {
+            processState.samples = 8 / scale;
+            m_width = (m_file_width + scale - 1) / scale;
+            m_height = (m_file_height + scale - 1) / scale;
+            xblock = m_file_xblock / scale;
+            yblock = m_file_yblock / scale;
+        }
+        else
         {
             processState.samples = 8;
-            return;
         }
 
-        processState.samples = 8 / scale;
-        m_width = (m_file_width + scale - 1) / scale;
-        m_height = (m_file_height + scale - 1) / scale;
-        xblock = m_file_xblock / scale;
-        yblock = m_file_yblock / scale;
+        if (xblock <= 0 || yblock <= 0)
+            return;
 
         const int xmask = xblock - 1;
         const int ymask = yblock - 1;
@@ -4755,8 +4771,9 @@ namespace mango::image::jpeg
             printLine(Print::Debug, "    hsf: {}, vsf: {}, blocks: {}", hsf, vsf, decodeState.blocks);
 
             const int scan_offset = scanFrame->offset;
-            const int xs = div_ceil(m_width, hsize);
-            const int ys = div_ceil(m_height, vsize);
+            // File grid: a reduced iDCT shrinks m_width/m_height, not the scan.
+            const int xs = div_ceil(m_file_width, hsize);
+            const int ys = div_ceil(m_file_height, vsize);
             const int cnt = xs * ys;
 
             printLine(Print::Debug, "    blocks: {} x {} ({} x {})", xs, ys, xs * hsize, ys * vsize);
@@ -4828,8 +4845,9 @@ namespace mango::image::jpeg
             printLine(Print::Debug, "    hsf: {}, vsf: {}, blocks: {}", hsf, vsf, decodeState.blocks);
 
             const int scan_offset = scanFrame->offset;
-            const int xs = div_ceil(m_width, hsize);
-            const int ys = div_ceil(m_height, vsize);
+            // File grid: a reduced iDCT shrinks m_width/m_height, not the scan.
+            const int xs = div_ceil(m_file_width, hsize);
+            const int ys = div_ceil(m_file_height, vsize);
 
             printLine(Print::Debug, "    blocks: {} x {} ({} x {})", xs, ys, xs * hsize, ys * vsize);
 

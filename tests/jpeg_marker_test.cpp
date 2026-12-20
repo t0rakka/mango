@@ -161,7 +161,7 @@ namespace
         std::vector<u8> pixels;
     };
 
-    Decoded decode_pixels(const std::vector<u8>& jpg, bool multithread)
+    Decoded decode_pixels(const std::vector<u8>& jpg, bool multithread, int idct_scale = 1)
     {
         Decoded result;
         ConstMemory memory(jpg.data(), jpg.size());
@@ -170,12 +170,17 @@ namespace
         if (!header || header.width <= 0 || header.height <= 0 || header.width * header.height > (1 << 20))
             return result;
 
+        const int scale = (idct_scale == 2 || idct_scale == 4 || idct_scale == 8) ? idct_scale : 1;
+        const int width = (header.width + scale - 1) / scale;
+        const int height = (header.height + scale - 1) / scale;
+
         const Format rgba(32, Format::UNORM, Format::RGBA, 8, 8, 8, 8);
-        Bitmap bitmap(header.width, header.height, rgba);
+        Bitmap bitmap(width, height, rgba);
         std::memset(bitmap.image, 0, bitmap.stride * bitmap.height);
 
         ImageDecodeOptions options;
         options.multithread = multithread;
+        options.jpeg_idct_scale = scale;
         result.ok = bool(decoder.decode(bitmap, options));
 
         for (int y = 0; y < bitmap.height; ++y)
@@ -228,6 +233,36 @@ namespace
                         printLine("    {}_{} (multithread: {})", set, mode, multithread);
                         CHECK(decoded.ok);
                         CHECK(decoded.pixels == golden.pixels);
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    bool test_reduced_idct()
+    {
+        // Same quantized coefficients, different entropy. A reduced iDCT must
+        // match the sequential baseline for every scale, including progressive.
+        for (const char* set : fixture_sets)
+        {
+            for (int scale : { 2, 4, 8 })
+            {
+                Decoded golden = decode_pixels(load_fixture(set, fixture_modes[0]), false, scale);
+                CHECK(golden.ok);
+
+                for (const char* mode : fixture_modes)
+                {
+                    const std::vector<u8> jpg = load_fixture(set, mode);
+                    for (bool multithread : { false, true })
+                    {
+                        Decoded decoded = decode_pixels(jpg, multithread, scale);
+                        if (!decoded.ok || decoded.pixels != golden.pixels)
+                        {
+                            printLine("    {}_{} scale {} (multithread: {})", set, mode, scale, multithread);
+                            CHECK(decoded.ok);
+                            CHECK(decoded.pixels == golden.pixels);
+                        }
                     }
                 }
             }
@@ -352,6 +387,7 @@ int main(int argc, char* argv[])
         { "short APP2", test_short_app2 },
         { "entropy boundaries", test_entropy_boundaries },
         { "entropy invariance", test_entropy_invariance },
+        { "reduced idct", test_reduced_idct },
         { "fill bytes", test_fill_bytes },
         { "truncation", test_truncation },
         { "corruption", test_corruption },
