@@ -5,6 +5,7 @@
 #include <map>
 #include <set>
 #include <vector>
+#include <mango/core/endian.hpp>
 #include <mango/core/system.hpp>
 #include <mango/math/math.hpp>
 #include <mango/image/image.hpp>
@@ -83,6 +84,39 @@ namespace mango::image
 
         if (const char* pnm = detectImageCodecPNM(memory))
             return pnm;
+
+#if defined(IMAGE_FORMAT_RETRO)
+        // Mac PICT files often start with a 512-byte zero header, so the
+        // first bytes match no signature. The version opcode at offset 522
+        // identifies the picture even when the filename says .jpg.
+        if (memory.size >= 512 + 12)
+        {
+            bool padding = true;
+            for (size_t i = 0; i < 32; ++i)
+            {
+                if (memory.address[i])
+                {
+                    padding = false;
+                    break;
+                }
+            }
+
+            if (padding)
+            {
+                const u8* pict = memory.address + 512;
+                const u16 version = bigEndian::uload16(pict + 10);
+                if (version == 0x0011 || version == 0x1101)
+                {
+                    const s16 top = s16(bigEndian::uload16(pict + 2));
+                    const s16 left = s16(bigEndian::uload16(pict + 4));
+                    const s16 bottom = s16(bigEndian::uload16(pict + 6));
+                    const s16 right = s16(bigEndian::uload16(pict + 8));
+                    if (right > left && bottom > top)
+                        return ".pict";
+                }
+            }
+        }
+#endif
 
         return "";
     }

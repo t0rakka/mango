@@ -21,6 +21,7 @@
 #include <mango/core/timer.hpp>
 #include <mango/image/bicubic.hpp>
 #include <mango/image/decoder.hpp>
+#include <mango/image/inspect.hpp>
 #include <mango/image/jpeg.hpp>
 #include <mango/image/surface.hpp>
 #include <mango/vulkan/compiler.hpp>
@@ -770,7 +771,10 @@ struct TextureDecoder::Impl
         job->callback = std::move(callback);
         job->memory = memory;
         job->extension = lowerExtension(filename);
-        job->jpeg = isJpegExtension(job->extension);
+        // Content wins over the filename. A PICT saved as .jpg is not a JPEG
+        // stream, and the reduced-iDCT path must not size the decode from it.
+        const std::string detected = image::detectImageFormatExtension(memory);
+        job->jpeg = detected == ".jpg" || (detected.empty() && isJpegExtension(job->extension));
         job->mipmaps = mipmaps;
 
         job->decoder = std::make_unique<ImageDecoder>(memory, filename);

@@ -208,9 +208,10 @@ namespace
     }
 
     static
-    ConstMemory findEmbeddedPayload(ConstMemory memory, size_t pict_offset, std::string& extension)
+    ConstMemory findEmbeddedPayload(ConstMemory memory, size_t pict_offset, std::string& extension, int& count)
     {
         extension.clear();
+        count = 0;
 
         size_t search_start = pict_offset + 12;
 
@@ -231,6 +232,8 @@ namespace
         {
             return ConstMemory();
         }
+
+        count = int(candidates.size());
 
         auto best = std::max_element(candidates.begin(), candidates.end(),
             [] (const EmbeddedCandidate& a, const EmbeddedCandidate& b)
@@ -589,6 +592,74 @@ namespace
         }
 
         return ConstMemory();
+    }
+
+    static
+    s32 readFixed(const u8* p)
+    {
+        return s32(bigEndian::uload32(p));
+    }
+
+    static
+    int mapPictCoord(int value, s32 scale, s32 translate)
+    {
+        const double mapped = double(value) * (double(scale) / 65536.0) + double(translate) / 65536.0;
+        return int(mapped >= 0.0 ? mapped + 0.5 : mapped - 0.5);
+    }
+
+    // CompressedQuickTime stores a source rectangle and a transform matrix.
+    // The matrix maps that rectangle into picture coordinates. These files use
+    // translation only: each JPEG strip lands on its own band of the frame.
+    static
+    bool quickTimeDestination(ConstMemory block, PictRect& dest)
+    {
+        if (block.size < 60)
+        {
+            return false;
+        }
+
+        const s32 a = readFixed(block.address + 2);
+        const s32 b = readFixed(block.address + 6);
+        const s32 c = readFixed(block.address + 14);
+        const s32 d = readFixed(block.address + 18);
+        const s32 tx = readFixed(block.address + 26);
+        const s32 ty = readFixed(block.address + 30);
+        if (b != 0 || c != 0 || a == 0 || d == 0)
+        {
+            return false;
+        }
+
+        PictRect src;
+        src.top = s16(bigEndian::uload16(block.address + 52));
+        src.left = s16(bigEndian::uload16(block.address + 54));
+        src.bottom = s16(bigEndian::uload16(block.address + 56));
+        src.right = s16(bigEndian::uload16(block.address + 58));
+        if (!src.valid())
+        {
+            return false;
+        }
+
+        dest.left = s16(mapPictCoord(src.left, a, tx));
+        dest.right = s16(mapPictCoord(src.right, a, tx));
+        dest.top = s16(mapPictCoord(src.top, d, ty));
+        dest.bottom = s16(mapPictCoord(src.bottom, d, ty));
+        return dest.valid();
+    }
+
+    static
+    bool readPictFrame(ConstMemory memory, size_t pict_offset, PictRect& frame)
+    {
+        if (memory.size < pict_offset + 10)
+        {
+            return false;
+        }
+
+        const u8* p = memory.address + pict_offset + 2;
+        frame.top = s16(bigEndian::uload16(p + 0));
+        frame.left = s16(bigEndian::uload16(p + 2));
+        frame.bottom = s16(bigEndian::uload16(p + 4));
+        frame.right = s16(bigEndian::uload16(p + 6));
+        return frame.valid();
     }
 
     static
@@ -1085,9 +1156,16 @@ namespace
                         Bitmap tile(embedded.width, embedded.height, embedded.format);
                         if (decoder.decode(tile))
                         {
-                            blitTileToCanvas(*canvas, frame, frame, tile);
+                            PictRect dest = frame;
+                            if (!quickTimeDestination(block, dest))
+                            {
+                                dest = frame;
+                            }
+
+                            blitTileToCanvas(*canvas, frame, dest, tile);
                             has_content = true;
                             p = block_start + 4 + length;
+                            skipQuickTimePlaceholder(p, dest);
                             return true;
                         }
                     }
@@ -1102,8 +1180,11 @@ namespace
                 return false;
             }
 
-            blitTileToCanvas(*canvas, frame, frame, *qt_image);
+            PictRect dest = frame;
+            quickTimeDestination(block, dest);
+            blitTileToCanvas(*canvas, frame, dest, *qt_image);
             has_content = true;
+            skipQuickTimePlaceholder(p, dest);
             return true;
         }
 
@@ -1260,7 +1341,109 @@ namespace
             return has_content;
         }
 
-        bool decodePixmapOpcode(BigEndianConstPointer& p, u16 opcode)
+        bool peekPixmapDestination(const u8* cursor, u16 opcode, PictRect& destination) const
+        {
+            BigEndianConstPointer p = cursor;
+            const bool direct = (opcode == 0x009a || opcode == 0x009b);
+            bool pixmap_extension = false;
+
+            if (direct)
+            {
+                if (p + 6 > memory.end())
+                {
+                    return false;
+                }
+                p += 4;
+                pixmap_extension = true;
+                p += 2;
+            }
+            else
+            {
+                if (p + 2 > memory.end())
+                {
+                    return false;
+                }
+                const u16 row = p.read16();
+                pixmap_extension = (row & 0x8000) != 0;
+            }
+
+            PictRect bounds;
+            if (!readPictRect(p, memory, bounds))
+            {
+                return false;
+            }
+
+            if (pixmap_extension)
+            {
+                if (p + 38 > memory.end())
+                {
+                    return false;
+                }
+                p += 38;
+            }
+
+            if (!direct && pixmap_extension)
+            {
+                if (p + 8 > memory.end())
+                {
+                    return false;
+                }
+                p += 4;
+                p += 2;
+                const u16 color_count = p.read16();
+                const size_t table = (size_t(color_count) + 1) * 8;
+                if (p + table > memory.end())
+                {
+                    return false;
+                }
+                p += table;
+            }
+
+            PictRect source;
+            return readPictRect(p, memory, source) && readPictRect(p, memory, destination);
+        }
+
+        void skipQuickTimePlaceholder(BigEndianConstPointer& p, const PictRect& dest)
+        {
+            // A CompressedQuickTime opcode is often followed by a bitmap fallback
+            // for machines without QuickTime. Once the compressed tile is drawn,
+            // that bitmap would paint the "QuickTime" stamp over the picture.
+            const u8* cursor = p;
+            if ((cursor - memory.address) & 1)
+            {
+                ++cursor;
+            }
+            if (cursor + 2 > memory.end())
+            {
+                return;
+            }
+
+            const u16 opcode = bigEndian::uload16(cursor);
+            if (opcode < 0x0090 || opcode > 0x009b)
+            {
+                return;
+            }
+
+            PictRect destination;
+            if (!peekPixmapDestination(cursor + 2, opcode, destination))
+            {
+                return;
+            }
+
+            if (destination.top != dest.top || destination.left != dest.left ||
+                destination.bottom != dest.bottom || destination.right != dest.right)
+            {
+                return;
+            }
+
+            BigEndianConstPointer skip = cursor + 2;
+            if (decodePixmapOpcode(skip, opcode, false))
+            {
+                p = skip;
+            }
+        }
+
+        bool decodePixmapOpcode(BigEndianConstPointer& p, u16 opcode, bool draw = true)
         {
             bool direct = (opcode == 0x009a || opcode == 0x009b);
             bool packed = (opcode == 0x0098 || opcode == 0x0099);
@@ -1374,8 +1557,11 @@ namespace
                 return false;
             }
 
-            blitTileToCanvas(*canvas, frame, destination, *tile);
-            has_content = true;
+            if (draw)
+            {
+                blitTileToCanvas(*canvas, frame, destination, *tile);
+                has_content = true;
+            }
             return true;
         }
     };
@@ -1398,15 +1584,24 @@ namespace
                 return;
             }
 
+            PictRect frame;
+            const bool have_frame = readPictFrame(memory, pict_offset, frame);
+
             std::string extension;
-            ConstMemory payload = findEmbeddedPayload(memory, pict_offset, extension);
+            int embedded_count = 0;
+            ConstMemory payload = findEmbeddedPayload(memory, pict_offset, extension, embedded_count);
             if (payload.size)
             {
                 m_decoder = std::make_unique<ImageDecoder>(payload, "embedded" + extension);
                 if (m_decoder->isDecoder())
                 {
                     header = m_decoder->header();
-                    if (header.width && header.height)
+                    // One embedded image that already fills the frame can stay on
+                    // that codec. Tiled pictures, including the Travellers files,
+                    // store several JPEG strips and have to be composed.
+                    const bool fills_frame = have_frame &&
+                        header.width == frame.width() && header.height == frame.height();
+                    if (header.width && header.height && embedded_count == 1 && fills_frame)
                     {
                         icc = m_decoder->icc();
                         exif = m_decoder->exif();
