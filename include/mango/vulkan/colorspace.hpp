@@ -22,6 +22,7 @@ namespace mango::vulkan
         Reinhard,
         Aces,
         Agx,
+        Photographic, // neutral shoulder, scaled to available display headroom
     };
 
     struct OutputTransformOptions
@@ -30,9 +31,8 @@ namespace mango::vulkan
         float sdrWhiteNits = 203.0f;
         float peakNits = 10000.0f;
 
-        // Preferred SDR tonemap operator. Ignored for HDR surfaces (scene-linear
-        // values are encoded to PQ/HLG/scRGB as-is). Set freely without checking
-        // isHDR(); getOutputTransformGLSL() applies it only on SDR output.
+        // Reinhard, Aces and Agx apply on SDR. Photographic also adapts to
+        // known HDR headroom in the Float16 RenderTarget resolve.
         TonemapMode tonemap = TonemapMode::None;
         float exposure = 1.0f;
     };
@@ -52,6 +52,9 @@ namespace mango::vulkan
 
     // Returns GLSL helpers plus encodeOutput(vec4) for the given swapchain surface format.
     // Constants such as exposure and nits are baked into the generated source.
+    // encodeOutput(color) uses 1x for SDR and native range for HDR.
+    // encodeOutput(color, headroom) accepts a dynamic white-relative limit
+    // for Photographic. Zero leaves highlights uncompressed.
     std::string getOutputTransformGLSL(VkSurfaceFormatKHR surfaceFormat);
     std::string getOutputTransformGLSL(VkSurfaceFormatKHR surfaceFormat, const OutputTransformOptions& options);
 

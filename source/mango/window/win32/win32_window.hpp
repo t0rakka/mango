@@ -13,6 +13,8 @@ namespace mango
     struct WindowContext : WindowBackend
     {
         HWND hwnd { nullptr };
+        mutable HMONITOR displayMonitor = nullptr;
+        mutable DisplayInfo displayInfo {};
 
         WNDCLASSEX wndclass{ 0 };
         bool is_looping { false };
@@ -32,6 +34,7 @@ namespace mango
         math::int32x2 getClientSize() const override;
         math::int32x2 getCursorPosition() const override;
         double getDisplayRefreshRate() const override;
+        DisplayInfo getDisplayInfo() const override;
         void toggleFullscreen() override;
         bool isFullscreen() const override;
         bool isKeyPressed(Keycode code) const override;

@@ -11,41 +11,6 @@
 namespace mango::vulkan
 {
 
-    namespace
-    {
-
-        bool surfaceFormatMatches(const VkSurfaceFormatKHR& a, const VkSurfaceFormatKHR& b)
-        {
-            return a.format == b.format && a.colorSpace == b.colorSpace;
-        }
-
-        VkSurfaceFormatKHR selectSurfaceFormat(VkPhysicalDevice physicalDevice, VkSurfaceKHR surface,
-                                               const VulkanDeviceConfig& settings)
-        {
-            const std::vector<VkSurfaceFormatKHR> surfaceFormats =
-                getSurfaceFormats(physicalDevice, surface);
-
-            if (settings.preferredFormats.empty())
-            {
-                return mango::vulkan::selectSurfaceFormat(surfaceFormats, settings.surfaceFormatIntent).format;
-            }
-
-            for (const VkSurfaceFormatKHR& preferred : settings.preferredFormats)
-            {
-                for (const VkSurfaceFormatKHR& format : surfaceFormats)
-                {
-                    if (surfaceFormatMatches(format, preferred))
-                    {
-                        return format;
-                    }
-                }
-            }
-
-            return mango::vulkan::selectSurfaceFormat(surfaceFormats, settings.surfaceFormatIntent).format;
-        }
-
-    } // namespace
-
     VulkanWindow::VulkanWindow(VulkanContext& context, int width, int height, u32 flags,
                                const VulkanDeviceConfig* config)
         : Window(width, height, flags | Window::API_VULKAN)
@@ -108,10 +73,13 @@ namespace mango::vulkan
         VulkanDeviceConfig defaults;
         const VulkanDeviceConfig& settings = config ? *config : defaults;
 
-        m_surfaceFormat = selectSurfaceFormat(m_context.physicalDevice(), m_surface, settings);
+        auto formats = getSurfaceFormats(m_context.physicalDevice(), m_surface);
+        m_surfaceFormat = selectWindowFormat(formats, settings.surfaceFormatIntent,
+                                             settings.preferredFormats, getDisplayInfo().range);
 
         m_swapchain = std::make_unique<Swapchain>(m_context.device(), m_context.physicalDevice(), m_surface,
-            m_surfaceFormat, m_context.graphicsQueue(), this);
+            m_surfaceFormat, m_context.graphicsQueue(), this, &settings);
+        m_surfaceFormat = m_swapchain->getSurfaceFormat();
 
         VkCommandPoolCreateInfo poolInfo =
         {
@@ -222,6 +190,7 @@ namespace mango::vulkan
 
         if (swapchainRecreated || extentChanged)
         {
+            m_surfaceFormat = m_swapchain->getSurfaceFormat();
             m_swapchainGeneration = generation;
             m_swapchainExtent = extent;
             onSwapchainResize(extent);

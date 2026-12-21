@@ -46,6 +46,7 @@ namespace mango
         float getContentScale() const override;
         math::int32x2 getCursorPosition() const override;
         double getDisplayRefreshRate() const override;
+        DisplayInfo getDisplayInfo() const override;
         void toggleFullscreen() override;
         bool isFullscreen() const override;
         bool isKeyPressed(Keycode code) const override;

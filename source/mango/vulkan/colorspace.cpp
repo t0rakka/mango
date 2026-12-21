@@ -266,6 +266,27 @@ vec3 bt709ToAdobeRgb(vec3 linear)
 
             const std::string exposureLiteral = formatGlslFloat(exposure);
 
+            if (mode == TonemapMode::Photographic)
+            {
+                return std::string(R"(
+vec3 tonemapPhotographic(vec3 color, float headroom)
+{
+    color *= )") + exposureLiteral + R"(;
+    float peak = max(color.r, max(color.g, color.b));
+    float knee = 0.75 * headroom;
+    if (headroom <= 0.0 || peak <= knee)
+        return color;
+
+    // Unit slope at the knee, asymptotic to the display limit. One gain
+    // for all three channels preserves their ratios through the shoulder.
+    float span = headroom - knee;
+    float excess = peak - knee;
+    float compressed = knee + span * (excess / (span + excess));
+    return color * (compressed / peak);
+}
+)";
+            }
+
             if (mode == TonemapMode::Aces)
             {
                 return std::string(R"(
@@ -588,20 +609,22 @@ vec3 tonemapReinhard(vec3 color)
         OutputTransform transform = selectOutputTransform(surfaceFormat);
         OutputRecipe recipe = buildRecipe(transform, options);
 
-        // Tonemap compresses to display range for SDR only. HDR surfaces keep
-        // scene-linear values and encode (PQ/HLG/scRGB); options.tonemap is ignored.
-        const TonemapMode tonemap = isHDR(surfaceFormat) ? TonemapMode::None : options.tonemap;
+        const bool hdr = isHDR(surfaceFormat);
+        const TonemapMode tonemap = hdr && options.tonemap != TonemapMode::Photographic
+            ? TonemapMode::None : options.tonemap;
 
         std::string source = buildTonemapGlsl(tonemap, options.exposure);
         source += recipe.helpers;
 
         source += R"(
-vec4 encodeOutput(vec4 color)
+vec4 encodeOutput(vec4 color, float headroom)
 {
     color.rgb = max(color.rgb, vec3(0.0));
 )";
 
-        if (tonemap != TonemapMode::None)
+        if (tonemap == TonemapMode::Photographic)
+            source += "    color.rgb = tonemapPhotographic(color.rgb, headroom);\n";
+        else if (tonemap != TonemapMode::None)
         {
             if (const char* tonemapFn = tonemapFunctionName(tonemap))
             {
@@ -618,6 +641,9 @@ vec4 encodeOutput(vec4 color)
 }
 )";
 
+        source += hdr
+            ? "vec4 encodeOutput(vec4 color) { return encodeOutput(color, 0.0); }\n"
+            : "vec4 encodeOutput(vec4 color) { return encodeOutput(color, 1.0); }\n";
         return source;
     }
 

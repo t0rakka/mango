@@ -389,6 +389,11 @@ namespace mango
         return m_backend->getCursorPosition();
     }
 
+    DisplayInfo Window::getDisplayInfo() const
+    {
+        return m_backend->getDisplayInfo();
+    }
+
     double Window::getDisplayRefreshRate() const
     {
         return m_backend->getDisplayRefreshRate();

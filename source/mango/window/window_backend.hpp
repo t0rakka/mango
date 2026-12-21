@@ -48,6 +48,7 @@ namespace mango
         virtual float getContentScale() const;
         virtual math::int32x2 getCursorPosition() const = 0;
         virtual double getDisplayRefreshRate() const = 0;
+        virtual DisplayInfo getDisplayInfo() const { return {}; }
 
         virtual void toggleFullscreen() = 0;
         virtual bool isFullscreen() const = 0;

@@ -17,7 +17,7 @@ namespace mango::vulkan
 
     Swapchain::Swapchain(VkDevice device, VkPhysicalDevice physicalDevice,
                          VkSurfaceKHR surface, VkSurfaceFormatKHR format,
-                         VkQueue presentQueue, const Window* window)
+                         VkQueue presentQueue, const Window* window, const VulkanDeviceConfig* settings)
         : m_device(device)
         , m_physicalDevice(physicalDevice)
         , m_surface(surface)
@@ -25,6 +25,13 @@ namespace mango::vulkan
         , m_presentQueue(presentQueue)
         , m_window(window)
     {
+        if (window)
+            m_display = window->getDisplayInfo();
+        if (window && settings && settings->surfaceFormatIntent == SurfaceFormatIntent::HDR)
+        {
+            m_followDisplay = true;
+            m_preferredFormats = settings->preferredFormats;
+        }
         updateSwapchain();
     }
 
@@ -242,15 +249,14 @@ namespace mango::vulkan
 
         VkSwapchainKHR swapchain = VK_NULL_HANDLE;
         VkResult result = vkCreateSwapchainKHR(m_device, &createInfo, nullptr, &swapchain);
+        // Passing oldSwapchain retires it even if creation fails.
+        if (oldSwapchain != VK_NULL_HANDLE)
+            vkDestroySwapchainKHR(m_device, oldSwapchain, nullptr);
         if (result != VK_SUCCESS)
         {
+            m_swapchain = VK_NULL_HANDLE;
             printLine(Print::Error, "vkCreateSwapchainKHR: {}", getString(result));
             return false;
-        }
-
-        if (oldSwapchain != VK_NULL_HANDLE)
-        {
-            vkDestroySwapchainKHR(m_device, oldSwapchain, nullptr);
         }
 
         m_swapchain = swapchain;
@@ -669,25 +675,50 @@ namespace mango::vulkan
 
         if (extent.width > 1 && extent.height > 1)
         {
+            DisplayInfo display = m_window ? m_window->getDisplayInfo() : DisplayInfo {};
+            if (display.range == DisplayRange::Unknown && m_display.range != DisplayRange::Unknown)
+                display = m_display; // Transient detachment during a screen move.
+
+            VkSurfaceFormatKHR next = m_surfaceFormat;
+            if (m_followDisplay && display.range != DisplayRange::Unknown &&
+                (display.range != m_display.range || m_recreateRequired))
+            {
+                auto available = getSurfaceFormats(m_physicalDevice, m_surface);
+                if (!available.empty())
+                    next = selectWindowFormat(available, SurfaceFormatIntent::HDR, m_preferredFormats, display.range);
+            }
+
+            const bool formatChanged = next.format != m_surfaceFormat.format ||
+                                       next.colorSpace != m_surfaceFormat.colorSpace;
             const bool extentChanged = extent.width != m_extent.width || extent.height != m_extent.height;
             const bool transformChanged = m_swapchain != VK_NULL_HANDLE &&
                 surfaceCapabilities.currentTransform != m_preTransform;
             const bool needsRecreate = m_swapchain == VK_NULL_HANDLE ||
-                m_recreateRequired || extentChanged || transformChanged;
+                m_recreateRequired || extentChanged || transformChanged || formatChanged;
 
             if (needsRecreate)
             {
+                const auto previous = m_surfaceFormat;
+                m_surfaceFormat = next;
                 if (!recreateSwapchain(surfaceCapabilities, extent))
                 {
-                    // Recreation failed; the previous swapchain has been restored.
-                    // Leave m_extent unchanged so the next update retries.
+                    m_surfaceFormat = previous;
+                    // Do not acquire from a retired swapchain. Retry on the next update.
+                    m_extent = {};
+                    m_recreateRequired = true;
                     return false;
                 }
 
+                if (formatChanged)
+                {
+                    printLine(Print::Info, "[Swapchain] Display changed to {} | {}",
+                        getString(m_surfaceFormat.format), getString(m_surfaceFormat.colorSpace));
+                }
                 recreated = true;
             }
 
             m_extent = extent;
+            m_display = display;
         }
 
         return recreated;
@@ -713,11 +744,11 @@ namespace mango::vulkan
 
         if (!createSwapchain(surfaceCapabilities, extent, oldSwapchain))
         {
-            if (oldSwapchain != VK_NULL_HANDLE)
+            if (m_swapchain != VK_NULL_HANDLE)
             {
-                m_swapchain = oldSwapchain;
-                createImageViews();
-                createSyncObjects();
+                destroyImageViews();
+                vkDestroySwapchainKHR(m_device, m_swapchain, nullptr);
+                m_swapchain = VK_NULL_HANDLE;
             }
             return false;
         }

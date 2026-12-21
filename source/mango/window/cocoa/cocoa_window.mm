@@ -186,6 +186,24 @@ namespace mango
         return state != 0;
     }
 
+    DisplayInfo WindowContext::getDisplayInfo() const
+    {
+        if (@available(macOS 10.15, *))
+        {
+            NSWindow* win = (__bridge NSWindow*)ns_window;
+            NSScreen* screen = win.screen;
+            if (screen)
+            {
+                // Current headroom may be 1 until an EDR layer is visible.
+                // Using it to select the swapchain would lock us into SDR.
+                float potential = float(screen.maximumPotentialExtendedDynamicRangeColorComponentValue);
+                float current = float(screen.maximumExtendedDynamicRangeColorComponentValue);
+                return {potential > 1 ? DisplayRange::HDR : DisplayRange::SDR, current, potential};
+            }
+        }
+        return {};
+    }
+
     double WindowContext::getDisplayRefreshRate() const
     {
         NSWindow* win = (__bridge NSWindow*)ns_window;

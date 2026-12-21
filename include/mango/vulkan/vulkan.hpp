@@ -139,6 +139,9 @@ namespace mango::vulkan
     // in linear; append getOutputTransformGLSL() and finish with encodeOutput() in
     // the resolve pass. Mango requests an HDR swapchain when available; otherwise
     // falls back to SDR and the generated shader tonemaps linear input to SDR output.
+    // On a display transition the format can change at the same extent. Check
+    // surfaceFormat() in onSwapchainResize() for custom swapchain pipelines.
+    // RenderTarget::resolve handles this automatically.
     enum class SurfaceFormatIntent
     {
         SDR,  // display-referred SDR; direct shader output, no output transform
@@ -271,6 +274,11 @@ namespace mango::vulkan
 
     SurfaceFormatSelection selectSurfaceFormat(const std::vector<VkSurfaceFormatKHR>& available,
                                                SurfaceFormatIntent intent);
+    // Resolve the original app preferences against the current window display.
+    VkSurfaceFormatKHR selectWindowFormat(const std::vector<VkSurfaceFormatKHR>& available,
+                                          SurfaceFormatIntent intent,
+                                          const std::vector<VkSurfaceFormatKHR>& preferred,
+                                          DisplayRange display);
     SurfaceFormatSelection selectSurfaceFormat(const std::vector<VkSurfaceFormatKHR>& available,
                                                bool hdr);
     SurfaceFormatSelection selectSurfaceFormat(VkPhysicalDevice physicalDevice,

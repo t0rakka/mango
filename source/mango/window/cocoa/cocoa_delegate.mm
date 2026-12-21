@@ -30,9 +30,32 @@
     {
         mangoWindow = window;
         contentView = view;
+        [[NSNotificationCenter defaultCenter] addObserver:self
+            selector:@selector(screenParametersChanged:)
+            name:NSApplicationDidChangeScreenParametersNotification object:nil];
     }
 
     return self;
+}
+
+- (void)dealloc
+{
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [super dealloc];
+}
+
+- (void)screenParametersChanged:(NSNotification*)notification
+{
+    // An idle viewer needs another resolve even without a size change.
+    (void)notification;
+    mangoWindow->invalidate();
+}
+
+- (void)windowDidChangeScreen:(NSNotification*)notification
+{
+    (void)notification;
+    mangoWindow->syncDisplayRefreshRate();
+    mangoWindow->invalidate();
 }
 
 - (BOOL)windowShouldClose:(id)sender

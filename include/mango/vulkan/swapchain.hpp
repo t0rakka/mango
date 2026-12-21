@@ -104,6 +104,9 @@ namespace mango::vulkan
         u32 m_currentFrame = 0;
         u32 m_generation = 0;
         bool m_recreateRequired = false;
+        bool m_followDisplay = false;
+        DisplayInfo m_display {};
+        std::vector<VkSurfaceFormatKHR> m_preferredFormats;
 
         void cleanup();
         void destroySyncObjects();
@@ -120,7 +123,8 @@ namespace mango::vulkan
 
     public:
         Swapchain(VkDevice device, VkPhysicalDevice physicalDevice, VkSurfaceKHR surface, VkSurfaceFormatKHR format, VkQueue presentQueue,
-                  const Window* window);
+                  const Window* window, const struct VulkanDeviceConfig* settings = nullptr);
+        DisplayInfo getDisplayInfo() const { return m_display; }
         ~Swapchain();
 
         u32 getImageCount() const;

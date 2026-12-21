@@ -17,6 +17,9 @@
 #include "../window_peers.hpp"
 
 #include <shellapi.h>
+#if __has_include(<dxgi1_6.h>)
+#include <dxgi1_6.h>
+#endif
 
 namespace
 {
@@ -394,8 +397,19 @@ namespace
             return 0;
         }
 
+        case WM_MOVE:
+        {
+            auto* backend = static_cast<WindowContext*>(window->backend());
+            if (backend && backend->displayMonitor &&
+                backend->displayMonitor != MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST))
+                window->invalidate();
+            break;
+        }
+
         case WM_DISPLAYCHANGE:
         {
+            if (auto* backend = static_cast<WindowContext*>(window->backend()))
+                backend->displayMonitor = nullptr;
             window->syncDisplayRefreshRate();
             ::InvalidateRect(hwnd, NULL, FALSE);
             return 0;
@@ -900,6 +914,56 @@ namespace mango
         }
 
         return pressed;
+    }
+
+    // Query the desktop color space, not just the panel capability. DXGI
+    // reports SDR when HDR has been switched off in Windows settings.
+    static DisplayInfo queryDisplayInfo(HMONITOR monitor)
+    {
+#if defined(__IDXGIOutput6_INTERFACE_DEFINED__)
+        static HMODULE dxgi = LoadLibraryW(L"dxgi.dll");
+        static auto create = dxgi ? reinterpret_cast<decltype(&CreateDXGIFactory1)>(
+            GetProcAddress(dxgi, "CreateDXGIFactory1")) : nullptr;
+        IDXGIFactory1* factory = nullptr;
+        if (!create || FAILED(create(IID_PPV_ARGS(&factory))))
+            return {};
+
+        DisplayInfo info;
+        IDXGIAdapter1* adapter = nullptr;
+        for (UINT a = 0; SUCCEEDED(factory->EnumAdapters1(a, &adapter)); ++a)
+        {
+            IDXGIOutput* output = nullptr;
+            for (UINT i = 0; SUCCEEDED(adapter->EnumOutputs(i, &output)); ++i)
+            {
+                IDXGIOutput6* advanced = nullptr;
+                if (SUCCEEDED(output->QueryInterface(IID_PPV_ARGS(&advanced))))
+                {
+                    DXGI_OUTPUT_DESC1 desc {};
+                    if (SUCCEEDED(advanced->GetDesc1(&desc)) && desc.Monitor == monitor)
+                        info.range = desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
+                            ? DisplayRange::HDR : DisplayRange::SDR;
+                    advanced->Release();
+                }
+                output->Release();
+            }
+            adapter->Release();
+        }
+        factory->Release();
+        return info;
+#else
+        return {};
+#endif
+    }
+
+    DisplayInfo WindowContext::getDisplayInfo() const
+    {
+        HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if (monitor != displayMonitor)
+        {
+            displayMonitor = monitor;
+            displayInfo = queryDisplayInfo(monitor);
+        }
+        return displayInfo;
     }
 
     double WindowContext::getDisplayRefreshRate() const

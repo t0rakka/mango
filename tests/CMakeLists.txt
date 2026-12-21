@@ -39,7 +39,7 @@ if (IMAGE_FORMAT_KTX2)
 endif ()
 
 if (TARGET mango-vulkan)
-    list(APPEND MANGO_TESTS vulkan_compress)
+    list(APPEND MANGO_TESTS vulkan_compress vulkan_output)
 endif ()
 
 if (TARGET mango-window)

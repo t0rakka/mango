@@ -64,11 +64,12 @@ layout(set = 0, binding = 0) uniform sampler2D uTexture;
 )";
 
         const char* g_linear_fragment_body = R"(
+layout(push_constant) uniform Display { float headroom; } display;
 
 void main()
 {
     vec4 src = texture(uTexture, vTexcoord);
-    outColor = encodeOutput(src);
+    outColor = encodeOutput(src, display.headroom);
 }
 )";
 
@@ -419,6 +420,14 @@ void main()
                 ? *colorOptions
                 : defaultOutputOptions(surfaceFormat);
 
+            // Share a pipeline for ungraded SDR photos and HDR photos. A zero
+            // shoulder limit bypasses compression without replacing a live pipeline.
+            if (options.tonemap == TonemapMode::None && options.input == InputColorSpace::BT709_LINEAR)
+            {
+                options.tonemap = TonemapMode::Photographic;
+                options.exposure = 1.0f;
+            }
+
             if (resolvePipeline)
             {
                 if (targetFormat == RenderTargetFormat::Float16)
@@ -488,11 +497,14 @@ void main()
 
             vkCreateDescriptorSetLayout(device, &layoutInfo, nullptr, &resolveDescriptorLayout);
 
+            VkPushConstantRange displayRange { VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float) };
             VkPipelineLayoutCreateInfo pipelineLayoutInfo =
             {
                 .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
                 .setLayoutCount = 1,
                 .pSetLayouts = &resolveDescriptorLayout,
+                .pushConstantRangeCount = targetFormat == RenderTargetFormat::Float16 ? 1u : 0u,
+                .pPushConstantRanges = &displayRange,
             };
 
             vkCreatePipelineLayout(device, &pipelineLayoutInfo, nullptr, &resolvePipelineLayout);
@@ -726,6 +738,17 @@ void main()
 
             vkCmdBeginRendering(commandBuffer, &renderingInfo);
             vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, resolvePipeline);
+            if (targetFormat == RenderTargetFormat::Float16)
+            {
+                float headroom = 0.0f;
+                if (colorOptions && colorOptions->tonemap == TonemapMode::Photographic)
+                {
+                    headroom = isHDR(swapchain.getSurfaceFormat())
+                        ? swapchain.getDisplayInfo().currentHeadroom : 1.0f;
+                }
+                vkCmdPushConstants(commandBuffer, resolvePipelineLayout,
+                    VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(headroom), &headroom);
+            }
 
             VkViewport viewport =
             {

@@ -41,6 +41,17 @@ namespace mango
     // internally per backend; see source/mango/window/window_backend.hpp.
     struct WindowBackend;
 
+    // Current output for this window. Unknown leaves the presentation policy
+    // to the graphics API. Headroom is relative to SDR white, zero if unknown.
+    enum class DisplayRange { Unknown, SDR, HDR };
+
+    struct DisplayInfo
+    {
+        DisplayRange range = DisplayRange::Unknown;
+        float currentHeadroom = 0;
+        float maximumHeadroom = 0;
+    };
+
     enum Keycode
     {
         KEYCODE_NONE,
@@ -332,6 +343,7 @@ namespace mango
         virtual math::int32x2 getCursorPosition() const;
 
         virtual double getDisplayRefreshRate() const;
+        DisplayInfo getDisplayInfo() const;
 
         virtual void toggleFullscreen();
         virtual bool isFullscreen() const;

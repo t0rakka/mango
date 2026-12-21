@@ -143,6 +143,33 @@ namespace mango::vulkan
         return formats;
     }
 
+    VkSurfaceFormatKHR selectWindowFormat(const std::vector<VkSurfaceFormatKHR>& available,
+                                          SurfaceFormatIntent intent,
+                                          const std::vector<VkSurfaceFormatKHR>& preferred,
+                                          DisplayRange display)
+    {
+        const bool restrictToSDR = display == DisplayRange::SDR && intent == SurfaceFormatIntent::HDR;
+        for (auto candidate : preferred)
+        {
+            if (restrictToSDR && isHDR(candidate))
+                continue;
+            for (auto format : available)
+            {
+                if (surfaceFormatEquals(format, candidate))
+                    return format;
+            }
+        }
+
+        if (restrictToSDR)
+        {
+            auto sdr = selectSurfaceFormat(available, SurfaceFormatIntent::SDR).format;
+            if (findAvailable(available, sdr))
+                return sdr;
+        }
+        // Some providers expose only HDR. Never request an unadvertised SDR format.
+        return selectSurfaceFormat(available, intent).format;
+    }
+
     void applyRecommendedSurfaceFormats(VulkanDeviceConfig& config, SurfaceFormatIntent intent)
     {
         config.surfaceFormatIntent = intent;
