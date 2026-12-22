@@ -197,7 +197,6 @@ void process_cmyk_rgba(u8* dest, size_t stride, const u8* spatial, ProcessState*
     }
 
     const ColorSpace colorspace = state->colorspace;
-    const u8* lookup = math::get_linear_to_srgb_table();
 
     // second pass: resolve color
     for (int y = 0; y < height; ++y)
@@ -251,9 +250,6 @@ void process_cmyk_rgba(u8* dest, size_t stride, const u8* spatial, ProcessState*
             r = byteclamp(r);
             g = byteclamp(g);
             b = byteclamp(b);
-            r = lookup[r];
-            g = lookup[g];
-            b = lookup[b];
             d[x] = image::makeRGBA(r, g, b, 0xff);
         }
     }
@@ -371,7 +367,7 @@ void process_cmyk_store_rgba(u8* dest, size_t stride, const u8* spatial, Process
                     break;
             }
 
-            d[x] = image::makeRGBA(u8(C), u8(M), u8(Y), u8(K));
+            d[x] = image::makeRGBA(u8(byteclamp(C)), u8(byteclamp(M)), u8(byteclamp(Y)), u8(byteclamp(K)));
         }
     }
     }
@@ -423,9 +419,9 @@ bool transform_cmyk_surface_to_srgb(Surface& surface, ConstMemory icc, bool inve
     {
         u8* row = surface.image + y * surface.stride;
 
-        // Adobe CMYK JPEG stores inverted components (0 = 100% ink). LittleCMS
-        // expects standard polarity (0 = no ink). YCCK is converted to CMYK first
-        // and does not use Adobe's inverted encoding.
+        // Adobe CMYK and YCCK JPEG store inverted components (0 = 100% ink).
+        // YCCK is converted to CMYK first and keeps that polarity. LittleCMS
+        // expects standard polarity (0 = no ink).
         if (invert_adobe)
         {
             for (int x = 0; x < surface.width; ++x)
@@ -473,8 +469,6 @@ void simple_cmyk_surface_to_rgba(Surface& surface)
         return;
     }
 
-    const u8* lookup = math::get_linear_to_srgb_table();
-
     for (int y = 0; y < surface.height; ++y)
     {
         u8* row = surface.image + y * surface.stride;
@@ -486,13 +480,10 @@ void simple_cmyk_surface_to_rgba(Surface& surface)
             const int M = p[1];
             const int Y = p[2];
             const int K = p[3];
-            const int r = (C * K + 127) / 255;
-            const int g = (M * K + 127) / 255;
-            const int b = (Y * K + 127) / 255;
 
-            p[0] = lookup[r];
-            p[1] = lookup[g];
-            p[2] = lookup[b];
+            p[0] = u8((C * K + 127) / 255);
+            p[1] = u8((M * K + 127) / 255);
+            p[2] = u8((Y * K + 127) / 255);
             p[3] = 0xff;
         }
     }

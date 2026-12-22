@@ -3450,15 +3450,16 @@ namespace mango::image::jpeg
                 break;
 
             case 4:
-                if (getCmykIcc().size && processState.colorspace == ColorSpace::CMYK)
+                if (getCmykIcc().size &&
+                    (processState.colorspace == ColorSpace::CMYK || processState.colorspace == ColorSpace::YCCK))
                 {
-                    // Raw CMYK + ICC: store plates, invert Adobe encoding, LittleCMS to sRGB.
+                    // CMYK/YCCK + ICC: store plates, invert Adobe encoding, LittleCMS to sRGB.
                     processState.color = process_cmyk_store_rgba;
                     m_cmyk_store_mode = true;
                 }
                 else
                 {
-                    // YCCK (and CMYK without ICC): convert in the MCU kernel.
+                    // CMYK/YCCK without ICC: convert in the MCU kernel.
                     processState.color = color_cmyk;
                     m_cmyk_store_mode = false;
                 }
@@ -3626,7 +3627,7 @@ namespace mango::image::jpeg
                 ? Surface(*m_sink.surface, 0, 0, m_width, m_height)
                 : Surface(*m_sink.surface, 0, 0, m_width, m_height);
 
-            if (profile.size && transform_cmyk_surface_to_srgb(surface, profile, processState.colorspace == ColorSpace::CMYK))
+            if (profile.size && transform_cmyk_surface_to_srgb(surface, profile, true))
             {
                 m_cmyk_icc_applied = true;
                 icc_buffer.reset();

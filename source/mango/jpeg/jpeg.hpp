@@ -978,7 +978,7 @@ namespace mango::image::jpeg
     JPEG_COLOR_KERNEL(process_cmyk_store_rgba);
 
     // CMYK scanlines stored as C,M,Y,K in RGBA byte slots; converts in-place to display sRGB.
-    // invert_adobe: true for raw CMYK JPEG (Adobe stores 0 = 100% ink); false after YCCK decode.
+    // invert_adobe: true for Adobe CMYK/YCCK JPEG (0 = 100% ink) after plates are in CMYK order.
     bool transform_cmyk_surface_to_srgb(Surface& surface, ConstMemory icc, bool invert_adobe = true);
     void simple_cmyk_surface_to_rgba(Surface& surface);
     JPEG_COLOR_KERNEL(process_ycbcr_8bit);

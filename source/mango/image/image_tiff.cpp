@@ -3375,8 +3375,6 @@ namespace
 
         static void convertSeparatedPlanarCmykInBufferToRgba(Surface& surface, int width, int height)
         {
-            const u8* lookup = math::get_linear_to_srgb_table();
-
             for (int y = 0; y < height; ++y)
             {
                 u8* row = surface.image + surface.stride * y;
@@ -3390,13 +3388,9 @@ namespace
                     const int Y = 255 - p[2];
                     const int K = 255 - p[3];
 
-                    const int R = (C * K + 127) / 255;
-                    const int G = (M * K + 127) / 255;
-                    const int B = (Y * K + 127) / 255;
-
-                    p[0] = lookup[R];
-                    p[1] = lookup[G];
-                    p[2] = lookup[B];
+                    p[0] = u8((C * K + 127) / 255);
+                    p[1] = u8((M * K + 127) / 255);
+                    p[2] = u8((Y * K + 127) / 255);
                     p[3] = 0xff;
                 }
             }
@@ -3404,8 +3398,6 @@ namespace
 
         static void convertSeparatedPlanarCmyk16ToRgba(const Surface& src, Surface& dst, int width, int height)
         {
-            const u8* lookup = math::get_linear_to_srgb_table();
-
             for (int y = 0; y < height; ++y)
             {
                 const u8* srow = src.image + src.stride * y;
@@ -3434,9 +3426,9 @@ namespace
                     const u8 b8 = u8((B * 255u + 32767u) / 65535u);
 
                     u8* d = drow + x * 4;
-                    d[0] = lookup[r8];
-                    d[1] = lookup[g8];
-                    d[2] = lookup[b8];
+                    d[0] = r8;
+                    d[1] = g8;
+                    d[2] = b8;
                     d[3] = 0xff;
                 }
             }
@@ -4787,7 +4779,6 @@ namespace
                              m_context.planar_configuration == 1)
                     {
                         // Chunky CMYK: full CMYK4 scanline (8 or 16 bits per sample after expand).
-                        const u8* lookup = math::get_linear_to_srgb_table();
                         const u32 chunky_bpp = (m_context.samples_per_pixel * expanded_sample_bits) / 8;
                         const bool cmyk_icc = shouldApplyCmykIcc();
 
@@ -4815,9 +4806,9 @@ namespace
                                     int G = (M * K + 127) / 255;
                                     int B = (Y * K + 127) / 255;
 
-                                    target.image[x * 4 + 0] = lookup[R];
-                                    target.image[x * 4 + 1] = lookup[G];
-                                    target.image[x * 4 + 2] = lookup[B];
+                                    target.image[x * 4 + 0] = u8(R);
+                                    target.image[x * 4 + 1] = u8(G);
+                                    target.image[x * 4 + 2] = u8(B);
                                     target.image[x * 4 + 3] = 0xff;
                                 }
 
@@ -4848,9 +4839,9 @@ namespace
                                 const u8 g8 = u8((G * 255u + 32767u) / 65535u);
                                 const u8 b8 = u8((B * 255u + 32767u) / 65535u);
 
-                                target.image[x * 4 + 0] = lookup[r8];
-                                target.image[x * 4 + 1] = lookup[g8];
-                                target.image[x * 4 + 2] = lookup[b8];
+                                target.image[x * 4 + 0] = r8;
+                                target.image[x * 4 + 1] = g8;
+                                target.image[x * 4 + 2] = b8;
                                 target.image[x * 4 + 3] = 0xff;
 
                                 base += chunky_bpp;
