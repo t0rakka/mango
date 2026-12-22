@@ -17,8 +17,6 @@ namespace mango::font
     namespace
     {
 
-        constexpr size_t kShapeCacheCap = 4096;
-
         struct ShapeEntry
         {
             float height = 0.0f;
@@ -92,11 +90,6 @@ namespace mango::font
                 it->second.height = face.pixelHeight();
                 it->second.hinting = face.hinting();
                 it->second.run = run;
-                return;
-            }
-
-            if (map.size() >= kShapeCacheCap)
-            {
                 return;
             }
 

@@ -39,9 +39,9 @@ namespace mango::vulkan
         static constexpr u32 kMaxEncodesPerFrame = 16;
         static constexpr u32 kMaxBatchSlots = kMaxFramesInFlight * kMaxEncodesPerFrame;
         static constexpr VkDeviceSize kAtlasInitialBytes = 256 * 1024;
-        // One text encode. 8192 was enough for a single view, and a dense grid of
-        // filenames on a large window already queues more glyphs than that.
-        static constexpr u32 kMaxBatchGlyphs = 32768;
+        // Starting reservation. encode() grows the instance and index buffers when
+        // a batch needs more, so a dense grid is not capped at this count.
+        static constexpr u32 kBatchGlyphFloor = 4096;
 
         struct GlyphAtlasSlot
         {
@@ -127,6 +127,105 @@ namespace mango::vulkan
         {
             font::GlyphGpuData cpu;
             GlyphAtlasSlot atlas;
+        };
+
+        // Geometry of one drawable glyph, relative to pen x = 0 and baseline y = 0.
+        // Color and stem darkening are applied when the run is drawn.
+        struct PreparedGlyph
+        {
+            GlyphAtlasSlot atlas;
+            float screen_dx = 0.0f;
+            float screen_dy = 0.0f;
+            float em_window_x0 = 0.0f;
+            float em_window_y0 = 0.0f;
+            float em_per_pixel = 1.0f;
+            u32 pixel_width = 1;
+            u32 pixel_height = 1;
+        };
+
+        struct PreparedCluster
+        {
+            u32 cluster = 0;
+            float advance_end = 0.0f;
+        };
+
+        struct PreparedRun
+        {
+            std::vector<PreparedGlyph> glyphs;
+            std::vector<PreparedCluster> clusters;
+            u32 codepoint_count = 0;
+            float width = 0.0f;
+        };
+
+        struct PreparedKey
+        {
+            u32 face = 0;
+            u32 height_bits = 0;
+            u32 hinting = 0;
+            std::string text;
+        };
+
+        struct PreparedKeyView
+        {
+            u32 face = 0;
+            u32 height_bits = 0;
+            u32 hinting = 0;
+            std::string_view text;
+        };
+
+        struct PreparedHash
+        {
+            using is_transparent = void;
+
+            static size_t mix(u32 face, u32 height_bits, u32 hinting, std::string_view text)
+            {
+                size_t hash = 1469598103934665603ull;
+                auto absorb = [&](u64 value)
+                {
+                    hash ^= size_t(value);
+                    hash *= 1099511628211ull;
+                };
+                absorb(face);
+                absorb(height_bits);
+                absorb(hinting);
+                for (unsigned char byte : text)
+                {
+                    absorb(byte);
+                }
+                return hash;
+            }
+
+            size_t operator () (const PreparedKey& key) const noexcept
+            {
+                return mix(key.face, key.height_bits, key.hinting, key.text);
+            }
+
+            size_t operator () (const PreparedKeyView& key) const noexcept
+            {
+                return mix(key.face, key.height_bits, key.hinting, key.text);
+            }
+        };
+
+        struct PreparedEqual
+        {
+            using is_transparent = void;
+
+            bool operator () (const PreparedKey& a, const PreparedKey& b) const noexcept
+            {
+                return a.face == b.face && a.height_bits == b.height_bits &&
+                    a.hinting == b.hinting && a.text == b.text;
+            }
+
+            bool operator () (const PreparedKey& a, const PreparedKeyView& b) const noexcept
+            {
+                return a.face == b.face && a.height_bits == b.height_bits &&
+                    a.hinting == b.hinting && a.text == b.text;
+            }
+
+            bool operator () (const PreparedKeyView& a, const PreparedKey& b) const noexcept
+            {
+                return (*this)(b, a);
+            }
         };
 
         static font::Hinting toFontHinting(FontHinting hinting)
@@ -254,6 +353,7 @@ namespace mango::vulkan
 
         std::deque<FaceSlot> faces;
         std::unordered_map<u64, CachedGlyph> glyphCache;
+        std::unordered_map<PreparedKey, PreparedRun, PreparedHash, PreparedEqual> preparedRuns;
         std::vector<GpuGlyphInstance> pendingInstances;
         std::vector<GlyphRect> pendingRects;
         std::u32string utf32Scratch;
@@ -383,6 +483,18 @@ namespace mango::vulkan
                     ++it;
                 }
             }
+
+            for (auto it = preparedRuns.begin(); it != preparedRuns.end(); )
+            {
+                if (it->first.face == faceIndex)
+                {
+                    it = preparedRuns.erase(it);
+                }
+                else
+                {
+                    ++it;
+                }
+            }
         }
 
         void withFaceAtHeight(u32 faceIndex, float pixelHeight, font::Hinting hinting, auto&& fn)
@@ -441,6 +553,77 @@ namespace mango::vulkan
             return it->second;
         }
 
+        const PreparedRun& preparedRun(u32 faceIndex, std::string_view utf8,
+                                       float pixelHeight, font::Hinting hinting)
+        {
+            const float height = effectivePixelHeight(faces[faceIndex], pixelHeight);
+            const PreparedKeyView view
+            {
+                faceIndex,
+                std::bit_cast<u32>(height),
+                u32(hinting),
+                utf8,
+            };
+
+            auto found = preparedRuns.find(view);
+            if (found != preparedRuns.end())
+            {
+                return found->second;
+            }
+
+            utf32_from_utf8(utf32Scratch, utf8);
+            const std::u32string_view codepoints = utf32Scratch;
+
+            PreparedRun run;
+            withFaceAtHeight(faceIndex, height, hinting, [&](font::Face& face, float faceHeight)
+            {
+                const float pixel_scale = face.pixelScale();
+                const float em_per_pixel = face.emPerPixel();
+                const font::ShapedRun shaped = font::shapeText(face, codepoints);
+                const bool by_glyph_index = font::textShapingEnabled();
+                run.width = shaped.width;
+                run.codepoint_count = u32(codepoints.size());
+                run.clusters.reserve(shaped.glyphs.size());
+
+                float pen_x = 0.0f;
+                for (const font::ShapedGlyph& glyph : shaped.glyphs)
+                {
+                    const u32 cache_id = by_glyph_index ? glyph.glyph_index
+                        : (glyph.cluster < codepoints.size() ? u32(codepoints[glyph.cluster]) : glyph.glyph_index);
+                    const CachedGlyph& cached = getCachedGlyph(faceIndex, cache_id, faceHeight, hinting, by_glyph_index);
+
+                    if (!cached.cpu.curve_bytes.empty())
+                    {
+                        const GlyphDrawParams params = makeGlyphDrawParams(
+                            pen_x + glyph.x_offset, glyph.y_offset, cached, pixel_scale, em_per_pixel,
+                            float32x4(1.0f, 1.0f, 1.0f, 1.0f), 1.0f);
+
+                        PreparedGlyph prepared;
+                        prepared.atlas = cached.atlas;
+                        prepared.screen_dx = params.screen_x;
+                        prepared.screen_dy = params.screen_y;
+                        prepared.em_window_x0 = params.em_window_x0;
+                        prepared.em_window_y0 = params.em_window_y0;
+                        prepared.em_per_pixel = params.em_per_pixel;
+                        prepared.pixel_width = params.pixel_width;
+                        prepared.pixel_height = params.pixel_height;
+                        run.glyphs.push_back(prepared);
+                    }
+
+                    pen_x += glyph.x_advance;
+                    run.clusters.push_back({ glyph.cluster, pen_x });
+                }
+            });
+
+            PreparedKey key;
+            key.face = faceIndex;
+            key.height_bits = view.height_bits;
+            key.hinting = view.hinting;
+            key.text.assign(utf8);
+            auto inserted = preparedRuns.emplace(std::move(key), std::move(run));
+            return inserted.first->second;
+        }
+
         GlyphAtlasSlot appendGlyphToAtlas(const font::GlyphGpuData& glyph)
         {
             GlyphAtlasSlot slot;
@@ -482,39 +665,29 @@ namespace mango::vulkan
         }
 
         void queueGlyphsForLine(u32 faceIndex, float pen_x, float baseline_y,
-                                const std::u32string& codepoints, float32x4 color, float pixelHeight,
+                                std::string_view utf8, float32x4 color, float pixelHeight,
                                 float stemDarkening, FontHinting hinting)
         {
-            if (codepoints.empty())
+            if (utf8.empty())
             {
                 return;
             }
 
-            const font::Hinting fontHinting = toFontHinting(hinting);
-            withFaceAtHeight(faceIndex, pixelHeight, fontHinting, [&](font::Face& face, float height)
+            const PreparedRun& run = preparedRun(faceIndex, utf8, pixelHeight, toFontHinting(hinting));
+            for (const PreparedGlyph& glyph : run.glyphs)
             {
-                const float pixel_scale = face.pixelScale();
-                const float em_per_pixel = face.emPerPixel();
-                const font::ShapedRun shaped = font::shapeText(face, codepoints);
-                const bool by_glyph_index = font::textShapingEnabled();
-
-                float cursor_x = pen_x;
-                for (const font::ShapedGlyph& glyph : shaped.glyphs)
-                {
-                    const u32 cache_id = by_glyph_index ? glyph.glyph_index : glyph.cluster < codepoints.size()
-                        ? u32(codepoints[glyph.cluster]) : glyph.glyph_index;
-                    const CachedGlyph& cached = getCachedGlyph(faceIndex, cache_id, height, fontHinting, by_glyph_index);
-
-                    if (!cached.cpu.curve_bytes.empty())
-                    {
-                        queueGlyph(cached.atlas,
-                            makeGlyphDrawParams(cursor_x + glyph.x_offset, baseline_y + glyph.y_offset,
-                                cached, pixel_scale, em_per_pixel, color, stemDarkening));
-                    }
-
-                    cursor_x += glyph.x_advance;
-                }
-            });
+                GlyphDrawParams params;
+                params.screen_x = pen_x + glyph.screen_dx;
+                params.screen_y = baseline_y + glyph.screen_dy;
+                params.em_window_x0 = glyph.em_window_x0;
+                params.em_window_y0 = glyph.em_window_y0;
+                params.em_per_pixel = glyph.em_per_pixel;
+                params.pixel_width = glyph.pixel_width;
+                params.pixel_height = glyph.pixel_height;
+                params.color = color;
+                params.stem_darkening = stemDarkening;
+                queueGlyph(glyph.atlas, params);
+            }
         }
 
         void queueGlyph(const GlyphAtlasSlot& atlas, const GlyphDrawParams& params)
@@ -645,8 +818,8 @@ namespace mango::vulkan
             const u32 tiles_x = (extent.width + kTileSize - 1) / kTileSize;
             const u32 tiles_y = (extent.height + kTileSize - 1) / kTileSize;
             const u32 max_tiles = tiles_x * tiles_y;
-            const u32 max_glyphs = kMaxBatchGlyphs;
-            const u32 max_indices = std::max(max_glyphs * 32u, max_tiles * 16u);
+            const u32 max_glyphs = kBatchGlyphFloor;
+            const u32 max_indices = std::max(max_glyphs * 16u, max_tiles * 16u);
 
             instance_bytes = sizeof(GpuGlyphInstance) * max_glyphs;
             tile_bytes = sizeof(GpuTileInfo) * std::max(max_tiles, 1u);
@@ -817,12 +990,10 @@ namespace mango::vulkan
             BufferAllocation& tileBuffer = tileBuffers[slot];
             BufferAllocation& tileGlyphBuffer = tileGlyphBuffers[slot];
 
-            if (instance_bytes > instanceBufferCapacity[slot] ||
-                tile_bytes > tileBufferCapacity[slot] ||
-                index_bytes > tileGlyphBufferCapacity[slot])
+            if (!growBatchBuffers(instance_bytes, tile_bytes, index_bytes))
             {
                 printLine(Print::Error,
-                    "FontRenderer: batch buffer overflow ({} instance bytes, {} tile bytes, {} index bytes); call resize() for the current extent",
+                    "FontRenderer: batch buffer allocation failed ({} instance bytes, {} tile bytes, {} index bytes)",
                     instance_bytes, tile_bytes, index_bytes);
                 return;
             }
@@ -1168,6 +1339,41 @@ namespace mango::vulkan
             updateAtlasDescriptors();
         }
 
+        bool batchBuffersFit(VkDeviceSize instance_bytes, VkDeviceSize tile_bytes, VkDeviceSize index_bytes) const
+        {
+            for (u32 slot = 0; slot < batchSlotCount; ++slot)
+            {
+                if (instance_bytes > instanceBufferCapacity[slot] ||
+                    tile_bytes > tileBufferCapacity[slot] ||
+                    index_bytes > tileGlyphBufferCapacity[slot])
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        bool growBatchBuffers(VkDeviceSize instance_bytes, VkDeviceSize tile_bytes, VkDeviceSize index_bytes)
+        {
+            if (batchBuffersFit(instance_bytes, tile_bytes, index_bytes))
+            {
+                return true;
+            }
+
+            // One wait covers every slot. A slot stays live until its frame-in-flight
+            // comes around again, and growth replaces the buffers those submits read.
+            vkDeviceWaitIdle(device);
+
+            for (u32 slot = 0; slot < batchSlotCount; ++slot)
+            {
+                ensureBatchBuffer(slot, instanceBuffers[slot], instanceBufferCapacity[slot], instance_bytes);
+                ensureBatchBuffer(slot, tileBuffers[slot], tileBufferCapacity[slot], tile_bytes);
+                ensureBatchBuffer(slot, tileGlyphBuffers[slot], tileGlyphBufferCapacity[slot], index_bytes);
+            }
+
+            return batchBuffersFit(instance_bytes, tile_bytes, index_bytes);
+        }
+
         void ensureBatchBuffer(u32 slot, BufferAllocation& buffer, VkDeviceSize& capacity, VkDeviceSize required)
         {
             required = std::max<VkDeviceSize>(required, 16);
@@ -1181,8 +1387,6 @@ namespace mango::vulkan
             {
                 new_capacity = required;
             }
-
-            vkDeviceWaitIdle(device);
 
             auto new_buffer = allocator->createBuffer(new_capacity,
                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, MemoryUsage::Upload, true);
@@ -1430,13 +1634,8 @@ namespace mango::vulkan
             return metrics;
         }
 
-        const float h = effectivePixelHeight(*slot, style.pixelHeight);
-        const font::Hinting fontHinting = toFontHinting(style.hinting);
-        const std::u32string codepoints = utf32_from_utf8(utf8);
-        const_cast<Impl*>(m_impl.get())->withFaceAtHeight(font.index, h, fontHinting, [&](font::Face& face, float)
-        {
-            metrics.width = font::measureTextWidth(face, codepoints);
-        });
+        metrics.width = const_cast<Impl*>(m_impl.get())->preparedRun(
+            font.index, utf8, style.pixelHeight, toFontHinting(style.hinting)).width;
         metrics.height = lineHeight(font, style);
         metrics.lineCount = 1;
         return metrics;
@@ -1464,7 +1663,52 @@ namespace mango::vulkan
 
     float FontRenderer::textWidth(Font font, std::string_view utf8, const TextStyle& style) const
     {
-        return measure(font, utf8, style).width;
+        const FaceSlot* slot = m_impl->validateHandle(font);
+        if (!slot || utf8.empty())
+        {
+            return 0.0f;
+        }
+
+        return const_cast<Impl*>(m_impl.get())->preparedRun(
+            font.index, utf8, style.pixelHeight, toFontHinting(style.hinting)).width;
+    }
+
+    size_t FontRenderer::fitPrefix(Font font, std::string_view utf8, float maxWidth, const TextStyle& style) const
+    {
+        const FaceSlot* slot = m_impl->validateHandle(font);
+        if (!slot || utf8.empty() || maxWidth <= 0.0f)
+        {
+            return 0;
+        }
+
+        const auto& run = const_cast<Impl*>(m_impl.get())->preparedRun(
+            font.index, utf8, style.pixelHeight, toFontHinting(style.hinting));
+        if (run.width <= maxWidth)
+        {
+            return utf8.size();
+        }
+
+        u32 end_cp = 0;
+        for (size_t i = 0; i < run.clusters.size(); ++i)
+        {
+            if (run.clusters[i].advance_end > maxWidth)
+            {
+                break;
+            }
+
+            end_cp = (i + 1 < run.clusters.size()) ? run.clusters[i + 1].cluster : run.codepoint_count;
+        }
+
+        size_t bytes = 0;
+        u32 seen = 0;
+        while (bytes < utf8.size() && seen < end_cp)
+        {
+            const unsigned char lead = static_cast<unsigned char>(utf8[bytes]);
+            bytes += lead < 0x80 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
+            ++seen;
+        }
+
+        return std::min(bytes, utf8.size());
     }
 
     void FontRenderer::resize(VkExtent2D extent)
@@ -1503,8 +1747,7 @@ namespace mango::vulkan
             return;
         }
 
-        utf32_from_utf8(m_impl->utf32Scratch, utf8);
-        m_impl->queueGlyphsForLine(font.index, x, y, m_impl->utf32Scratch, style.color, style.pixelHeight,
+        m_impl->queueGlyphsForLine(font.index, x, y, utf8, style.color, style.pixelHeight,
             style.stemDarkening, style.hinting);
     }
 

@@ -161,10 +161,15 @@ namespace mango::vulkan
                                      std::string_view utf8,
                                      const ParagraphStyle& style = {}) const;
         float textWidth(Font font, std::string_view utf8, const TextStyle& style = {}) const;
+        // Byte length of the longest prefix of utf8 whose shaped width is <= maxWidth.
+        // Returns utf8.size() when the whole string fits.
+        size_t fitPrefix(Font font, std::string_view utf8, float maxWidth, const TextStyle& style = {}) const;
         float lineHeight(Font font, const TextStyle& style = {}) const;
         float ascender(Font font, const TextStyle& style = {}) const;
         float descender(Font font, const TextStyle& style = {}) const;
 
+        // Sizes tile buffers for the target. Instance and index buffers grow in
+        // encode() when a batch needs more room than the last reservation.
         void resize(VkExtent2D extent);
 
         // Bind the storage-image target. Call after creating or recreating the
