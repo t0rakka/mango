@@ -109,10 +109,11 @@ namespace mango
     // thread; the OS already accumulates user+kernel time.
     float processCpuUtilization();
 
-    // Instantaneous adapter GPU busy fraction in [0, 1] when the OS exposes it
-    // (macOS/iOS IOAccelerator "Device Utilization %", Linux drm
-    // gpu_busy_percent). 0 if unavailable (Windows/WASM today). No sampler
-    // thread — one registry/sysfs read per call.
+    // GPU busy fraction in [0, 1] across adapters, or 0 if unavailable.
+    // Windows samples the busiest engine via PDH at most 10 times per second.
+    // The first call after startup or a pause establishes a baseline and returns 0.
+    // Apple uses IOAccelerator and Linux uses DRM gpu_busy_percent.
+    // All platforms sample on demand without a background thread.
     float gpuUtilization();
 
     void startTrace(Stream* stream);

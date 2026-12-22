@@ -17,8 +17,11 @@
 
 #if defined(MANGO_PLATFORM_WINDOWS)
     #include <psapi.h>
+    #include <pdh.h>
+    #include <pdhmsg.h>
 #if defined(_MSC_VER)
     #pragma comment(lib, "Psapi.lib")
+    #pragma comment(lib, "Pdh.lib")
 #endif
 #endif
 
@@ -395,6 +398,128 @@ namespace mango
 
     namespace
     {
+#if defined(MANGO_PLATFORM_WINDOWS)
+        // PDH reports one instance per process and engine, e.g.
+        // pid_123_luid_0x00000000_0x00001234_phys_0_eng_1_engtype_Compute.
+        // Keep the adapter, physical node and engine, ignoring PID and labels.
+        std::wstring_view gpuEngineKey(std::wstring_view instance)
+        {
+            const size_t luid = instance.find(L"luid_");
+            const size_t engine = instance.find(L"_eng_", luid);
+            if (engine == std::wstring_view::npos)
+                return {};
+
+            const size_t first = engine + 5;
+            const size_t end = instance.find_first_not_of(L"0123456789", first);
+            if (first == instance.size() || end == first)
+                return {};
+            return instance.substr(luid, end - luid);
+        }
+
+        float busiestGpuEngine(const PDH_FMT_COUNTERVALUE_ITEM_W* items, DWORD count)
+        {
+            // Sum processes sharing an engine. Engines can run concurrently,
+            // so use the busiest one across all adapters, as Task Manager does.
+            std::vector<std::pair<std::wstring_view, double>> engines;
+            double busiest = 0;
+            for (DWORD i = 0; i < count; ++i)
+            {
+                const auto& item = items[i];
+                const auto& value = item.FmtValue;
+                if (!item.szName || (value.CStatus != PDH_CSTATUS_VALID_DATA &&
+                                     value.CStatus != PDH_CSTATUS_NEW_DATA) ||
+                    !(value.doubleValue > 0))
+                    continue;
+
+                auto key = gpuEngineKey(item.szName);
+                if (key.empty())
+                    continue;
+
+                auto it = std::find_if(engines.begin(), engines.end(),
+                    [key](const auto& entry) { return entry.first == key; });
+                if (it == engines.end())
+                    it = engines.emplace(engines.end(), key, 0.0);
+                it->second += value.doubleValue;
+                busiest = std::max(busiest, it->second);
+            }
+            return float(std::min(busiest, 100.0) * 0.01);
+        }
+
+        class GpuSampler
+        {
+            std::mutex mutex;
+            PDH_HQUERY query = nullptr;
+            PDH_HCOUNTER counter = nullptr;
+            std::vector<PDH_FMT_COUNTERVALUE_ITEM_W> items;
+            u64 nextSample = 0;
+            float cached = 0;
+
+            float collect(u64 now)
+            {
+                // A rate counter needs two samples. Re-prime after a long
+                // pause so opening the HUD doesn't average over its idle time.
+                bool prime = !query || now > nextSample + 2000;
+                nextSample = now + 100;
+                if (!query)
+                {
+                    constexpr auto path = LR"(\GPU Engine(*)\Utilization Percentage)";
+                    if (PdhOpenQueryW(nullptr, 0, &query) != ERROR_SUCCESS ||
+                        PdhAddEnglishCounterW(query, path, 0, &counter) != ERROR_SUCCESS)
+                        return unavailable(now);
+                }
+                if (PdhCollectQueryData(query) != ERROR_SUCCESS)
+                    return unavailable(now);
+                if (prime)
+                    return 0;
+
+                // Reuse aligned storage for both the items and their names.
+                // Ask for a fresh byte count when the process list grows.
+                DWORD bytes = DWORD(items.size() * sizeof(items[0]));
+                DWORD count = 0;
+                auto status = PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &bytes, &count, items.data());
+                if (DWORD(status) == PDH_MORE_DATA)
+                {
+                    if (!items.empty())
+                    {
+                        bytes = 0;
+                        status = PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &bytes, &count, nullptr);
+                    }
+                    if (DWORD(status) != PDH_MORE_DATA || !bytes)
+                        return 0;
+                    items.resize((bytes + sizeof(items[0]) - 1) / sizeof(items[0]));
+                    status = PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &bytes, &count, items.data());
+                }
+                return status == ERROR_SUCCESS ? busiestGpuEngine(items.data(), count) : 0;
+            }
+
+            float unavailable(u64 now)
+            {
+                if (query)
+                    PdhCloseQuery(query);
+                query = nullptr;
+                counter = nullptr;
+                nextSample = now + 5000;
+                return 0;
+            }
+
+        public:
+            ~GpuSampler()
+            {
+                if (query)
+                    PdhCloseQuery(query);
+            }
+
+            float sample()
+            {
+                std::lock_guard lock(mutex);
+                const u64 now = Time::ms();
+                if (now >= nextSample)
+                    cached = collect(now);
+                return cached;
+            }
+        };
+#endif
+
         std::mutex g_process_cpu_mutex;
         u64 g_process_cpu_stamp_ns = 0;
         u64 g_process_cpu_time_ns = 0;
@@ -459,7 +584,10 @@ namespace mango
 
     float gpuUtilization()
     {
-#if defined(MANGO_PLATFORM_MACOS) || defined(MANGO_PLATFORM_IOS)
+#if defined(MANGO_PLATFORM_WINDOWS)
+        static GpuSampler sampler;
+        return sampler.sample();
+#elif defined(MANGO_PLATFORM_MACOS) || defined(MANGO_PLATFORM_IOS)
         CFMutableDictionaryRef matching = IOServiceMatching("IOAccelerator");
         if (!matching)
             return 0.0f;

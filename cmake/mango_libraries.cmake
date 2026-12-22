@@ -119,7 +119,8 @@ endif ()
 
 if (WIN32)
     # GetProcessMemoryInfo (ProcessMemory::peak_bytes / resident / virtual)
-    target_link_libraries(mango-core PUBLIC Psapi)
+    # GPU Engine performance counters (gpuUtilization)
+    target_link_libraries(mango-core PUBLIC Psapi Pdh)
 endif ()
 
 if (APPLE)
