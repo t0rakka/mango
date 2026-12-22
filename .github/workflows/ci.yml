@@ -216,6 +216,10 @@ jobs:
 
   macos:
     name: macOS (brew)
+    # Temporary: GitHub ARM64 runners were unavailable through December 2026
+    # (jobs timed out after 15 minutes waiting for a machine). Set this to true
+    # to run the macOS job again. Windows and Linux CI stay on.
+    if: false
     runs-on: macos-latest
     env:
       HOMEBREW_NO_REQUIRE_TAP_TRUST: 1
