@@ -39,6 +39,9 @@ namespace mango::vulkan
         static constexpr u32 kMaxEncodesPerFrame = 16;
         static constexpr u32 kMaxBatchSlots = kMaxFramesInFlight * kMaxEncodesPerFrame;
         static constexpr VkDeviceSize kAtlasInitialBytes = 256 * 1024;
+        // One text encode. 8192 was enough for a single view, and a dense grid of
+        // filenames on a large window already queues more glyphs than that.
+        static constexpr u32 kMaxBatchGlyphs = 32768;
 
         struct GlyphAtlasSlot
         {
@@ -642,7 +645,7 @@ namespace mango::vulkan
             const u32 tiles_x = (extent.width + kTileSize - 1) / kTileSize;
             const u32 tiles_y = (extent.height + kTileSize - 1) / kTileSize;
             const u32 max_tiles = tiles_x * tiles_y;
-            const u32 max_glyphs = 8192;
+            const u32 max_glyphs = kMaxBatchGlyphs;
             const u32 max_indices = std::max(max_glyphs * 32u, max_tiles * 16u);
 
             instance_bytes = sizeof(GpuGlyphInstance) * max_glyphs;
