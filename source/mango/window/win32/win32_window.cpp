@@ -17,6 +17,7 @@
 #include "../window_peers.hpp"
 
 #include <shellapi.h>
+#include <windowsx.h>
 #if __has_include(<dxgi1_6.h>)
 #include <dxgi1_6.h>
 #endif
@@ -612,9 +613,14 @@ namespace
                 return 0;
             }
 
-            short x = LOWORD(lparam);
-            short y = HIWORD(lparam);
-            window->onMouseClick(x, y, button, count);
+            // WM_MOUSEWHEEL reports screen coordinates. Every other button
+            // message already uses client coordinates.
+            POINT point;
+            point.x = GET_X_LPARAM(lparam);
+            point.y = GET_Y_LPARAM(lparam);
+            if (imsg == WM_MOUSEWHEEL)
+                ::ScreenToClient(hwnd, &point);
+            window->onMouseClick(int(point.x), int(point.y), button, count);
 
             return 0;
         }
