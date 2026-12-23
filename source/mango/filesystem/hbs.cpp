@@ -341,10 +341,74 @@ namespace mango::filesystem::hbs
             }
         };
 
-        // The files must be inside the destination folder
+        // Filenames are UTF-8. Constructing std::filesystem::path from std::string would decode them
+        // with the active code page on Windows: use the same conversion as File and FileStream do, so
+        // that every operation is for the same file.
+        std::filesystem::path toNativePath(const std::string& filename)
+        {
+#if defined(MANGO_PLATFORM_WINDOWS)
+            return std::filesystem::path(u16_fromBytes(filename));
+#else
+            return std::filesystem::path(filename);
+#endif
+        }
+
+        // Filenames from the caller. The conversion drops malformed bytes, which would silently
+        // be some other file. Other platforms do not have encoding for the filenames.
+        void requireValidFilename(const std::string& filename)
+        {
+#if defined(MANGO_PLATFORM_WINDOWS)
+            if (!is_utf8(filename))
+                MANGO_EXCEPTION("[hbs] Filename \"{}\" is not valid UTF-8.", filename);
+#else
+            MANGO_UNREFERENCED(filename);
+#endif
+        }
+
+        bool isNotFound(const std::error_code& error)
+        {
+#if defined(MANGO_PLATFORM_WINDOWS)
+            // The generic condition can also cover invalid names and unreachable network paths
+            return error == std::error_code(ERROR_FILE_NOT_FOUND, std::system_category()) ||
+                   error == std::error_code(ERROR_PATH_NOT_FOUND, std::system_category());
+#else
+            return error == std::errc::no_such_file_or_directory ||
+                   error == std::errc::not_a_directory;
+#endif
+        }
+
+        std::string getErrorMessage(const std::error_code& error)
+        {
+            std::string message = error.message();
+
+#if defined(MANGO_PLATFORM_WINDOWS)
+            // The system messages are localized and encoded with the active code page
+            const int length = int(message.length());
+            const int count = ::MultiByteToWideChar(CP_ACP, 0, message.data(), length, nullptr, 0);
+            if (count > 0)
+            {
+                std::wstring temp(size_t(count), 0);
+                ::MultiByteToWideChar(CP_ACP, 0, message.data(), length, temp.data(), count);
+                message = u16_toBytes(temp);
+            }
+#endif
+
+            return fmt::format("{} (error {})", message, error.value());
+        }
+
+        void createFolder(const std::string& folder)
+        {
+            std::error_code error;
+            std::filesystem::create_directories(toNativePath(folder), error);
+            if (error)
+                MANGO_EXCEPTION("[hbs] Creating folder \"{}\" failed: {}", folder, getErrorMessage(error));
+        }
+
+        // The files must be inside the destination folder. This must inspect the native path: the
+        // conversion can change what the name means.
         bool isSafeFilename(const std::string& filename)
         {
-            const std::filesystem::path path(filename);
+            const std::filesystem::path path = toNativePath(filename);
             if (path.empty() || path.has_root_path())
                 return false;
 
@@ -512,7 +576,7 @@ namespace mango::filesystem::hbs
                     const std::string filename = m_destination + file.filename;
                     const std::string folder = file.segments.empty() ? filename : getPath(filename);
                     if (!folder.empty() && folders.insert(folder).second)
-                        std::filesystem::create_directories(folder);
+                        createFolder(folder);
                 }
             }
 
@@ -553,6 +617,7 @@ namespace mango::filesystem::hbs
             {
                 if (destination)
                 {
+                    requireValidFilename(*destination);
                     m_destination = *destination;
                     if (!m_destination.empty() && m_destination.back() != '/')
                         m_destination += '/';
@@ -596,7 +661,7 @@ namespace mango::filesystem::hbs
                 if (m_extract)
                 {
                     if (!m_destination.empty())
-                        std::filesystem::create_directories(m_destination);
+                        createFolder(m_destination);
                     createFolders();
                 }
 
@@ -818,32 +883,51 @@ namespace mango::filesystem::hbs
 
             // source
 
-            // Returns what happened to the file since the layout was made, or null when nothing did.
-            const char* getChange(size_t index) const
+            static std::string getStatusError(const std::string& filename, const std::error_code& error)
+            {
+#if defined(MANGO_PLATFORM_WINDOWS)
+                if (isNotFound(error) && !is_utf8(filename))
+                    return fmt::format("[hbs] Filename \"{}\" is not valid UTF-8.", filename);
+#endif
+                if (isNotFound(error))
+                    return fmt::format("Tree modified during compression: \"{}\" was removed.", filename);
+
+                return fmt::format("[hbs] Reading the status of \"{}\" failed: {}", filename, getErrorMessage(error));
+            }
+
+            // Returns an error message if the file is not the same as when the layout was made, or
+            // when that can't be determined. The message is empty when nothing has changed.
+            std::string getChange(size_t index) const
             {
                 const InputFile& file = m_layout.files[index];
+                const std::filesystem::path path = toNativePath(file.source);
 
                 std::error_code error;
-                const auto time = std::filesystem::last_write_time(file.source, error);
+                const auto time = std::filesystem::last_write_time(path, error);
                 if (error)
-                    return "removed";
+                    return getStatusError(file.source, error);
+
+                const u64 size = std::filesystem::file_size(path, error);
+                const bool has_size = !error;
 
                 // Sockets and such do not have a size, they are archived as empty files
-                const u64 size = std::filesystem::file_size(file.source, error);
-                if ((error ? 0 : size) != file.size || time != m_times[index])
-                    return "modified";
+                if (!has_size && (file.size > 0 || isNotFound(error)))
+                    return getStatusError(file.source, error);
 
-                return nullptr;
+                if ((has_size ? size : 0) != file.size || time != m_times[index])
+                    return fmt::format("Tree modified during compression: \"{}\" was modified.", file.source);
+
+                return {};
             }
 
             void recordTimes()
             {
                 parallelRanges(m_times.size(), [this] (size_t begin, size_t end)
                 {
-                    // A file which is already removed is found by checkFiles()
+                    // Errors are found by checkFiles()
                     std::error_code error;
                     for (size_t i = begin; i < end; ++i)
-                        m_times[i] = std::filesystem::last_write_time(m_layout.files[i].source, error);
+                        m_times[i] = std::filesystem::last_write_time(toNativePath(m_layout.files[i].source), error);
                 });
             }
 
@@ -855,7 +939,7 @@ namespace mango::filesystem::hbs
                 {
                     for (size_t i = begin; i < end; ++i)
                     {
-                        if (getChange(i))
+                        if (!getChange(i).empty())
                             changed = i;
                     }
                 });
@@ -866,12 +950,23 @@ namespace mango::filesystem::hbs
 
             [[noreturn]] void throwReadError(size_t index) const
             {
-                const std::string& filename = m_layout.files[index].source;
+                const std::string change = getChange(index);
+                if (!change.empty())
+                    MANGO_EXCEPTION("{}", change);
 
-                if (const char* change = getChange(index))
-                    MANGO_EXCEPTION("Tree modified during compression: \"{}\" was {}.", filename, change);
+                MANGO_EXCEPTION("[hbs] Reading \"{}\" failed.", m_layout.files[index].source);
+            }
 
-                MANGO_EXCEPTION("[hbs] Reading \"{}\" failed.", filename);
+            InputFileStream openStream(const LayoutBlock::Source& source) const
+            {
+                try
+                {
+                    return InputFileStream(m_layout.files[source.file].source);
+                }
+                catch (const Exception&)
+                {
+                    throwReadError(source.file);
+                }
             }
 
             filesystem::File openSource(const LayoutBlock::Source& source) const
@@ -914,7 +1009,7 @@ namespace mango::filesystem::hbs
                     if (!source.size)
                         continue;
 
-                    InputFileStream file(m_layout.files[source.file].source);
+                    InputFileStream file = openStream(source);
                     file.seek(s64(source.offset), Stream::SeekMode::Begin);
                     if (file.read(dest, source.size) != source.size)
                         throwReadError(source.file);
@@ -1336,9 +1431,14 @@ namespace mango::filesystem::hbs
 
         for (const std::string& input : paths)
         {
-            const std::filesystem::path path(input);
+            requireValidFilename(input);
 
-            if (std::filesystem::is_directory(path))
+            std::error_code error;
+            const std::filesystem::file_status status = std::filesystem::status(toNativePath(input), error);
+            if (error && !isNotFound(error))
+                MANGO_EXCEPTION("[hbs] Reading the status of \"{}\" failed: {}", input, getErrorMessage(error));
+
+            if (std::filesystem::is_directory(status))
             {
                 std::string folder = input;
                 if (folder.back() != '/')
@@ -1346,7 +1446,7 @@ namespace mango::filesystem::hbs
 
                 enumerate(inputs, Path(folder, index_callback), folder, callback);
             }
-            else if (std::filesystem::is_regular_file(path))
+            else if (std::filesystem::is_regular_file(status))
             {
                 const u64 size = getFileSize(input);
                 inputs.files.push_back({ std::string(removePath(input)), input, size });
@@ -1481,15 +1581,19 @@ namespace mango::filesystem::hbs
     {
         namespace fs = std::filesystem;
 
+        requireValidFilename(archive);
+        const fs::path archive_path = toNativePath(archive);
+
         // Renaming would replace a file which is write protected
         std::error_code error;
-        const fs::file_status status = fs::status(archive, error);
+        const fs::file_status status = fs::status(archive_path, error);
         if (fs::exists(status) && (status.permissions() & fs::perms::owner_write) == fs::perms::none)
             MANGO_EXCEPTION("[hbs] \"{}\" is write protected.", archive);
 
         // The archive gets its name when it is complete: a failure or cancel does not leave an
         // unusable file behind, or destroy an existing archive.
         const std::string partial = archive + ".partial";
+        const fs::path partial_path = toNativePath(partial);
 
         WriteObserver default_observer;
         WriteResult result;
@@ -1501,13 +1605,13 @@ namespace mango::filesystem::hbs
                 writer.run(result);
             }
 
-            fs::rename(partial, archive, error);
+            fs::rename(partial_path, archive_path, error);
             if (error)
-                MANGO_EXCEPTION("[hbs] Writing \"{}\" failed: {}", archive, error.message());
+                MANGO_EXCEPTION("[hbs] Writing \"{}\" failed: {}", archive, getErrorMessage(error));
         }
         catch (...)
         {
-            fs::remove(partial, error);
+            fs::remove(partial_path, error);
             throw;
         }
 

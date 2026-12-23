@@ -71,6 +71,33 @@ namespace
         return true;
     }
 
+    bool test_wide_roundtrip()
+    {
+        // The units are UTF-16 on every platform, also where wchar_t is 32 bits
+        const std::string source = "l\xc3\xb6yly \xe6\x97\xa5 \xf0\x9f\x9a\x80.png";
+        const std::wstring units = u16_fromBytes(source);
+        CHECK(units.size() == 14);
+        CHECK(units[1] == wchar_t(0x00f6));
+        CHECK(units[6] == wchar_t(0x65e5));
+        CHECK(units[8] == wchar_t(0xd83d));
+        CHECK(units[9] == wchar_t(0xde80));
+
+        const std::string restored = u16_toBytes(units);
+        CHECK(is_utf8(restored));
+        CHECK(restored == source);
+
+        // Windows filenames can have unpaired surrogates
+        for (const std::wstring& unpaired : {
+            std::wstring { wchar_t(0xd83d) },
+            std::wstring { wchar_t(0xde80), wchar_t(0xd83d) },
+            std::wstring { wchar_t(0xd83d), L'a' } })
+        {
+            CHECK(u16_fromBytes(u16_toBytes(unpaired)) == unpaired);
+        }
+
+        return true;
+    }
+
     bool test_utf16_from_utf8_direct()
     {
         const std::u16string expected = { u'h', u'i' };
@@ -141,6 +168,7 @@ namespace
         { "is_utf8 invalid",            test_is_utf8_invalid },
         { "utf32 roundtrip",            test_utf32_roundtrip },
         { "utf16 roundtrip",            test_utf16_roundtrip },
+        { "wide roundtrip",             test_wide_roundtrip },
         { "utf16 from utf8 direct",     test_utf16_from_utf8_direct },
         { "invalid utf8 replacement",   test_invalid_utf8_replacement },
         { "truncated utf8 replacement", test_truncated_utf8_replacement },

@@ -313,9 +313,24 @@ namespace mango
         std::string s;
         assign_written(s, source.size() * 4, [&](char* ptr)
         {
-            for (wchar_t unit : source)
+            const size_t length = source.length();
+            for (size_t i = 0; i < length; ++i)
             {
-                ptr = utf8_encode(ptr, u32(unit));
+                u32 code = u32(source[i]);
+
+                // decode surrogate pair; an unpaired surrogate is a valid character in
+                // Windows filenames and is encoded as-is so that u16_fromBytes() restores it
+                if ((code - 0xd800) < 0x400 && i + 1 < length)
+                {
+                    const u32 low = u32(source[i + 1]);
+                    if ((low - 0xdc00) < 0x400)
+                    {
+                        code = ((code - 0xd800) << 10) + (low - 0xdc00) + 0x10000;
+                        ++i;
+                    }
+                }
+
+                ptr = utf8_encode(ptr, code);
             }
             return ptr;
         });
