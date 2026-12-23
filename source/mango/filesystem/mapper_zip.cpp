@@ -925,9 +925,9 @@ namespace mango::filesystem
                 // use decode_buffer as memory map
                 size = header.uncompressedSize;
             }
-            else if (size > 0)
+            else if (header.compression == COMPRESSION_NONE)
             {
-                // no compression -> mapped directly to parent address
+                // no compression -> mapped directly to parent address (the file can be empty)
             }
             else
             {
