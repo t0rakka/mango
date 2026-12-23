@@ -4,6 +4,7 @@
 */
 #pragma once
 
+#include <functional>
 #include <vector>
 #include <mango/core/configure.hpp>
 #include <mango/core/stream.hpp>
@@ -108,6 +109,7 @@ namespace mango::filesystem
 
         std::vector<Block> readBlockArray(ConstMemory memory);
         std::vector<File> readFileArray(ConstMemory memory);
+        std::vector<File> readFileArray(ConstMemory memory, const std::function<void(u64, u64)>& callback);
     }
 
 } // namespace mango::filesystem

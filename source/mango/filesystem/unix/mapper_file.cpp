@@ -199,6 +199,11 @@ namespace
 
         void getIndex(FileIndex& index, const std::string& pathname) override
         {
+            getIndex(index, pathname, {});
+        }
+
+        void getIndex(FileIndex& index, const std::string& pathname, const IndexCallback& callback) override
+        {
             struct dirent** namelist = nullptr;
             std::string fullname = m_basepath + pathname;
 
@@ -223,11 +228,16 @@ namespace
                 return;
             }
 
+            if (callback)
+                callback(0, u64(n));
+
             for (int i = 0; i < n; ++i)
             {
                 const std::string filename(namelist[i]->d_name);
                 ::free(namelist[i]);
                 emplace_helper(index, fullname, filename);
+                if (callback)
+                    callback(u64(i + 1), u64(n));
             }
 
             ::free(namelist);
@@ -236,6 +246,11 @@ namespace
 #else
 
         void getIndex(FileIndex& index, const std::string& pathname) override
+        {
+            getIndex(index, pathname, {});
+        }
+
+        void getIndex(FileIndex& index, const std::string& pathname, const IndexCallback& callback) override
         {
             std::string fullname = m_basepath + pathname;
 
@@ -252,20 +267,25 @@ namespace
                 return;
             }
 
+            std::vector<std::string> names;
             dirent* dp;
-
             while ((dp = ::readdir(dirp)))
             {
                 std::string filename(dp->d_name);
-
-                // skip "." and ".."
                 if (filename != "." && filename != "..")
-                {
-                    emplace_helper(index, fullname, filename);
-                }
+                    names.push_back(std::move(filename));
             }
-
             ::closedir(dirp);
+
+            if (callback)
+                callback(0, names.size());
+
+            for (size_t i = 0; i < names.size(); ++i)
+            {
+                emplace_helper(index, fullname, names[i]);
+                if (callback)
+                    callback(i + 1, names.size());
+            }
         }
 
 #endif

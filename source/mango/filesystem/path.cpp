@@ -17,6 +17,11 @@ namespace mango::filesystem
     {
     }
 
+    Path::Path(const std::string& pathname, const IndexCallback& callback, const std::string& password)
+        : m_mapper(std::make_shared<Mapper>(pathname, callback, password))
+    {
+    }
+
     Path::Path(const Path& path, const std::string& pathname, const std::string& password)
     {
         if (pathname.empty() && password.empty())
@@ -31,6 +36,11 @@ namespace mango::filesystem
 
     Path::Path(ConstMemory memory, const std::string& extension, const std::string& password)
         : m_mapper(std::make_shared<Mapper>(memory, extension, password))
+    {
+    }
+
+    Path::Path(ConstMemory memory, const std::string& extension, const IndexCallback& callback, const std::string& password)
+        : m_mapper(std::make_shared<Mapper>(memory, extension, callback, password))
     {
     }
 

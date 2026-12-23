@@ -419,8 +419,14 @@ namespace
         {
             const hbs::File& file = files[i];
 
+            // folders do not have segments
             if (file.segments.empty())
             {
+                if (extract)
+                {
+                    std::filesystem::create_directories(destination + file.filename);
+                }
+
                 continue;
             }
 

@@ -8,6 +8,11 @@
 #include <mango/image/fourcc.hpp>
 #include <mango/filesystem/indexer.hpp>
 
+namespace mango::filesystem
+{
+    const IndexCallback& mapperIndexCallback();
+}
+
 namespace
 {
     using namespace mango;
@@ -61,10 +66,12 @@ namespace
         ConstMemory m_memory;
         fs::Indexer<FileHeader> m_folders;
         std::vector<Block> m_blocks;
+        fs::IndexCallback m_callback;
         u32 m_version { 0 };
 
-        IndexHBS(ConstMemory memory)
+        IndexHBS(ConstMemory memory, const fs::IndexCallback& callback = {})
             : m_memory(memory)
+            , m_callback(callback)
         {
             if (!memory.address)
             {
@@ -136,7 +143,7 @@ namespace
 
         void parseFileArray(ConstMemory file_memory)
         {
-            std::vector<fs::hbs::File> files = fs::hbs::readFileArray(file_memory);
+            std::vector<fs::hbs::File> files = fs::hbs::readFileArray(file_memory, m_callback);
 
             for (const auto& entry : files)
             {
@@ -263,7 +270,7 @@ namespace mango::filesystem
 
     public:
         MapperHBS(ConstMemory parent, const std::string& password)
-            : m_index(parent)
+            : m_index(parent, mapperIndexCallback())
             , m_password(password)
         {
         }

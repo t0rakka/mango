@@ -10,12 +10,15 @@ namespace mango::filesystem::hbs
 
     namespace
     {
-        std::vector<File> readFileRecords(LittleEndianConstPointer p)
+        std::vector<File> readFileRecords(LittleEndianConstPointer p, const std::function<void(u64, u64)>& callback)
         {
             u32 count = p.read32();
 
             std::vector<File> files;
             files.reserve(count);
+
+            if (callback)
+                callback(0, count);
 
             for (u32 i = 0; i < count; ++i)
             {
@@ -42,6 +45,8 @@ namespace mango::filesystem::hbs
                 }
 
                 files.push_back(std::move(file));
+                if (callback)
+                    callback(i + 1, count);
             }
 
             return files;
@@ -101,7 +106,7 @@ namespace mango::filesystem::hbs
         size_t bound = zstd::bound(temp.size());
         Buffer compressed(bound);
 
-        CompressionStatus status = zstd::compress(compressed, temp, 10);
+        CompressionStatus status = zstd::compress(compressed, temp, 4);
         if (!status)
         {
             MANGO_EXCEPTION("[hbs] {}", status.info);
@@ -164,6 +169,11 @@ namespace mango::filesystem::hbs
 
     std::vector<File> readFileArray(ConstMemory memory)
     {
+        return readFileArray(memory, {});
+    }
+
+    std::vector<File> readFileArray(ConstMemory memory, const std::function<void(u64, u64)>& callback)
+    {
         LittleEndianConstPointer start = memory.address;
         LittleEndianConstPointer p = start;
 
@@ -195,7 +205,7 @@ namespace mango::filesystem::hbs
             MANGO_EXCEPTION("[hbs] Incorrect file array size.");
         }
 
-        return readFileRecords(temp.data());
+        return readFileRecords(temp.data(), callback);
     }
 
 } // namespace mango::filesystem::hbs

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <exception>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -26,6 +27,14 @@ namespace
     constexpr u64 large_block_size = 4 * MB;
     constexpr u64 small_file_max_size = 64 * KB;
     constexpr u64 small_block_size = 2 * MB;
+
+    // Checksum in pieces which stay in the cache; also below the size where crc32c()
+    // starts to use more threads (the callers are already parallel).
+    constexpr u64 checksum_chunk_size = 256 * KB;
+
+    // Stored files up to this size are checksummed before taking the write lock, larger ones
+    // while writing so that they are not read from disk twice.
+    constexpr u64 max_prefetch_size = 256 * MB;
 
     constexpr size_t store_threshold_default = 95; // percent
     static constexpr int status_line_width = 60;
@@ -75,6 +84,15 @@ static void replaceLine(fmt::format_string<T...> fmt, T&&... args)
 }
 
 static
+void writeOutput(OutputFileStream& output, const void* data, u64 size)
+{
+    if (output.write(data, size) != size)
+    {
+        MANGO_EXCEPTION("Writing \"{}\" failed.", output.filename());
+    }
+}
+
+static
 void alignPayload(OutputFileStream& output, u32 alignment)
 {
     if (alignment <= 1)
@@ -86,20 +104,7 @@ void alignPayload(OutputFileStream& output, u32 alignment)
         return;
 
     std::vector<u8> zeros(size_t(pad), 0);
-    output.write(zeros.data(), zeros.size());
-}
-
-static
-void progress(u64 i, u64 N, int width)
-{
-    // fraction done
-    double fraction = double(i + 1) / N;
-    int filled = int(fraction * width);
-
-    // {:=>{}}  = '=' fill, right-aligned, dynamic width (filled)
-    // {: <{}}  = space fill, left-aligned, dynamic width (remainder)
-    print("\r[{:=>{}}{: <{}}] {:5.1f}%\r", "", filled, "", width - filled, fraction * 100.0);
-    std::fflush(stdout);
+    writeOutput(output, zeros.data(), zeros.size());
 }
 
 // ------------------------------------------------------------------------------------------
@@ -218,6 +223,8 @@ struct BlockMeta
         std::string filename;
         u64 offset;
         u64 size;
+        size_t file_index { ~size_t(0) };
+        u32 checksum { 0 }; // computed when the source is read
     };
 
     u64 bytes { 0 };
@@ -264,20 +271,10 @@ struct BlockManager
         segment(files.size() - 1, offset, size);
     }
 
-    u64 getTotalBytes() const
-    {
-        u64 total = 0;
-        for (auto node : files)
-        {
-            total += node.size;
-        }
-        return total;
-    }
-
     void appendStoreNoCompression(BlockMeta& work, const FileInfo& node)
     {
         segment(0, node.size);
-        work.append({ node.name, 0, node.size });
+        work.append({ node.name, 0, node.size, files.size() - 1 });
 
         work.store = true;
         flush(work);
@@ -300,23 +297,187 @@ struct FileGroup
     std::vector<bool> pending_stored;
 };
 
+// The archive is a snapshot: it is an error if a file is removed or modified before all of
+// the files have been read.
+struct SourceFile
+{
+    std::string filename;
+    u64 size;
+    std::filesystem::file_time_type time; // before reading any of the files
+
+    // Returns what happened to the file, or null when nothing did.
+    const char* getChange() const
+    {
+        std::error_code error;
+        const auto current_time = std::filesystem::last_write_time(filename, error);
+        if (error)
+        {
+            return "removed";
+        }
+
+        // Sockets and such do not have a size, they are archived as empty files
+        const u64 current_size = std::filesystem::file_size(filename, error);
+        if ((error ? 0 : current_size) != size || current_time != time)
+        {
+            return "modified";
+        }
+
+        return nullptr;
+    }
+
+    [[noreturn]] void throwReadError() const
+    {
+        if (const char* change = getChange())
+        {
+            MANGO_EXCEPTION("Tree modified during compression: \"{}\" was {}.", filename, change);
+        }
+
+        MANGO_EXCEPTION("Reading \"{}\" failed.", filename);
+    }
+
+    File open() const
+    {
+        try
+        {
+            return File(filename);
+        }
+        catch (const Exception&)
+        {
+            throwReadError();
+        }
+    }
+};
+
+using SourceMap = std::unordered_map<std::string, SourceFile>;
+
 static
-void readBlockSource(const BlockMeta& work, const std::unordered_map<std::string, std::string>& sources, Buffer& dest)
+void checkSources(const SourceMap& sources)
+{
+    std::vector<const SourceFile*> files;
+    files.reserve(sources.size());
+
+    for (const auto& node : sources)
+    {
+        files.push_back(&node.second);
+    }
+
+    constexpr size_t range = 1024;
+    std::atomic<const SourceFile*> changed { nullptr };
+
+    ConcurrentQueue q;
+
+    for (size_t begin = 0; begin < files.size(); begin += range)
+    {
+        q.enqueue([&, begin] ()
+        {
+            const size_t end = std::min(files.size(), begin + range);
+            for (size_t i = begin; i < end; ++i)
+            {
+                if (files[i]->getChange())
+                {
+                    changed = files[i];
+                }
+            }
+        });
+    }
+
+    q.wait();
+
+    if (changed)
+    {
+        changed.load()->throwReadError();
+    }
+}
+
+static
+ConstMemory getSourceMemory(const File& file, const SourceFile& source_file, const BlockMeta::Source& source)
+{
+    ConstMemory memory = file;
+    if (source.offset + source.size > memory.size)
+    {
+        source_file.throwReadError();
+    }
+
+    return source.size ? memory.slice(source.offset, source.size) : ConstMemory();
+}
+
+static
+const SourceFile& getSourceFile(const BlockMeta::Source& source, const SourceMap& sources)
+{
+    const auto iter = sources.find(source.filename);
+    if (iter == sources.end())
+    {
+        MANGO_EXCEPTION("Missing source for \"{}\".", source.filename);
+    }
+
+    return iter->second;
+}
+
+static
+void readBlockSource(BlockMeta& work, const SourceMap& sources, Buffer& dest)
 {
     u8* ptr = dest.data();
 
-    for (const auto& segment : work.sources)
+    for (auto& source : work.sources)
     {
-        const auto iter = sources.find(segment.filename);
-        if (iter == sources.end())
+        source.checksum = 0;
+
+        if (!source.size)
         {
-            MANGO_EXCEPTION("Missing source for \"{}\".", segment.filename);
+            continue;
         }
 
-        File file(iter->second);
-        ConstMemory memory = ConstMemory(file).slice(segment.offset, segment.size);
-        std::memcpy(ptr, memory.address, memory.size);
-        ptr += memory.size;
+        // Reading is much faster than copying from a memory mapped file when the file is not
+        // in the OS cache: one large request, instead of a page fault for every page.
+        const SourceFile& source_file = getSourceFile(source, sources);
+        InputFileStream file(source_file.filename);
+        file.seek(s64(source.offset), Stream::SeekMode::Begin);
+        if (file.read(ptr, source.size) != source.size)
+        {
+            source_file.throwReadError();
+        }
+
+        // The checksum is computed from the data that goes into the archive
+        for (u64 offset = 0; offset < source.size; offset += checksum_chunk_size)
+        {
+            const u64 bytes = std::min(checksum_chunk_size, source.size - offset);
+            source.checksum = crc32c(source.checksum, ConstMemory(ptr, bytes));
+            ptr += bytes;
+        }
+    }
+}
+
+static
+void checksumBlockSource(BlockMeta& work, const SourceMap& sources)
+{
+    for (auto& source : work.sources)
+    {
+        const SourceFile& source_file = getSourceFile(source, sources);
+        File file = source_file.open();
+        ConstMemory memory = getSourceMemory(file, source_file, source);
+
+        source.checksum = 0;
+
+        for (u64 offset = 0; offset < memory.size; offset += checksum_chunk_size)
+        {
+            const u64 bytes = std::min(checksum_chunk_size, u64(memory.size) - offset);
+            source.checksum = crc32c(source.checksum, memory.slice(offset, bytes));
+        }
+    }
+}
+
+// Combine the checksums of the sources into checksums of the files. The parts of a
+// split file are in ascending order.
+static
+void combineChecksums(BlockManager& manager)
+{
+    for (const auto& block : manager.meta)
+    {
+        for (const auto& source : block.sources)
+        {
+            u32& checksum = manager.files[source.file_index].checksum;
+            checksum = crc32c_combine(checksum, source.checksum, source.size);
+        }
     }
 }
 
@@ -568,22 +729,33 @@ void compactBlocks(BlockManager& manager)
 }
 
 static
-void writeStoreNoCompression(const BlockMeta& work, const std::unordered_map<std::string, std::string>& sources, Stream& output)
+void writeStoreNoCompression(BlockMeta& work, const SourceMap& sources, OutputFileStream& output, bool checksum)
 {
-    for (const auto& segment : work.sources)
+    for (auto& source : work.sources)
     {
-        const auto iter = sources.find(segment.filename);
-        if (iter == sources.end())
+        const SourceFile& source_file = getSourceFile(source, sources);
+        File file = source_file.open();
+        ConstMemory memory = getSourceMemory(file, source_file, source);
+
+        if (!checksum)
         {
-            MANGO_EXCEPTION("Missing source for \"{}\".", segment.filename);
+            writeOutput(output, memory.address, memory.size);
+            continue;
         }
 
-        File file(iter->second);
-        output.write(file.data() + segment.offset, segment.size);
+        source.checksum = 0;
+
+        for (u64 offset = 0; offset < memory.size; offset += checksum_chunk_size)
+        {
+            const u64 bytes = std::min(checksum_chunk_size, u64(memory.size) - offset);
+            source.checksum = crc32c(source.checksum, memory.slice(offset, bytes));
+            writeOutput(output, memory.address + offset, bytes);
+        }
     }
 }
 
-void compress(State& state, const std::vector<std::string>& inputs, const std::string& archive, const std::string& compression, int level, size_t store_threshold, bool developer)
+// Returns false when an archive was not written
+bool compress(State& state, const std::vector<std::string>& inputs, const std::string& archive, const std::string& compression, int level, size_t store_threshold, bool developer)
 {
     Compressor compressor = getCompressor(compression);
 
@@ -599,12 +771,15 @@ void compress(State& state, const std::vector<std::string>& inputs, const std::s
 
     gatherInputs(state, inputs);
 
-    std::unordered_map<std::string, std::string> sources;
+    SourceMap sources;
     sources.reserve(state.files.size());
 
     for (size_t i = 0; i < state.files.size(); ++i)
     {
-        sources.emplace(state.files[i].name, state.sources[i]);
+        // A file which is already removed is found by checkSources()
+        std::error_code error;
+        const auto time = std::filesystem::last_write_time(state.sources[i], error);
+        sources.emplace(state.files[i].name, SourceFile { state.sources[i], state.files[i].size, time });
     }
 
     u64 scan_dt = Time::ms() - scan_time0;
@@ -613,7 +788,7 @@ void compress(State& state, const std::vector<std::string>& inputs, const std::s
     if (!total_files)
     {
         printLine("[WARNING] Did not find anything to compress.");
-        return;
+        return false;
     }
 
     replaceLine("Detected {} files ({:0.1f} MB) in {:0.2f} seconds",
@@ -645,7 +820,7 @@ void compress(State& state, const std::vector<std::string>& inputs, const std::s
             else
             {
                 manager.segment(0, node.size);
-                work.append({ node.name, 0, node.size });
+                work.append({ node.name, 0, node.size, manager.files.size() - 1 });
                 manager.flush(work);
             }
             continue;
@@ -692,7 +867,7 @@ void compress(State& state, const std::vector<std::string>& inputs, const std::s
                     work.part_count = part_count;
 
                     manager.segment(offset, size);
-                    work.append({ node.name, offset, size });
+                    work.append({ node.name, offset, size, file_index });
                     manager.flush(work);
                 }
             }
@@ -700,7 +875,7 @@ void compress(State& state, const std::vector<std::string>& inputs, const std::s
             {
                 // compress the file as one block
                 manager.segment(0, node.size);
-                work.append({ node.name, 0, node.size });
+                work.append({ node.name, 0, node.size, manager.files.size() - 1 });
                 manager.flush(work);
             }
         }
@@ -713,7 +888,7 @@ void compress(State& state, const std::vector<std::string>& inputs, const std::s
             }
 
             manager.segment(work.bytes, node.size);
-            work.append({ node.name, 0, node.size });
+            work.append({ node.name, 0, node.size, manager.files.size() - 1 });
         }
     }
 
@@ -731,7 +906,7 @@ void compress(State& state, const std::vector<std::string>& inputs, const std::s
         {
             const auto& file = manager.files[file_index];
             manager.files[file_index].segments.push_back({ block_index, offset, file.size });
-            raw.append({ file.filename, 0, file.size });
+            raw.append({ file.filename, 0, file.size, file_index });
             offset += file.size;
         }
 
@@ -742,70 +917,27 @@ void compress(State& state, const std::vector<std::string>& inputs, const std::s
     if (developer)
     {
         printSmallFileBlockReport(manager, store_small_files);
-        return;
+        return false;
     }
 
-    // compute checksums
-
-    u64 checksum_time0 = Time::ms();
-
-    ConcurrentQueue q;
-
-    const u64 totalBytes = manager.getTotalBytes();
-    std::atomic<u64> counterBytes { 0 };
-
-    for (size_t i = 0; i < manager.files.size(); ++i)
-    {
-        q.enqueue([&, i] ()
-        {
-            auto& node = manager.files[i];
-            File file(sources.at(node.filename));
-            ConstMemory memory = file;
-
-            constexpr size_t chunk_size = 64 * MB;
-
-            u32 crc = 0;
-
-            for (size_t offset = 0; offset < file.size(); offset += chunk_size)
-            {
-                size_t size = std::min(chunk_size, memory.size - offset);
-                crc = crc32c(crc, memory.slice(offset, size));
-                counterBytes += size;
-            }
-
-            node.checksum = crc;
-        });
-    }
-
-    while (counterBytes < totalBytes)
-    {
-        progress(counterBytes, totalBytes, 42);
-        mango::Sleep::ms(120);
-    }
-
-    q.wait();
-
-    u64 checksum_time1 = Time::ms();
-    u64 checksum_dt = checksum_time1 - checksum_time0;
-
-    replaceLine("Calculated checksum for {:0.1f} MB in {:0.2f} seconds ({} MB/s)",
-        totalBytes / double(MB),
-        checksum_dt / 1000.0,
-        totalBytes / (std::max(u64(1), checksum_dt) * 1024));
     printLine("");
 
     // create output stream
 
     OutputFileStream output(archive);
-    LittleEndianStream str = output;
 
     // write identifier
 
-    str.write32(filesystem::HBS_MAGIC0);
+    u8 identifier[4];
+    LittleEndianPointer p = identifier;
+    p.write32(filesystem::HBS_MAGIC0);
+    writeOutput(output, identifier, sizeof(identifier));
 
     // compress
 
     std::mutex mutex; // write serialization mutex
+
+    ConcurrentQueue q;
 
     u64 compress_time0 = Time::ms();
 
@@ -821,7 +953,7 @@ void compress(State& state, const std::vector<std::string>& inputs, const std::s
         desc.uncompressed = block.bytes;
         desc.compressed = size;
         desc.method = method;
-        output.write(data, size);
+        writeOutput(output, data, size);
         block.written = true;
 
         print("{}", glyph);
@@ -840,7 +972,7 @@ void compress(State& state, const std::vector<std::string>& inputs, const std::s
         desc.uncompressed = block.bytes;
         desc.compressed = block.bytes;
         desc.method = Compressor::NONE;
-        writeStoreNoCompression(block, sources, output);
+        writeStoreNoCompression(block, sources, output, false);
         block.written = true;
 
         print("{}", glyph);
@@ -877,7 +1009,7 @@ void compress(State& state, const std::vector<std::string>& inputs, const std::s
 
             for (u32 i = 0; i < group.part_count; ++i)
             {
-                writeStoreNoCompression(manager.meta[group.first_block_index + i], sources, output);
+                writeStoreNoCompression(manager.meta[group.first_block_index + i], sources, output, false);
                 print("s");
                 std::fflush(stdout);
             }
@@ -897,114 +1029,164 @@ void compress(State& state, const std::vector<std::string>& inputs, const std::s
         manager.files[file_index].segments.push_back({ group.first_block_index, 0, file_size });
     };
 
+    auto process_block = [&](size_t block_index)
+    {
+        BlockMeta& block = manager.meta[block_index];
+
+        if (block.store)
+        {
+            const bool prefetch = block.sources.size() == 1 && block.bytes <= max_prefetch_size;
+            if (prefetch)
+            {
+                checksumBlockSource(block, sources);
+            }
+
+            std::unique_lock<std::mutex> write_lock(mutex);
+
+            hbs::Block& desc = manager.blocks[block_index];
+
+            alignPayload(output, compressor.alignment);
+            desc.offset = output.offset();
+            desc.uncompressed = block.bytes;
+            desc.compressed = block.bytes;
+            desc.method = Compressor::NONE;
+
+            writeStoreNoCompression(block, sources, output, !prefetch);
+            block.written = true;
+
+            print("s");
+            std::fflush(stdout);
+        }
+        else
+        {
+            auto data = std::make_unique<Buffer>(block.bytes);
+            readBlockSource(block, sources, *data);
+
+            Memory uncompressed = *data;
+
+            Memory compressed;
+            Buffer dest;
+            bool success = true;
+
+            print(".");
+            std::fflush(stdout);
+
+            if (store_threshold > 0)
+            {
+                size_t bound = compressor.bound(uncompressed.size);
+                dest.reset(bound);
+
+                const CompressionStatus status = compressor.compress(dest, uncompressed, level);
+                success = status.success;
+
+                compressed.size = status.size;
+                compressed.address = dest.data();
+            }
+            else
+            {
+                compressed.address = data->data();
+                compressed.size = data->size();
+            }
+
+            // a block which fails to compress can always be stored
+            const bool store = !success || compressed.size > uncompressed.size * store_threshold / 100;
+            const bool split_file = block.part_count > 1 && block.file_index != ~size_t(0);
+
+            if (!split_file)
+            {
+                if (store)
+                {
+                    commit_block(block_index, uncompressed.address, uncompressed.size, Compressor::NONE, '+');
+                }
+                else
+                {
+                    commit_block(block_index, compressed.address, compressed.size, compressor.method, '+');
+                }
+            }
+            else
+            {
+                FileGroup& group = *file_groups[block.file_index];
+
+                if (!store)
+                {
+                    {
+                        std::lock_guard<std::mutex> lock(group.mutex);
+
+                        if (!group.any_compressed)
+                        {
+                            group.any_compressed = true;
+                            flush_pending_stored(group);
+                        }
+                    }
+
+                    commit_block(block_index, compressed.address, compressed.size, compressor.method, '+');
+                }
+                else
+                {
+                    std::lock_guard<std::mutex> lock(group.mutex);
+
+                    if (group.any_compressed)
+                    {
+                        commit_block(block_index, uncompressed.address, uncompressed.size, Compressor::NONE, '+');
+                    }
+                    else
+                    {
+                        group.pending_stored[block.part_index] = true;
+
+                        if (++group.completed == group.part_count)
+                        {
+                            fuse_stored_file(group, block.file_index);
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    // Exceptions can not leave a task: the first one is thrown after synchronizing
+    std::mutex error_mutex;
+    std::exception_ptr error;
+    std::atomic<bool> stop { false };
+
     for (size_t block_index = 0; block_index < manager.blocks.size(); ++block_index)
     {
         q.enqueue([&, block_index] ()
         {
-            BlockMeta& block = manager.meta[block_index];
-
-            if (block.store)
+            if (stop)
             {
-                std::unique_lock<std::mutex> write_lock(mutex);
-
-                hbs::Block& desc = manager.blocks[block_index];
-
-                alignPayload(output, compressor.alignment);
-                desc.offset = output.offset();
-                desc.uncompressed = block.bytes;
-                desc.compressed = block.bytes;
-                desc.method = Compressor::NONE;
-
-                writeStoreNoCompression(block, sources, output);
-                block.written = true;
-
-                print("s");
-                std::fflush(stdout);
+                return;
             }
-            else
+
+            try
             {
-                auto data = std::make_unique<Buffer>(block.bytes);
-                readBlockSource(block, sources, *data);
-
-                Memory uncompressed = *data;
-
-                Memory compressed;
-                Buffer dest;
-
-                print(".");
-                std::fflush(stdout);
-
-                if (store_threshold > 0)
+                process_block(block_index);
+            }
+            catch (...)
+            {
+                std::lock_guard<std::mutex> lock(error_mutex);
+                if (!error)
                 {
-                    size_t bound = compressor.bound(uncompressed.size);
-                    dest.reset(bound);
-
-                    compressed.size = compressor.compress(dest, uncompressed, level);
-                    compressed.address = dest.data();
+                    error = std::current_exception();
                 }
-                else
-                {
-                    compressed.address = data->data();
-                    compressed.size = data->size();
-                }
-
-                const bool store = compressed.size > uncompressed.size * store_threshold / 100;
-                const bool split_file = block.part_count > 1 && block.file_index != ~size_t(0);
-
-                if (!split_file)
-                {
-                    if (store)
-                    {
-                        commit_stored_block(block_index, '+');
-                    }
-                    else
-                    {
-                        commit_block(block_index, compressed.address, compressed.size, compressor.method, '+');
-                    }
-                }
-                else
-                {
-                    FileGroup& group = *file_groups[block.file_index];
-
-                    if (!store)
-                    {
-                        {
-                            std::lock_guard<std::mutex> lock(group.mutex);
-
-                            if (!group.any_compressed)
-                            {
-                                group.any_compressed = true;
-                                flush_pending_stored(group);
-                            }
-                        }
-
-                        commit_block(block_index, compressed.address, compressed.size, compressor.method, '+');
-                    }
-                    else
-                    {
-                        std::lock_guard<std::mutex> lock(group.mutex);
-
-                        if (group.any_compressed)
-                        {
-                            commit_stored_block(block_index, '+');
-                        }
-                        else
-                        {
-                            group.pending_stored[block.part_index] = true;
-
-                            if (++group.completed == group.part_count)
-                            {
-                                fuse_stored_file(group, block.file_index);
-                            }
-                        }
-                    }
-                }
+                stop = true;
             }
         });
     }
 
     // synchronize
     q.wait();
+
+    printLine("");
+    printLine("");
+
+    if (error)
+    {
+        std::rethrow_exception(error);
+    }
+
+    checkSources(sources);
+
+    combineChecksums(manager);
 
     BlockMeta folder_work;
 
@@ -1034,8 +1216,6 @@ void compress(State& state, const std::vector<std::string>& inputs, const std::s
 
     u64 total_compressed_bytes = output.offset();
 
-    printLine("");
-    printLine("");
     printLine("Compressed: {:0.1f} MB --> {:0.1f} MB ({:0.1f}%) in {:0.2f} seconds ({}-{}, {} MB/s)",
         state.total_bytes / double(MB),
         total_compressed_bytes / double(MB),
@@ -1045,6 +1225,9 @@ void compress(State& state, const std::vector<std::string>& inputs, const std::s
         level,
         state.total_bytes / (std::max(u64(1), compress_dt) * 1024));
 
+    MemoryStream index;
+    LittleEndianStream str = index;
+
     // write block data
 
     u64 block_data_offset = output.offset();
@@ -1052,12 +1235,15 @@ void compress(State& state, const std::vector<std::string>& inputs, const std::s
 
     // write file data
 
-    u64 file_data_offset = output.offset();
+    u64 file_data_offset = block_data_offset + index.size();
     hbs::writeFileArray(str, manager.files);
 
     // write index
 
     hbs::writeIndex(str, block_data_offset, file_data_offset);
+    writeOutput(output, index.data(), index.size());
+
+    return true;
 }
 
     struct CompressArgs
@@ -1172,12 +1358,20 @@ int main(int argc, const char* argv[])
     State state;
     state.verbose = args.verbose;
 
+    // The archive gets its name when it is complete: a failure does not destroy an existing archive
+    const std::string partial = args.output + ".partial";
+
     try
     {
-        compress(state, args.inputs, args.output, args.method, args.level, args.store_threshold, args.developer);
+        if (compress(state, args.inputs, partial, args.method, args.level, args.store_threshold, args.developer))
+        {
+            std::filesystem::rename(partial, args.output);
+        }
     }
-    catch (Exception& e)
+    catch (std::exception& e)
     {
+        std::error_code error;
+        std::filesystem::remove(partial, error);
         printLine("{}", e.what());
         return 1;
     }

@@ -169,6 +169,11 @@ namespace
 
         void getIndex(FileIndex& index, const std::string& pathname) override
         {
+            getIndex(index, pathname, {});
+        }
+
+        void getIndex(FileIndex& index, const std::string& pathname, const IndexCallback& callback) override
+        {
             std::string fullname = m_basepath + pathname;
             if (fullname.empty())
             {
@@ -181,28 +186,17 @@ namespace
             _wfinddata64_t cfile;
             intptr_t hfile = ::_wfindfirst64(filespec.c_str(), &cfile);
 
-            // find first file in current directory
+            std::vector<std::pair<std::string, std::pair<bool, u64>>> items;
             if (hfile != -1L)
             {
                 for (;;)
                 {
                     std::string filename = u16_toBytes(cfile.name);
                     filename = removePrefix(filename, m_basepath);
-
-                    // skip "." and ".."
                     if (filename != "." && filename != "..")
                     {
-                        bool isfile = (cfile.attrib & _A_SUBDIR) == 0;
-
-                        if (isfile)
-                        {
-                            size_t filesize = size_t(cfile.size);
-                            index.emplace(filename, filesize, 0);
-                        }
-                        else
-                        {
-                            index.emplace(filename + "/", 0, FileInfo::Directory);
-                        }
+                        const bool isfile = (cfile.attrib & _A_SUBDIR) == 0;
+                        items.push_back({ filename, { isfile, u64(cfile.size) } });
                     }
 
                     if (::_wfindnext64(hfile, &cfile) != 0)
@@ -210,6 +204,19 @@ namespace
                 }
 
                 ::_findclose(hfile);
+            }
+
+            if (callback)
+                callback(0, items.size());
+
+            for (size_t i = 0; i < items.size(); ++i)
+            {
+                if (items[i].second.first)
+                    index.emplace(items[i].first, items[i].second.second, 0);
+                else
+                    index.emplace(items[i].first + "/", 0, FileInfo::Directory);
+                if (callback)
+                    callback(i + 1, items.size());
             }
         }
 

@@ -232,11 +232,37 @@ namespace mango::filesystem
     // Mapper
     // -----------------------------------------------------------------
 
+    namespace
+    {
+        thread_local IndexCallback t_index_callback;
+    }
+
+    const IndexCallback& mapperIndexCallback()
+    {
+        return t_index_callback;
+    }
+
+    void AbstractMapper::getIndex(FileIndex& index, const std::string& pathname, const IndexCallback& callback)
+    {
+        getIndex(index, pathname);
+        if (callback)
+            callback(index.size(), index.size());
+    }
+
     Mapper::Mapper(const std::string& pathname, const std::string& password)
     {
         // parse and create mappers
         m_pathname = pathname;
         m_basepath = parse(pathname, password);
+    }
+
+    Mapper::Mapper(const std::string& pathname, const IndexCallback& callback, const std::string& password)
+        : m_index_callback(callback)
+    {
+        t_index_callback = callback;
+        m_pathname = pathname;
+        m_basepath = parse(pathname, password);
+        t_index_callback = {};
     }
 
     Mapper::Mapper(std::shared_ptr<Mapper> mapper, const std::string& pathname, const std::string& password)
@@ -246,6 +272,7 @@ namespace mango::filesystem
         m_current_mapper = mapper->m_current_mapper;
         m_location_filename = mapper->m_location_filename;
         m_location_offset = mapper->m_location_offset;
+        m_index_callback = mapper->m_index_callback;
 
         // parse and create mappers
         m_pathname = mapper->m_pathname + pathname;
@@ -263,6 +290,27 @@ namespace mango::filesystem
             m_current_mapper = mapper;
             m_pathname = "@memory" + extension + "/";
         }
+    }
+
+    Mapper::Mapper(ConstMemory memory, const std::string& extension, const IndexCallback& callback, const std::string& password)
+        : m_index_callback(callback)
+    {
+        t_index_callback = callback;
+        std::string ext = toLower(extension);
+        const MapperExtension* node = findMapperExtension(ext);
+        if (node)
+        {
+            AbstractMapper* mapper = node->create(memory, password);
+            m_mappers.emplace_back(mapper);
+            m_current_mapper = mapper;
+            m_pathname = "@memory" + extension + "/";
+        }
+        t_index_callback = {};
+    }
+
+    void Mapper::setIndexCallback(IndexCallback callback)
+    {
+        m_index_callback = std::move(callback);
     }
 
     Mapper::~Mapper()
@@ -354,7 +402,10 @@ namespace mango::filesystem
             m_index.clear();
             if (m_current_mapper)
             {
-                m_current_mapper->getIndex(m_index, m_basepath);
+                if (m_index_callback)
+                    m_current_mapper->getIndex(m_index, m_basepath, m_index_callback);
+                else
+                    m_current_mapper->getIndex(m_index, m_basepath);
             }
             m_index_is_dirty = false;
         }
@@ -383,7 +434,18 @@ namespace mango::filesystem
         if (!m_current_mapper)
             return;
 
-        m_current_mapper->getIndex(index, pathname);
+        if (m_index_callback)
+            m_current_mapper->getIndex(index, pathname, m_index_callback);
+        else
+            m_current_mapper->getIndex(index, pathname);
+    }
+
+    void Mapper::getIndex(FileIndex& index, const std::string& pathname, const IndexCallback& callback)
+    {
+        if (!m_current_mapper)
+            return;
+
+        m_current_mapper->getIndex(index, pathname, callback);
     }
 
     std::unique_ptr<VirtualMemory> Mapper::map(const std::string& filename)

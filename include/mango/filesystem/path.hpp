@@ -25,8 +25,10 @@ namespace mango::filesystem
 
     public:
         Path(const std::string& pathname, const std::string& password = "");
+        Path(const std::string& pathname, const IndexCallback& callback, const std::string& password = "");
         Path(const Path& path, const std::string& filename, const std::string& password = "");
         Path(ConstMemory memory, const std::string& extension, const std::string& password = "");
+        Path(ConstMemory memory, const std::string& extension, const IndexCallback& callback, const std::string& password = "");
 
         Path(const Path&) = default;
         Path& operator=(const Path&) = default;

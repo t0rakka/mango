@@ -4,6 +4,7 @@
 */
 #pragma once
 
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -127,6 +128,10 @@ namespace mango::filesystem
         }
     };
 
+    // current/total while a container or directory index is built.
+    // total is 0 until the mapper knows the file count.
+    using IndexCallback = std::function<void(u64 current, u64 total)>;
+
     class AbstractMapper : protected NonCopyable
     {
     public:
@@ -137,6 +142,7 @@ namespace mango::filesystem
         virtual u64 getSize(const std::string& filename) const = 0;
         virtual bool isFile(const std::string& filename) const = 0;
         virtual void getIndex(FileIndex& index, const std::string& pathname) = 0;
+        virtual void getIndex(FileIndex& index, const std::string& pathname, const IndexCallback& callback);
         virtual std::unique_ptr<VirtualMemory> map(const std::string& filename) = 0;
 
         // Describe a file without mapping it. Returns false when the stored bytes
@@ -164,6 +170,7 @@ namespace mango::filesystem
 
         mutable FileIndex m_index;
         mutable bool m_index_is_dirty = true;
+        IndexCallback m_index_callback;
 
         // OS file and offset of the memory m_current_mapper reads from;
         // empty filename when that memory is not stored as-is in an OS file
@@ -176,8 +183,10 @@ namespace mango::filesystem
 
     public:
         Mapper(const std::string& pathname, const std::string& password);
+        Mapper(const std::string& pathname, const IndexCallback& callback, const std::string& password = "");
         Mapper(std::shared_ptr<Mapper> mapper, const std::string& filename, const std::string& password);
         Mapper(ConstMemory memory, const std::string& extension, const std::string& password);
+        Mapper(ConstMemory memory, const std::string& extension, const IndexCallback& callback, const std::string& password = "");
         ~Mapper();
 
         static bool isCustomMapper(const std::string& filename);
@@ -186,11 +195,13 @@ namespace mango::filesystem
         const std::string& pathname() const;
 
         const FileIndex& index() const;
+        void setIndexCallback(IndexCallback callback);
 
         // interface
         u64 getSize(const std::string& filename) const override;
         bool isFile(const std::string& filename) const override;
         void getIndex(FileIndex& index, const std::string& pathname) override;
+        void getIndex(FileIndex& index, const std::string& pathname, const IndexCallback& callback) override;
         std::unique_ptr<VirtualMemory> map(const std::string& filename) override;
         bool getMetadata(FileMetadata& metadata, const std::string& filename) const override;
     };
