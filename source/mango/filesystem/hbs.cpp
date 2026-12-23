@@ -2,17 +2,44 @@
     MANGO Multimedia Development Platform
     Copyright (C) 2012-2026 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
-#include <mango/core/core.hpp>
+#include <algorithm>
+#include <atomic>
+#include <cstring>
+#include <exception>
+#include <filesystem>
+#include <memory>
+#include <mutex>
+#include <unordered_set>
+#include <mango/mango.hpp>
 #include <mango/filesystem/hbs.hpp>
 
 namespace mango::filesystem::hbs
 {
 
+    // ----------------------------------------------------------------------------
+    // HBS format
+    // ----------------------------------------------------------------------------
+
     namespace
     {
-        std::vector<File> readFileRecords(LittleEndianConstPointer p, const std::function<void(u64, u64)>& callback)
+        std::vector<File> readFileRecords(ConstMemory memory, const std::function<void(u64, u64)>& callback)
         {
+            LittleEndianConstPointer p = memory.address;
+            const u8* end = memory.address + memory.size;
+
+            auto require = [&] (u64 bytes)
+            {
+                const u8* current = p;
+                if (bytes > u64(end - current))
+                    MANGO_EXCEPTION("[hbs] Incorrect file array.");
+            };
+
+            constexpr u64 min_record_size = 20;
+            constexpr u64 segment_size = 20;
+
+            require(sizeof(u32));
             u32 count = p.read32();
+            require(count * min_record_size);
 
             std::vector<File> files;
             files.reserve(count);
@@ -24,7 +51,9 @@ namespace mango::filesystem::hbs
             {
                 File file;
 
+                require(sizeof(u32));
                 u32 length = p.read32();
+                require(length + min_record_size - sizeof(u32));
                 const u8* ptr = p;
                 file.filename.assign(reinterpret_cast<const char*>(ptr), length);
                 p += length;
@@ -33,6 +62,7 @@ namespace mango::filesystem::hbs
                 file.checksum = p.read32();
 
                 u32 num_segments = p.read32();
+                require(num_segments * segment_size);
                 file.segments.reserve(num_segments);
 
                 for (u32 j = 0; j < num_segments; ++j)
@@ -132,8 +162,7 @@ namespace mango::filesystem::hbs
 
     std::vector<Block> readBlockArray(ConstMemory memory)
     {
-        LittleEndianConstPointer start = memory.address;
-        LittleEndianConstPointer p = start;
+        LittleEndianConstPointer p = memory.address;
 
         u32 magic1 = p.read32();
         if (magic1 != filesystem::HBS_MAGIC1)
@@ -145,6 +174,13 @@ namespace mango::filesystem::hbs
         MANGO_UNREFERENCED(version);
 
         u32 count = p.read32();
+
+        constexpr u64 header_size = 12;
+        constexpr u64 block_size = 28;
+        if (memory.size != header_size + count * block_size)
+        {
+            MANGO_EXCEPTION("[hbs] Incorrect block array size.");
+        }
 
         std::vector<Block> blocks;
         blocks.reserve(count);
@@ -159,11 +195,6 @@ namespace mango::filesystem::hbs
             blocks.push_back(block);
         }
 
-        if (size_t(p - start) != memory.size)
-        {
-            MANGO_EXCEPTION("[hbs] Incorrect block array size.");
-        }
-
         return blocks;
     }
 
@@ -174,8 +205,7 @@ namespace mango::filesystem::hbs
 
     std::vector<File> readFileArray(ConstMemory memory, const std::function<void(u64, u64)>& callback)
     {
-        LittleEndianConstPointer start = memory.address;
-        LittleEndianConstPointer p = start;
+        LittleEndianConstPointer p = memory.address;
 
         u32 magic2 = p.read32();
         if (magic2 != filesystem::HBS_MAGIC2)
@@ -189,6 +219,12 @@ namespace mango::filesystem::hbs
         u64 compressed = p.read64();
         u64 uncompressed = p.read64();
 
+        constexpr u64 header_size = 24;
+        if (memory.size < header_size || compressed != memory.size - header_size)
+        {
+            MANGO_EXCEPTION("[hbs] Incorrect file array size.");
+        }
+
         ConstMemory source(p, compressed);
         Buffer temp(uncompressed);
 
@@ -198,14 +234,1316 @@ namespace mango::filesystem::hbs
             MANGO_EXCEPTION("[hbs] Incorrect compressed file array.");
         }
 
-        p += compressed;
+        return readFileRecords(temp, callback);
+    }
 
-        if (size_t(p - start) != memory.size)
+    // ----------------------------------------------------------------------------
+    // helpers for reader and writer
+    // ----------------------------------------------------------------------------
+
+    namespace
+    {
+
+        // Checksum in pieces which stay in the cache. This is also below the size
+        // where crc32c() starts to use more threads; the callers are already parallel.
+        constexpr u64 checksum_chunk_size = u64(256) << 10;
+
+        constexpr u64 write_chunk_size = u64(4) << 20;
+
+        u32 checksum(u32 crc, const u8* data, u64 size)
         {
-            MANGO_EXCEPTION("[hbs] Incorrect file array size.");
+            while (size > 0)
+            {
+                const u64 bytes = std::min(size, checksum_chunk_size);
+                crc = crc32c(crc, ConstMemory(data, size_t(bytes)));
+                data += bytes;
+                size -= bytes;
+            }
+
+            return crc;
         }
 
-        return readFileRecords(temp.data(), callback);
+        // Calls task(index) from the thread pool and update() periodically from this thread. When
+        // a task throws, stop is set and the exception is thrown from here: the tasks should return
+        // early when stop is set.
+        template <typename Task, typename Update>
+        void runTasks(const char* name, size_t count, std::atomic<bool>& stop, Task task, Update update)
+        {
+            std::atomic<size_t> tasks_done { 0 };
+            std::mutex mutex;
+            std::exception_ptr error;
+
+            {
+                ConcurrentQueue q(name);
+
+                for (size_t i = 0; i < count; ++i)
+                {
+                    q.enqueue([&, i]
+                    {
+                        try
+                        {
+                            task(i);
+                        }
+                        catch (...)
+                        {
+                            std::lock_guard<std::mutex> lock(mutex);
+                            if (!error)
+                                error = std::current_exception();
+                            stop = true;
+                        }
+
+                        ++tasks_done;
+                    });
+                }
+
+                for (u32 tick = 0; tasks_done < count; ++tick)
+                {
+                    if (tick % 4 == 0)
+                        update();
+
+                    // Participate in the work. This is required for progress when called from
+                    // a ThreadPool task, or when the pool does not have any workers.
+                    q.steal();
+                    Sleep::ms(10);
+                }
+
+                q.wait();
+            }
+
+            if (error)
+                std::rethrow_exception(error);
+        }
+
+    } // namespace
+
+    // ----------------------------------------------------------------------------
+    // reader
+    // ----------------------------------------------------------------------------
+
+    namespace
+    {
+
+        constexpr u64 index_size = 24;
+
+        // Segment is either a whole block, which is a part of the file, or a part of a block
+        // which is shared with other files. The offset has different meaning in these cases.
+        struct SegmentRange
+        {
+            u64 file_offset = 0;
+            u64 block_offset = 0;
+
+            SegmentRange(const File& file, const File::Segment& segment, const Block& block)
+            {
+                if (file.segments.size() > 1 || segment.size == block.uncompressed)
+                    file_offset = segment.offset;
+                else
+                    block_offset = segment.offset;
+            }
+        };
+
+        // The files must be inside the destination folder
+        bool isSafeFilename(const std::string& filename)
+        {
+            const std::filesystem::path path(filename);
+            if (path.empty() || path.has_root_path())
+                return false;
+
+            return std::none_of(path.begin(), path.end(), [] (const std::filesystem::path& name)
+            {
+                return name == "..";
+            });
+        }
+
+        class Reader
+        {
+        protected:
+            struct Use
+            {
+                size_t file;
+                size_t segment;
+                SegmentRange range;
+                u64 size;
+            };
+
+            struct SplitFile
+            {
+                std::mutex mutex;
+                std::unique_ptr<OutputFileStream> output;
+                size_t segments_left = 0;
+            };
+
+            struct TaskScope
+            {
+                ReadObserver& observer;
+                size_t block;
+
+                TaskScope(ReadObserver& observer, size_t block)
+                    : observer(observer)
+                    , block(block)
+                {
+                    observer.onTaskBegin(block);
+                }
+
+                ~TaskScope()
+                {
+                    observer.onTaskEnd(block);
+                }
+            };
+
+            const Archive& m_archive;
+            const bool m_extract;
+            const bool m_checksum;
+            std::string m_destination;
+            ReadObserver& m_observer;
+
+            std::vector<std::vector<Use>> m_uses; // for each block
+            std::vector<std::vector<u32>> m_checksums; // for each file and segment
+            std::vector<std::unique_ptr<SplitFile>> m_split_files; // null when the file is not split
+            std::vector<u8> m_failed_blocks; // could not be decompressed
+
+            std::atomic<bool> m_stop { false };
+            std::atomic<u64> m_bytes { 0 };
+
+            bool stopped() const
+            {
+                return m_stop || m_observer.isCancelled();
+            }
+
+            void write(OutputFileStream& output, ConstMemory memory)
+            {
+                for (u64 offset = 0; offset < memory.size && !stopped(); offset += write_chunk_size)
+                {
+                    const u64 bytes = std::min(write_chunk_size, u64(memory.size) - offset);
+                    if (output.write(memory.address + offset, bytes) != bytes)
+                        MANGO_EXCEPTION("[hbs] Writing \"{}\" failed.", output.filename());
+
+                    m_bytes += bytes;
+                }
+            }
+
+            void writeSegment(const Use& use, ConstMemory memory)
+            {
+                const std::string filename = m_destination + m_archive.files[use.file].filename;
+
+                SplitFile* split = m_split_files[use.file].get();
+                if (!split)
+                {
+                    OutputFileStream output(filename);
+                    write(output, memory);
+                    return;
+                }
+
+                std::lock_guard<std::mutex> lock(split->mutex);
+
+                // The file is open only when it is being written: there is a limit for open files
+                if (!split->output)
+                    split->output = std::make_unique<OutputFileStream>(filename);
+
+                split->output->seek(s64(use.range.file_offset), Stream::SeekMode::Begin);
+                write(*split->output, memory);
+
+                if (--split->segments_left == 0)
+                    split->output.reset();
+            }
+
+            bool decompress(Buffer& buffer, const Block& block, ConstMemory memory) const
+            {
+                // Throws when the compressor is not included in the build
+                const Compressor compressor = getCompressor(Compressor::Method(block.method));
+
+                buffer.reset(size_t(block.uncompressed));
+                if (!buffer.data())
+                    MANGO_EXCEPTION("[hbs] Out of memory ({} bytes).", block.uncompressed);
+
+                return compressor.decompress(buffer, memory).success;
+            }
+
+            void task(size_t index)
+            {
+                TaskScope scope(m_observer, index);
+
+                const Block& block = m_archive.blocks[index];
+                ConstMemory memory(m_archive.memory.address + block.offset, size_t(block.compressed));
+                Buffer buffer;
+
+                if (!block.uncompressed)
+                {
+                    memory = ConstMemory();
+                }
+                else if (block.method != Compressor::NONE)
+                {
+                    if (!decompress(buffer, block, memory))
+                    {
+                        m_failed_blocks[index] = 1;
+                        m_bytes += block.uncompressed;
+                        m_observer.onBlock(index);
+                        return;
+                    }
+
+                    memory = buffer;
+                }
+
+                for (const Use& use : m_uses[index])
+                {
+                    if (stopped())
+                        return;
+
+                    const ConstMemory segment = use.size ?
+                        memory.slice(size_t(use.range.block_offset), size_t(use.size)) : ConstMemory();
+
+                    if (m_checksum)
+                        m_checksums[use.file][use.segment] = checksum(0, segment.address, segment.size);
+
+                    if (m_extract)
+                        writeSegment(use, segment);
+                    else
+                        m_bytes += use.size;
+                }
+
+                m_observer.onBlock(index);
+            }
+
+            void createFolders() const
+            {
+                std::unordered_set<std::string> folders { m_destination };
+
+                for (const auto& file : m_archive.files)
+                {
+                    const std::string filename = m_destination + file.filename;
+                    const std::string folder = file.segments.empty() ? filename : getPath(filename);
+                    if (!folder.empty() && folders.insert(folder).second)
+                        std::filesystem::create_directories(folder);
+                }
+            }
+
+            void getErrors(ReadResult& result) const
+            {
+                for (size_t i = 0; i < m_archive.files.size(); ++i)
+                {
+                    const File& file = m_archive.files[i];
+
+                    bool failed = false;
+                    u32 crc = 0;
+
+                    for (size_t j = 0; j < file.segments.size(); ++j)
+                    {
+                        const auto& segment = file.segments[j];
+                        failed |= m_failed_blocks[segment.block] != 0;
+                        crc = crc32c_combine(crc, m_checksums[i][j], size_t(segment.size));
+                    }
+
+                    // zero: the archive does not have a checksum for the file
+                    if (failed)
+                        result.errors.push_back({ i, 0 });
+                    else if (m_checksum && file.checksum && file.checksum != crc)
+                        result.errors.push_back({ i, crc });
+                }
+            }
+
+        public:
+            Reader(const Archive& archive, bool checksum, ReadObserver& observer, const std::string* destination)
+                : m_archive(archive)
+                , m_extract(destination != nullptr)
+                , m_checksum(checksum)
+                , m_observer(observer)
+                , m_uses(archive.blocks.size())
+                , m_checksums(archive.files.size())
+                , m_split_files(archive.files.size())
+                , m_failed_blocks(archive.blocks.size(), 0)
+            {
+                if (destination)
+                {
+                    m_destination = *destination;
+                    if (!m_destination.empty() && m_destination.back() != '/')
+                        m_destination += '/';
+                }
+
+                for (size_t i = 0; i < archive.files.size(); ++i)
+                {
+                    const File& file = archive.files[i];
+
+                    if (m_extract && !isSafeFilename(file.filename))
+                        MANGO_EXCEPTION("[hbs] Filename \"{}\" is not inside the destination folder.", file.filename);
+
+                    m_checksums[i].resize(file.segments.size(), 0);
+
+                    for (size_t j = 0; j < file.segments.size(); ++j)
+                    {
+                        const auto& segment = file.segments[j];
+                        const SegmentRange range(file, segment, archive.blocks[segment.block]);
+                        m_uses[segment.block].push_back({ i, j, range, segment.size });
+                    }
+
+                    if (file.segments.size() > 1)
+                    {
+                        m_split_files[i] = std::make_unique<SplitFile>();
+                        m_split_files[i]->segments_left = file.segments.size();
+                    }
+                }
+            }
+
+            ReadResult run()
+            {
+                const u64 time0 = Time::ms();
+                ReadResult result;
+
+                for (const auto& file : m_archive.files)
+                {
+                    ++(file.segments.empty() ? result.folders : result.files);
+                    result.bytes += file.size;
+                }
+
+                if (m_extract)
+                {
+                    if (!m_destination.empty())
+                        std::filesystem::create_directories(m_destination);
+                    createFolders();
+                }
+
+                auto update = [&]
+                {
+                    m_observer.onUpdate(m_bytes, result.bytes);
+                };
+
+                runTasks("hbs.read", m_archive.blocks.size(), m_stop, [this] (size_t i)
+                {
+                    if (!stopped())
+                        task(i);
+                }, update);
+
+                if (m_observer.isCancelled())
+                    MANGO_EXCEPTION("Cancelled.");
+
+                update();
+                getErrors(result);
+
+                result.read_ms = Time::ms() - time0;
+                return result;
+            }
+        };
+
+    } // namespace
+
+    Archive readArchive(ConstMemory memory, const std::function<void(u64, u64)>& callback)
+    {
+        if (memory.size < index_size + sizeof(u32))
+            MANGO_EXCEPTION("[hbs] The archive is too small.");
+
+        const u64 index_offset = memory.size - index_size;
+
+        LittleEndianConstPointer p = memory.address;
+        if (p.read32() != HBS_MAGIC0)
+            MANGO_EXCEPTION("[hbs] Incorrect archive identifier.");
+
+        p = memory.address + index_offset;
+        if (p.read32() != HBS_MAGIC3)
+            MANGO_EXCEPTION("[hbs] Incorrect index identifier.");
+
+        const u32 version = p.read32();
+        MANGO_UNREFERENCED(version);
+
+        const u64 block_offset = p.read64();
+        const u64 file_offset = p.read64();
+        if (block_offset > file_offset || file_offset > index_offset)
+            MANGO_EXCEPTION("[hbs] Incorrect index.");
+
+        Archive archive;
+
+        archive.memory = memory;
+        archive.blocks = readBlockArray(memory.slice(size_t(block_offset), size_t(file_offset - block_offset)));
+        archive.files = readFileArray(memory.slice(size_t(file_offset), size_t(index_offset - file_offset)), callback);
+        archive.index_bytes = memory.size - block_offset;
+
+        auto isInside = [] (u64 offset, u64 size, u64 limit)
+        {
+            return offset <= limit && size <= limit - offset;
+        };
+
+        for (const auto& block : archive.blocks)
+        {
+            if (!isInside(block.offset, block.compressed, memory.size) ||
+                (block.method == Compressor::NONE && block.compressed != block.uncompressed))
+            {
+                MANGO_EXCEPTION("[hbs] Incorrect block (offset: {}, compressed: {}, uncompressed: {}).",
+                    block.offset, block.compressed, block.uncompressed);
+            }
+        }
+
+        for (const auto& file : archive.files)
+        {
+            u64 size = 0;
+
+            for (const auto& segment : file.segments)
+            {
+                bool success = segment.block < archive.blocks.size();
+                if (success)
+                {
+                    const Block& block = archive.blocks[segment.block];
+                    const SegmentRange range(file, segment, block);
+                    success = range.file_offset == size && isInside(range.block_offset, segment.size, block.uncompressed);
+                }
+
+                if (!success)
+                    MANGO_EXCEPTION("[hbs] Incorrect segment in file \"{}\".", file.filename);
+
+                size += segment.size;
+            }
+
+            if (size != file.size)
+                MANGO_EXCEPTION("[hbs] Incorrect size of file \"{}\".", file.filename);
+        }
+
+        return archive;
+    }
+
+    ReadResult extractArchive(const Archive& archive, const std::string& destination,
+                              const ReadOptions& options, ReadObserver* observer)
+    {
+        ReadObserver default_observer;
+        return Reader(archive, options.checksum, observer ? *observer : default_observer, &destination).run();
+    }
+
+    ReadResult verifyArchive(const Archive& archive, ReadObserver* observer)
+    {
+        ReadObserver default_observer;
+        return Reader(archive, true, observer ? *observer : default_observer, nullptr).run();
+    }
+
+    // ----------------------------------------------------------------------------
+    // writer
+    // ----------------------------------------------------------------------------
+
+    namespace
+    {
+
+        // Stored files up to this size are checksummed before taking the write lock.
+        // This reads the file into the OS cache in parallel with the other blocks. Larger
+        // files are checksummed while writing, so that they are not read from disk twice.
+        constexpr u64 max_prefetch_size = u64(256) << 20;
+
+        // Calls func(begin, end) in parallel; func must not throw
+        template <typename Func>
+        void parallelRanges(size_t count, Func func)
+        {
+            constexpr size_t range = 1024;
+
+            ConcurrentQueue q("hbs.files");
+            for (size_t begin = 0; begin < count; begin += range)
+            {
+                q.enqueue([=] { func(begin, std::min(count, begin + range)); });
+            }
+            q.wait();
+        }
+
+        void enumerate(Inputs& inputs, const Path& path, const std::string& prefix, const GatherCallback& callback)
+        {
+            for (const auto& node : path)
+            {
+                std::string name = removePrefix(path.pathname() + node.name, prefix);
+
+                if (node.isDirectory())
+                {
+                    // Containers are in the index twice: file and "name/" mount. Only the file is archived.
+                    if (node.isContainer())
+                        continue;
+
+                    enumerate(inputs, Path(path, node.name), prefix, callback);
+                    inputs.folders.push_back(name);
+                }
+                else
+                {
+                    inputs.files.push_back({ name, path.pathname() + node.name, node.size });
+                    inputs.bytes += node.size;
+
+                    if (callback)
+                        callback(inputs, inputs.files.size(), 0);
+                }
+            }
+        }
+
+        class Writer
+        {
+        protected:
+            struct SplitFile
+            {
+                struct Part
+                {
+                    u32 checksum = 0;
+                    bool pending = false;
+                };
+
+                std::mutex mutex;
+                std::vector<Part> parts;
+                size_t first_block = 0;
+                size_t pending_count = 0;
+                bool any_compressed = false;
+            };
+
+            struct TaskScope
+            {
+                Writer& writer;
+                size_t block;
+
+                TaskScope(Writer& writer, size_t block)
+                    : writer(writer)
+                    , block(block)
+                {
+                    writer.m_observer.onTaskBegin(block);
+                }
+
+                ~TaskScope()
+                {
+                    writer.m_observer.onTaskEnd(block);
+                }
+            };
+
+            const Layout& m_layout;
+            const Compressor m_compressor;
+            const int m_level;
+            const size_t m_store_threshold;
+            WriteObserver& m_observer;
+
+            // The write lock covers the output, its offset, block descriptions and written flags.
+            std::mutex m_write_mutex;
+            OutputFileStream m_output;
+            u64 m_offset = 0;
+            std::vector<Block> m_blocks;
+            std::vector<u8> m_written;
+
+            std::vector<File> m_files;
+            std::vector<std::filesystem::file_time_type> m_times; // of the source files, before reading them
+            std::vector<std::unique_ptr<SplitFile>> m_split_files; // null when the file is not split
+
+            std::atomic<bool> m_stop { false };
+
+            // source
+
+            // Returns what happened to the file since the layout was made, or null when nothing did.
+            const char* getChange(size_t index) const
+            {
+                const InputFile& file = m_layout.files[index];
+
+                std::error_code error;
+                const auto time = std::filesystem::last_write_time(file.source, error);
+                if (error)
+                    return "removed";
+
+                // Sockets and such do not have a size, they are archived as empty files
+                const u64 size = std::filesystem::file_size(file.source, error);
+                if ((error ? 0 : size) != file.size || time != m_times[index])
+                    return "modified";
+
+                return nullptr;
+            }
+
+            void recordTimes()
+            {
+                parallelRanges(m_times.size(), [this] (size_t begin, size_t end)
+                {
+                    // A file which is already removed is found by checkFiles()
+                    std::error_code error;
+                    for (size_t i = begin; i < end; ++i)
+                        m_times[i] = std::filesystem::last_write_time(m_layout.files[i].source, error);
+                });
+            }
+
+            void checkFiles() const
+            {
+                std::atomic<size_t> changed { m_times.size() };
+
+                parallelRanges(m_times.size(), [this, &changed] (size_t begin, size_t end)
+                {
+                    for (size_t i = begin; i < end; ++i)
+                    {
+                        if (getChange(i))
+                            changed = i;
+                    }
+                });
+
+                if (changed < m_times.size())
+                    throwReadError(changed);
+            }
+
+            [[noreturn]] void throwReadError(size_t index) const
+            {
+                const std::string& filename = m_layout.files[index].source;
+
+                if (const char* change = getChange(index))
+                    MANGO_EXCEPTION("Tree modified during compression: \"{}\" was {}.", filename, change);
+
+                MANGO_EXCEPTION("[hbs] Reading \"{}\" failed.", filename);
+            }
+
+            filesystem::File openSource(const LayoutBlock::Source& source) const
+            {
+                try
+                {
+                    return filesystem::File(m_layout.files[source.file].source);
+                }
+                catch (const Exception&)
+                {
+                    throwReadError(source.file);
+                }
+            }
+
+            ConstMemory getSource(const filesystem::File& file, const LayoutBlock::Source& source) const
+            {
+                ConstMemory memory = file;
+                if (source.offset + source.size > memory.size)
+                    throwReadError(source.file);
+
+                return source.size ? memory.slice(size_t(source.offset), size_t(source.size)) : ConstMemory();
+            }
+
+            void setChecksum(const LayoutBlock& block, const LayoutBlock::Source& source, u32 crc)
+            {
+                if (block.kind == LayoutBlock::Kind::Split)
+                    m_split_files[source.file]->parts[block.part_index].checksum = crc;
+                else
+                    m_files[source.file].checksum = crc;
+            }
+
+            void readBlock(Buffer& buffer, const LayoutBlock& block)
+            {
+                u8* dest = buffer.data();
+
+                // Reading is much faster than copying from a memory mapped file when the file is not
+                // in the OS cache: one large request, instead of a page fault for every page.
+                for (const auto& source : block.sources)
+                {
+                    if (!source.size)
+                        continue;
+
+                    InputFileStream file(m_layout.files[source.file].source);
+                    file.seek(s64(source.offset), Stream::SeekMode::Begin);
+                    if (file.read(dest, source.size) != source.size)
+                        throwReadError(source.file);
+
+                    // The checksum is computed from the data that goes into the archive
+                    setChecksum(block, source, checksum(0, dest, source.size));
+                    dest += source.size;
+                }
+            }
+
+            // output; the caller owns the write lock
+
+            void write(const void* data, u64 size)
+            {
+                if (m_output.write(data, size) != size)
+                    MANGO_EXCEPTION("[hbs] Writing \"{}\" failed.", m_output.filename());
+
+                m_offset += size;
+            }
+
+            void beginBlock(size_t index, u64 uncompressed, u64 compressed, u32 method)
+            {
+                const u64 alignment = std::max(u32(1), m_compressor.alignment);
+                const u64 padding = (alignment - m_offset % alignment) % alignment;
+                if (padding)
+                {
+                    const std::vector<u8> zeros(size_t(padding), 0);
+                    write(zeros.data(), padding);
+                }
+
+                m_blocks[index] = { m_offset, compressed, uncompressed, method };
+                m_written[index] = 1;
+            }
+
+            void copySources(const LayoutBlock& block)
+            {
+                for (const auto& source : block.sources)
+                {
+                    filesystem::File file = openSource(source);
+                    ConstMemory memory = getSource(file, source);
+                    write(memory.address, memory.size);
+                }
+            }
+
+            void copySourceWithChecksum(const LayoutBlock& block, const LayoutBlock::Source& source, ConstMemory memory)
+            {
+                u32 crc = 0;
+
+                for (u64 offset = 0; offset < memory.size; offset += write_chunk_size)
+                {
+                    if (stopped())
+                        return;
+
+                    const u64 bytes = std::min(write_chunk_size, u64(memory.size) - offset);
+                    crc = checksum(crc, memory.address + offset, bytes);
+                    write(memory.address + offset, bytes);
+                }
+
+                setChecksum(block, source, crc);
+            }
+
+            // blocks
+
+            void commitData(size_t index, ConstMemory data, u32 method)
+            {
+                const u64 bytes = m_layout.blocks[index].bytes;
+
+                {
+                    std::lock_guard<std::mutex> lock(m_write_mutex);
+                    beginBlock(index, bytes, data.size, method);
+                    write(data.address, data.size);
+                }
+
+                m_observer.onBlock(index, bytes, data.size, method == Compressor::NONE ?
+                    WriteObserver::Result::Stored : WriteObserver::Result::Compressed);
+            }
+
+            void storeBlock(size_t index)
+            {
+                const LayoutBlock& block = m_layout.blocks[index];
+
+                if (block.sources.size() == 1 && block.bytes <= max_prefetch_size)
+                {
+                    const auto& source = block.sources[0];
+                    m_observer.onStage(index, WriteObserver::Stage::Read);
+
+                    filesystem::File file = openSource(source);
+                    ConstMemory memory = getSource(file, source);
+                    setChecksum(block, source, checksum(0, memory.address, memory.size));
+
+                    m_observer.onStage(index, WriteObserver::Stage::Write);
+                    commitData(index, memory, Compressor::NONE);
+                    return;
+                }
+
+                m_observer.onStage(index, WriteObserver::Stage::Write);
+
+                {
+                    std::lock_guard<std::mutex> lock(m_write_mutex);
+                    beginBlock(index, block.bytes, block.bytes, Compressor::NONE);
+
+                    for (const auto& source : block.sources)
+                    {
+                        filesystem::File file = openSource(source);
+                        copySourceWithChecksum(block, source, getSource(file, source));
+                    }
+                }
+
+                m_observer.onBlock(index, block.bytes, block.bytes, WriteObserver::Result::Stored);
+            }
+
+            // Parts which did not compress are held back until it is known if the whole file can be
+            // stored as one block. The caller owns split.mutex.
+            void storePendingParts(SplitFile& split)
+            {
+                for (size_t i = 0; i < split.parts.size(); ++i)
+                {
+                    if (!split.parts[i].pending)
+                        continue;
+
+                    const size_t index = split.first_block + i;
+                    const u64 bytes = m_layout.blocks[index].bytes;
+
+                    {
+                        std::lock_guard<std::mutex> lock(m_write_mutex);
+                        beginBlock(index, bytes, bytes, Compressor::NONE);
+                        copySources(m_layout.blocks[index]);
+                    }
+
+                    split.parts[i].pending = false;
+                    m_observer.onBlock(index, bytes, bytes, WriteObserver::Result::Stored);
+                }
+            }
+
+            // None of the parts compressed: store the file as one block that can be memory mapped.
+            void fuseParts(SplitFile& split, size_t file)
+            {
+                const u64 size = m_files[file].size;
+
+                {
+                    std::lock_guard<std::mutex> lock(m_write_mutex);
+                    beginBlock(split.first_block, size, size, Compressor::NONE);
+
+                    for (size_t i = 0; i < split.parts.size(); ++i)
+                        copySources(m_layout.blocks[split.first_block + i]);
+                }
+
+                m_files[file].segments = { { u32(split.first_block), 0, size } };
+
+                m_observer.onBlock(split.first_block, m_layout.blocks[split.first_block].bytes, size, WriteObserver::Result::Stored);
+                for (size_t i = 1; i < split.parts.size(); ++i)
+                {
+                    const size_t index = split.first_block + i;
+                    m_observer.onBlock(index, m_layout.blocks[index].bytes, 0, WriteObserver::Result::Fused);
+                }
+            }
+
+            void compressBlock(size_t index)
+            {
+                const LayoutBlock& block = m_layout.blocks[index];
+
+                m_observer.onStage(index, WriteObserver::Stage::Read);
+
+                Buffer source(size_t(block.bytes));
+                readBlock(source, block);
+
+                Buffer dest;
+                ConstMemory compressed;
+                bool store = true;
+
+                if (m_store_threshold > 0)
+                {
+                    m_observer.onStage(index, WriteObserver::Stage::Compress);
+
+                    dest.reset(m_compressor.bound(source.size()));
+                    const CompressionStatus status = m_compressor.compress(dest, source, m_level);
+
+                    // a block which fails to compress can always be stored
+                    store = !status.success || status.size > source.size() * m_store_threshold / 100;
+                    compressed = ConstMemory(dest.data(), status.size);
+                }
+
+                if (stopped())
+                    return;
+
+                m_observer.onStage(index, WriteObserver::Stage::Write);
+
+                if (block.kind != LayoutBlock::Kind::Split)
+                {
+                    if (store)
+                        commitData(index, source, Compressor::NONE);
+                    else
+                        commitData(index, compressed, m_compressor.method);
+                    return;
+                }
+
+                const size_t file = block.sources[0].file;
+                SplitFile& split = *m_split_files[file];
+
+                {
+                    std::lock_guard<std::mutex> lock(split.mutex);
+
+                    if (!store)
+                    {
+                        if (!split.any_compressed)
+                        {
+                            split.any_compressed = true;
+                            storePendingParts(split);
+                        }
+                    }
+                    else if (!split.any_compressed)
+                    {
+                        split.parts[block.part_index].pending = true;
+                        if (++split.pending_count == split.parts.size())
+                            fuseParts(split, file);
+                        else
+                            m_observer.onStage(index, WriteObserver::Stage::Wait);
+                        return;
+                    }
+                }
+
+                if (store)
+                    commitData(index, source, Compressor::NONE);
+                else
+                    commitData(index, compressed, m_compressor.method);
+            }
+
+            void task(size_t index)
+            {
+                TaskScope scope(*this, index);
+
+                if (m_layout.blocks[index].kind == LayoutBlock::Kind::Stored)
+                    storeBlock(index);
+                else
+                    compressBlock(index);
+            }
+
+            bool stopped() const
+            {
+                return m_stop || m_observer.isCancelled();
+            }
+
+            // index
+
+            void combineChecksums()
+            {
+                for (size_t i = 0; i < m_split_files.size(); ++i)
+                {
+                    const SplitFile* split = m_split_files[i].get();
+                    if (!split)
+                        continue;
+
+                    u32 crc = 0;
+                    for (size_t part = 0; part < split->parts.size(); ++part)
+                    {
+                        const u64 bytes = m_layout.blocks[split->first_block + part].bytes;
+                        crc = crc32c_combine(crc, split->parts[part].checksum, size_t(bytes));
+                    }
+
+                    m_files[i].checksum = crc;
+                }
+            }
+
+            // Remove blocks which were fused into the first block of the file
+            void compactBlocks()
+            {
+                constexpr u32 unused = ~u32(0);
+                std::vector<u32> remap(m_blocks.size(), unused);
+                std::vector<Block> blocks;
+
+                for (size_t i = 0; i < m_blocks.size(); ++i)
+                {
+                    if (m_written[i])
+                    {
+                        remap[i] = u32(blocks.size());
+                        blocks.push_back(m_blocks[i]);
+                    }
+                }
+
+                for (auto& file : m_files)
+                {
+                    for (auto& segment : file.segments)
+                    {
+                        segment.block = remap[segment.block];
+                        if (segment.block == unused)
+                            MANGO_EXCEPTION("[hbs] File \"{}\" references a block that was not written.", file.filename);
+                    }
+                }
+
+                m_blocks = std::move(blocks);
+            }
+
+            void writeIndexData()
+            {
+                combineChecksums();
+                compactBlocks();
+
+                for (const auto& folder : m_layout.folders)
+                {
+                    m_files.push_back({ folder, 0, 0, {} });
+                }
+
+                if (!m_layout.folders.empty())
+                {
+                    m_blocks.push_back({ m_offset, 0, 0, Compressor::NONE });
+                }
+
+                MemoryStream temp;
+                LittleEndianStream stream = temp;
+
+                const u64 block_offset = m_offset;
+                hbs::writeBlockArray(stream, m_blocks);
+
+                const u64 file_offset = m_offset + temp.size();
+                hbs::writeFileArray(stream, m_files);
+                hbs::writeIndex(stream, block_offset, file_offset);
+
+                write(temp.data(), temp.size());
+            }
+
+        public:
+            Writer(const std::string& archive, const Layout& layout, const WriteOptions& options, WriteObserver& observer)
+                : m_layout(layout)
+                , m_compressor(getCompressor(options.method))
+                , m_level(std::clamp(options.level, 0, 10))
+                , m_store_threshold(options.store_threshold)
+                , m_observer(observer)
+                , m_output(archive)
+                , m_blocks(layout.blocks.size())
+                , m_written(layout.blocks.size(), 0)
+                , m_times(layout.files.size())
+                , m_split_files(layout.files.size())
+            {
+                m_files.reserve(layout.files.size() + layout.folders.size());
+                for (const auto& file : layout.files)
+                {
+                    m_files.push_back({ file.name, file.size, 0, {} });
+                }
+
+                for (size_t i = 0; i < layout.blocks.size(); ++i)
+                {
+                    const LayoutBlock& block = layout.blocks[i];
+                    u64 offset = 0;
+
+                    for (const auto& source : block.sources)
+                    {
+                        const bool is_split = block.kind == LayoutBlock::Kind::Split;
+                        m_files[source.file].segments.push_back({ u32(i), is_split ? source.offset : offset, source.size });
+                        offset += source.size;
+                    }
+
+                    if (block.kind == LayoutBlock::Kind::Split && block.part_index == 0)
+                    {
+                        auto split = std::make_unique<SplitFile>();
+                        split->parts.resize(block.part_count);
+                        split->first_block = i;
+                        m_split_files[block.sources[0].file] = std::move(split);
+                    }
+                }
+
+                // The stream does not report if the file was opened, the first write does
+                u8 magic[4];
+                LittleEndianPointer p = magic;
+                p.write32(HBS_MAGIC0);
+                write(magic, sizeof(magic));
+            }
+
+            void run(WriteResult& result)
+            {
+                const u64 time0 = Time::ms();
+                m_observer.onPhase(WriteObserver::Phase::Write);
+
+                recordTimes();
+
+                runTasks("hbs.write", m_layout.blocks.size(), m_stop, [this] (size_t i)
+                {
+                    if (!stopped())
+                        task(i);
+                },
+                [this]
+                {
+                    m_observer.onUpdate();
+                });
+
+                if (m_observer.isCancelled())
+                    MANGO_EXCEPTION("Cancelled.");
+
+                checkFiles();
+
+                m_observer.onUpdate();
+                m_observer.onPhase(WriteObserver::Phase::Index);
+                writeIndexData();
+
+                result.files = m_layout.files.size();
+                result.folders = m_layout.folders.size();
+                result.blocks = m_blocks.size();
+                result.bytes_in = m_layout.bytes;
+                result.bytes_out = m_offset;
+                result.write_ms = Time::ms() - time0;
+            }
+        };
+
+    } // namespace
+
+    // inputs
+
+    Inputs gatherInputs(const std::vector<std::string>& paths, const GatherCallback& callback)
+    {
+        Inputs inputs;
+
+        IndexCallback index_callback;
+        if (callback)
+        {
+            index_callback = [&] (u64 current, u64 total)
+            {
+                callback(inputs, current, total);
+            };
+        }
+
+        for (const std::string& input : paths)
+        {
+            const std::filesystem::path path(input);
+
+            if (std::filesystem::is_directory(path))
+            {
+                std::string folder = input;
+                if (folder.back() != '/')
+                    folder += '/';
+
+                enumerate(inputs, Path(folder, index_callback), folder, callback);
+            }
+            else if (std::filesystem::is_regular_file(path))
+            {
+                const u64 size = getFileSize(input);
+                inputs.files.push_back({ std::string(removePath(input)), input, size });
+                inputs.bytes += size;
+            }
+            else
+            {
+                MANGO_EXCEPTION("Not a file or directory: \"{}\".", input);
+            }
+        }
+
+        return inputs;
+    }
+
+    // options
+
+    bool isStoredByDefault(const std::string& filename, u64 size)
+    {
+        MANGO_UNREFERENCED(size);
+
+        const std::string extension = getExtension(filename);
+        return extension == ".jpg" || extension == ".jpeg" || extension == ".png" ||
+               Mapper::isCustomMapper(filename);
+    }
+
+    // layout
+
+    Layout planLayout(Inputs inputs, const WriteOptions& options)
+    {
+        using Kind = LayoutBlock::Kind;
+
+        const bool single_block = getCompressor(options.method).singleBlock;
+
+        Layout layout;
+        layout.files = std::move(inputs.files);
+        layout.folders = std::move(inputs.folders);
+        layout.bytes = inputs.bytes;
+
+        std::sort(layout.files.begin(), layout.files.end(), [] (const InputFile& a, const InputFile& b)
+        {
+            return a.size > b.size;
+        });
+
+        auto append = [&] (Kind kind, size_t file, u64 size)
+        {
+            LayoutBlock block;
+            block.kind = kind;
+            block.bytes = size;
+            block.sources.push_back({ file, 0, size });
+            layout.blocks.push_back(std::move(block));
+        };
+
+        auto merge = [] (LayoutBlock& block, size_t file, u64 size)
+        {
+            block.sources.push_back({ file, 0, size });
+            block.bytes += size;
+        };
+
+        LayoutBlock merged;
+        merged.kind = Kind::Merged;
+
+        LayoutBlock merged_stored;
+        merged_stored.kind = Kind::Stored;
+
+        // The files are sorted by size: small files are after all of the larger ones
+        for (size_t i = 0; i < layout.files.size(); ++i)
+        {
+            const InputFile& file = layout.files[i];
+            const bool is_small = file.size <= small_file_size;
+            const bool is_stored = file.size > max_compressed_file_size ||
+                (options.isStored && options.isStored(file.name, file.size));
+
+            if (is_stored)
+            {
+                // larger files are in a block of their own, which can be memory mapped
+                if (is_small && !single_block)
+                    merge(merged_stored, i, file.size);
+                else
+                    append(Kind::Stored, i, file.size);
+            }
+            else if (single_block)
+            {
+                append(is_small ? Kind::Merged : Kind::Single, i, file.size);
+            }
+            else if (is_small)
+            {
+                if (merged.bytes >= merge_block_size)
+                {
+                    layout.blocks.push_back(std::move(merged));
+                    merged = LayoutBlock();
+                    merged.kind = Kind::Merged;
+                }
+
+                merge(merged, i, file.size);
+            }
+            else if (file.size > split_block_size * 2)
+            {
+                const u32 part_count = u32((file.size + split_block_size - 1) / split_block_size);
+
+                for (u32 part = 0; part < part_count; ++part)
+                {
+                    const u64 offset = part * split_block_size;
+
+                    LayoutBlock block;
+                    block.kind = Kind::Split;
+                    block.bytes = std::min(split_block_size, file.size - offset);
+                    block.sources.push_back({ i, offset, block.bytes });
+                    block.part_index = part;
+                    block.part_count = part_count;
+                    layout.blocks.push_back(std::move(block));
+                }
+            }
+            else
+            {
+                append(Kind::Single, i, file.size);
+            }
+        }
+
+        if (!merged.sources.empty())
+            layout.blocks.push_back(std::move(merged));
+
+        if (!merged_stored.sources.empty())
+            layout.blocks.push_back(std::move(merged_stored));
+
+        return layout;
+    }
+
+    // write
+
+    WriteResult writeArchive(const std::string& archive, const Layout& layout,
+                             const WriteOptions& options, WriteObserver* observer)
+    {
+        namespace fs = std::filesystem;
+
+        // Renaming would replace a file which is write protected
+        std::error_code error;
+        const fs::file_status status = fs::status(archive, error);
+        if (fs::exists(status) && (status.permissions() & fs::perms::owner_write) == fs::perms::none)
+            MANGO_EXCEPTION("[hbs] \"{}\" is write protected.", archive);
+
+        // The archive gets its name when it is complete: a failure or cancel does not leave an
+        // unusable file behind, or destroy an existing archive.
+        const std::string partial = archive + ".partial";
+
+        WriteObserver default_observer;
+        WriteResult result;
+
+        try
+        {
+            {
+                Writer writer(partial, layout, options, observer ? *observer : default_observer);
+                writer.run(result);
+            }
+
+            fs::rename(partial, archive, error);
+            if (error)
+                MANGO_EXCEPTION("[hbs] Writing \"{}\" failed: {}", archive, error.message());
+        }
+        catch (...)
+        {
+            fs::remove(partial, error);
+            throw;
+        }
+
+        return result;
+    }
+
+    WriteResult writeArchive(const std::string& archive, const std::vector<std::string>& paths,
+                             const WriteOptions& options, WriteObserver* observer)
+    {
+        WriteObserver default_observer;
+        WriteObserver& target = observer ? *observer : default_observer;
+
+        const u64 time0 = Time::ms();
+        target.onPhase(WriteObserver::Phase::Gather);
+
+        Inputs inputs = gatherInputs(paths, [&] (const Inputs& current_inputs, u64 current, u64 total)
+        {
+            target.onGather(current_inputs, current, total);
+        });
+
+        if (inputs.files.empty())
+            MANGO_EXCEPTION("Did not find anything to compress.");
+
+        target.onGather(inputs, inputs.files.size(), inputs.files.size());
+        const u64 gather_ms = Time::ms() - time0;
+
+        target.onPhase(WriteObserver::Phase::Plan);
+        const Layout layout = planLayout(std::move(inputs), options);
+        target.onLayout(layout);
+
+        if (target.isCancelled())
+            MANGO_EXCEPTION("Cancelled.");
+
+        WriteResult result = writeArchive(archive, layout, options, &target);
+        result.gather_ms = gather_ms;
+        return result;
     }
 
 } // namespace mango::filesystem::hbs
