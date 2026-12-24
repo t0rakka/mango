@@ -226,6 +226,10 @@ namespace
         CHECK(inputs.files[1].name == "\xe6\xb5\x8b\xe8\xaf\x95.png");
         CHECK(inputs.files[1].size == 4);
 
+        const auto absolute = utf8(fs::absolute(native(g_source + NAME_LOYLY)));
+        const auto single = hbs::gatherInputs({ absolute });
+        CHECK(single.files.size() == 1 && single.files.front().size == 5 && single.bytes == 5);
+
         const std::string error = getError([] { hbs::gatherInputs({ g_source + NAME_ROCKET }); });
         CHECK(contains(error, "Not a file or directory"));
 
@@ -362,6 +366,54 @@ namespace
         return true;
     }
 
+    bool test_change_review()
+    {
+        for (bool accept : { false, true })
+        {
+            Workspace workspace;
+            const auto a = g_source + "a.txt";
+            const auto b = g_source + "b.txt";
+            writeFile(a, "first");
+            writeFile(b, "second");
+            const auto expected = readTree(g_source);
+            ChangeObserver observer([&]
+            {
+                std::error_code ec;
+                fs::last_write_time(native(a), fs::last_write_time(native(a), ec) + std::chrono::seconds(10), ec);
+                fs::remove(native(b), ec);
+            });
+
+            int calls = 0;
+            bool pending = false;
+            std::map<std::string, hbs::SourceChange::Kind> seen;
+            auto review = [&](const std::vector<hbs::SourceChange>& changes)
+            {
+                ++calls;
+                pending = !exists(g_archive) && exists(g_archive + ".partial");
+                for (const auto& change : changes)
+                    seen.emplace(change.filename, change.kind);
+                return accept;
+            };
+            auto error = getError([&] { hbs::writeArchive(g_archive, { g_source }, {}, &observer, review); });
+            CHECK(calls == 1 && pending);
+            CHECK(seen.size() == 2);
+            CHECK(seen.at(a) == hbs::SourceChange::Kind::Modified);
+            CHECK(seen.at(b) == hbs::SourceChange::Kind::Removed);
+            CHECK(!exists(g_archive + ".partial"));
+            CHECK(exists(g_archive) == accept);
+            CHECK(error.empty() == accept);
+            if (accept)
+            {
+                filesystem::File file(g_archive);
+                const auto archive = hbs::readArchive(file);
+                CHECK(hbs::verifyArchive(archive).errors.empty());
+                CHECK(hbs::extractArchive(archive, g_target).errors.empty());
+                CHECK(readTree(g_target) == expected);
+            }
+        }
+        return true;
+    }
+
     bool test_status_error_is_not_removal()
     {
 #if defined(MANGO_PLATFORM_WINDOWS)
@@ -403,6 +455,7 @@ namespace
         { "single file inputs",          test_single_file_inputs },
         { "write protected archive",     test_write_protected_archive },
         { "unsafe names",                test_unsafe_names },
+        { "change review",               test_change_review },
         { "changes are detected",        test_changes_are_detected },
         { "status error is not removal", test_status_error_is_not_removal },
     };

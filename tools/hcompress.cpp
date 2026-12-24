@@ -395,7 +395,20 @@ public:
 
         try
         {
-            result = hbs::writeArchive(args.output, layout, options, &observer);
+            auto review = [](const std::vector<hbs::SourceChange>& changes)
+            {
+                printLine("");
+                std::fflush(stdout);
+                fmt::print(stderr, "[WARNING] Automatically accepting {} source change(s). "
+                    "Keeping the bytes already read, which may span multiple revisions.\n", changes.size());
+                for (const auto& change : changes)
+                {
+                    const bool removed = change.kind == hbs::SourceChange::Kind::Removed;
+                    fmt::print(stderr, "  {}: {}\n", removed ? "Removed" : "Modified", change.filename);
+                }
+                return true;
+            };
+            result = hbs::writeArchive(args.output, layout, options, &observer, review);
         }
         catch (...)
         {

@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <unordered_set>
 #include <mango/mango.hpp>
 #include <mango/filesystem/hbs.hpp>
@@ -897,55 +898,97 @@ namespace mango::filesystem::hbs
 
             // Returns an error message if the file is not the same as when the layout was made, or
             // when that can't be determined. The message is empty when nothing has changed.
-            std::string getChange(size_t index) const
+            std::string getChange(size_t index, std::optional<SourceChange::Kind>* kind = nullptr) const
             {
                 const InputFile& file = m_layout.files[index];
                 const std::filesystem::path path = toNativePath(file.source);
 
                 std::error_code error;
+                auto statusError = [&]
+                {
+                    if (kind && isNotFound(error))
+                        *kind = SourceChange::Kind::Removed;
+                    return getStatusError(file.source, error);
+                };
                 const auto time = std::filesystem::last_write_time(path, error);
                 if (error)
-                    return getStatusError(file.source, error);
+                    return statusError();
 
                 const u64 size = std::filesystem::file_size(path, error);
                 const bool has_size = !error;
 
                 // Sockets and such do not have a size, they are archived as empty files
                 if (!has_size && (file.size > 0 || isNotFound(error)))
-                    return getStatusError(file.source, error);
+                    return statusError();
 
                 if ((has_size ? size : 0) != file.size || time != m_times[index])
+                {
+                    if (kind)
+                        *kind = SourceChange::Kind::Modified;
                     return fmt::format("Tree modified during compression: \"{}\" was modified.", file.source);
+                }
 
                 return {};
             }
 
             void recordTimes()
             {
-                parallelRanges(m_times.size(), [this] (size_t begin, size_t end)
+                std::mutex mutex;
+                std::string failure;
+                parallelRanges(m_times.size(), [&] (size_t begin, size_t end)
                 {
-                    // Errors are found by checkFiles()
                     std::error_code error;
                     for (size_t i = begin; i < end; ++i)
-                        m_times[i] = std::filesystem::last_write_time(toNativePath(m_layout.files[i].source), error);
+                    {
+                        const auto& source = m_layout.files[i].source;
+                        m_times[i] = std::filesystem::last_write_time(toNativePath(source), error);
+                        if (error)
+                        {
+                            std::lock_guard lock(mutex);
+                            failure = getStatusError(source, error);
+                            break;
+                        }
+                    }
                 });
+                if (!failure.empty())
+                    MANGO_EXCEPTION("{}", failure);
             }
 
-            void checkFiles() const
+            u64 checkFiles(const ChangeReview& review) const
             {
-                std::atomic<size_t> changed { m_times.size() };
+                std::mutex mutex;
+                std::vector<SourceChange> changes;
+                std::string failure;
+                std::string first;
 
-                parallelRanges(m_times.size(), [this, &changed] (size_t begin, size_t end)
+                parallelRanges(m_times.size(), [&] (size_t begin, size_t end)
                 {
                     for (size_t i = begin; i < end; ++i)
                     {
-                        if (!getChange(i).empty())
-                            changed = i;
+                        std::optional<SourceChange::Kind> kind;
+                        const auto message = getChange(i, &kind);
+                        if (message.empty())
+                            continue;
+
+                        std::lock_guard lock(mutex);
+                        if (!kind)
+                            failure = message;
+                        else if (review)
+                            changes.push_back({ m_layout.files[i].source, *kind });
+                        if (first.empty())
+                            first = message;
                     }
                 });
 
-                if (changed < m_times.size())
-                    throwReadError(changed);
+                if (!failure.empty())
+                    MANGO_EXCEPTION("{}", failure);
+                if (first.empty())
+                    return 0;
+
+                const u64 start = Time::ms();
+                if (m_observer.isCancelled() || changes.empty() || !review(changes))
+                    MANGO_EXCEPTION("{}", first);
+                return Time::ms() - start;
             }
 
             [[noreturn]] void throwReadError(size_t index) const
@@ -1377,7 +1420,7 @@ namespace mango::filesystem::hbs
                 write(magic, sizeof(magic));
             }
 
-            void run(WriteResult& result)
+            void run(WriteResult& result, const ChangeReview& review)
             {
                 const u64 time0 = Time::ms();
                 m_observer.onPhase(WriteObserver::Phase::Write);
@@ -1397,7 +1440,9 @@ namespace mango::filesystem::hbs
                 if (m_observer.isCancelled())
                     MANGO_EXCEPTION("Cancelled.");
 
-                checkFiles();
+                const u64 review_ms = checkFiles(review);
+                if (m_observer.isCancelled())
+                    MANGO_EXCEPTION("Cancelled.");
 
                 m_observer.onUpdate();
                 m_observer.onPhase(WriteObserver::Phase::Index);
@@ -1408,7 +1453,7 @@ namespace mango::filesystem::hbs
                 result.blocks = m_blocks.size();
                 result.bytes_in = m_layout.bytes;
                 result.bytes_out = m_offset;
-                result.write_ms = Time::ms() - time0;
+                result.write_ms = Time::ms() - time0 - review_ms;
             }
         };
 
@@ -1448,7 +1493,11 @@ namespace mango::filesystem::hbs
             }
             else if (std::filesystem::is_regular_file(status))
             {
-                const u64 size = getFileSize(input);
+                // This is a native path. A mapper rooted at "./" would prepend
+                // its base to absolute paths and can silently return zero.
+                const u64 size = std::filesystem::file_size(toNativePath(input), error);
+                if (error)
+                    MANGO_EXCEPTION("[hbs] Reading the size of \"{}\" failed: {}", input, getErrorMessage(error));
                 inputs.files.push_back({ std::string(removePath(input)), input, size });
                 inputs.bytes += size;
             }
@@ -1579,6 +1628,13 @@ namespace mango::filesystem::hbs
     WriteResult writeArchive(const std::string& archive, const Layout& layout,
                              const WriteOptions& options, WriteObserver* observer)
     {
+        return writeArchive(archive, layout, options, observer, {});
+    }
+
+    WriteResult writeArchive(const std::string& archive, const Layout& layout,
+                             const WriteOptions& options, WriteObserver* observer,
+                             const ChangeReview& review)
+    {
         namespace fs = std::filesystem;
 
         requireValidFilename(archive);
@@ -1602,7 +1658,7 @@ namespace mango::filesystem::hbs
         {
             {
                 Writer writer(partial, layout, options, observer ? *observer : default_observer);
-                writer.run(result);
+                writer.run(result, review);
             }
 
             fs::rename(partial_path, archive_path, error);
@@ -1620,6 +1676,13 @@ namespace mango::filesystem::hbs
 
     WriteResult writeArchive(const std::string& archive, const std::vector<std::string>& paths,
                              const WriteOptions& options, WriteObserver* observer)
+    {
+        return writeArchive(archive, paths, options, observer, {});
+    }
+
+    WriteResult writeArchive(const std::string& archive, const std::vector<std::string>& paths,
+                             const WriteOptions& options, WriteObserver* observer,
+                             const ChangeReview& review)
     {
         WriteObserver default_observer;
         WriteObserver& target = observer ? *observer : default_observer;
@@ -1645,7 +1708,7 @@ namespace mango::filesystem::hbs
         if (target.isCancelled())
             MANGO_EXCEPTION("Cancelled.");
 
-        WriteResult result = writeArchive(archive, layout, options, &target);
+        WriteResult result = writeArchive(archive, layout, options, &target, review);
         result.gather_ms = gather_ms;
         return result;
     }

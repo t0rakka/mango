@@ -241,6 +241,17 @@ namespace mango::filesystem::hbs
     // Containers, .jpg and .png
     bool isStoredByDefault(const std::string& filename, u64 size);
 
+    struct SourceChange
+    {
+        enum class Kind { Modified, Removed };
+        std::string filename;
+        Kind kind;
+    };
+
+    // Called on the writing thread only when all reads succeeded but sources
+    // changed. Accepting keeps the bytes read, potentially from mixed revisions.
+    using ChangeReview = std::function<bool(const std::vector<SourceChange>&)>;
+
     struct WriteOptions
     {
         std::string method = "zstd";
@@ -359,12 +370,18 @@ namespace mango::filesystem::hbs
     // Writes to "<archive>.partial", which is renamed when complete. Throws mango::Exception on
     // failure or cancel; the incomplete file is removed and an existing archive is not modified.
     //
-    // The archive is a snapshot: it is an error if any of the files is removed or modified
+    // Unless a ChangeReview approves the final check, it is an error if any of the files is removed or modified
     // before all of them have been read. Files which are added meanwhile are not archived.
     WriteResult writeArchive(const std::string& archive, const Layout& layout,
                              const WriteOptions& options = {}, WriteObserver* observer = nullptr);
+    WriteResult writeArchive(const std::string& archive, const Layout& layout,
+                             const WriteOptions& options, WriteObserver* observer,
+                             const ChangeReview& review);
 
     WriteResult writeArchive(const std::string& archive, const std::vector<std::string>& paths,
                              const WriteOptions& options = {}, WriteObserver* observer = nullptr);
+    WriteResult writeArchive(const std::string& archive, const std::vector<std::string>& paths,
+                             const WriteOptions& options, WriteObserver* observer,
+                             const ChangeReview& review);
 
 } // namespace mango::filesystem::hbs
