@@ -332,7 +332,7 @@ namespace
         { 0, 0, MAKE_FORMAT(8, SINT, R, 8, 0, 0, 0), false, "R8_SINT" },
         { 0, 0, MAKE_FORMAT(8, UNORM, A, 8, 0, 0, 0), false, "A8_UNORM" },
         { 0, 0, Format(), false, "R1_UNORM" }, // not supported
-        { 0, 0, Format(), false, "R9G9B9E5_SHAREDEXP" }, // not supported
+        { 0, TextureCompression::RGB9_E5, Format(), false, "R9G9B9E5_SHAREDEXP" },
         { 0, 0, Format(), false, "R8G8_B8G8_UNORM" },  // not supported: could be handled by FOURCC
         { 0, 0, Format(), false, "G8R8_G8B8_UNORM" },  // not supported: could be handled by FOURCC
         { FOURCC_DXT1, TextureCompression::BC1_UNORM, Format(), false, "BC1_TYPELESS" },
@@ -926,7 +926,7 @@ namespace
             }
             else if (!header10.dxgiFormat)
             {
-                // Unknown DXGI format
+                header.setError("[ImageDecoder.DDS] DX10 header specifies DXGI_FORMAT_UNKNOWN.");
                 return;
             }
 

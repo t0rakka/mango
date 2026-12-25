@@ -180,8 +180,36 @@ namespace
         return true;
     }
 
+    bool test_dds_rgb9e5()
+    {
+        u8 file[148 + 4] = { 'D', 'D', 'S', ' ' };
+        littleEndian::ustore32(file + 4, 124);
+        littleEndian::ustore32(file + 8, 0x1007);
+        file[12] = file[16] = 1;
+        file[76] = 32;
+        file[80] = 4;
+        littleEndian::ustore32(file + 84, 0x30315844); // DX10
+        littleEndian::ustore32(file + 108, 0x1000);
+        file[132] = 3; // TEXTURE2D
+        file[140] = 1;
+        ConstMemory data(file, sizeof(file));
+        CHECK(!ImageDecoder(data, ".dds").header());
+
+        file[128] = 67; // R9G9B9E5_SHAREDEXP
+        littleEndian::ustore32(file + 148, (16u << 27) | (64u << 18) | (128u << 9) | 256u);
+        ImageDecoder decoder(data, ".dds");
+        auto header = decoder.header();
+        CHECK(header && header.linear && header.compression == TextureCompression::RGB9_E5);
+        Bitmap bitmap(header);
+        CHECK(decoder.decode(bitmap));
+        const float* pixel = bitmap.address<float>(0, 0);
+        CHECK(pixel[0] == 1.0f && pixel[1] == 0.5f && pixel[2] == 0.25f && pixel[3] == 1.0f);
+        return true;
+    }
+
     const Case cases[] =
     {
+        { "dds_rgb9e5", test_dds_rgb9e5 },
         { "ktx_luminance", test_ktx_luminance },
         { "png_indexed_header_and_inspect", test_png_indexed_header_and_inspect },
         { "bmp_indexed_header_and_inspect", test_bmp_indexed_header_and_inspect },
