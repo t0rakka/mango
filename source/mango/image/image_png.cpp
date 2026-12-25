@@ -1975,7 +1975,6 @@ namespace
 
         const u8* m_pointer = nullptr;
         const u8* m_end = nullptr;
-        const char* m_error = nullptr;
 
         ColorState m_color_state;
         DecodeTargetBitmap* m_decode_target = nullptr;
@@ -2035,7 +2034,7 @@ namespace
         u32 m_next_frame_index = 0;
 
         // fcTL
-        Frame m_frame;
+        Frame m_frame {};
         const u8* m_first_frame = nullptr;
 
         // APNG composition canvas (RGBA). Kept across frames so indexed frame-0
@@ -2076,18 +2075,11 @@ namespace
 
         void parse();
 
-        void blend_ia8      (u8* dest, const u8* src, int width);
-        void blend_ia16     (u8* dest, const u8* src, int width);
-        void blend_rgba8    (u8* dest, const u8* src, int width);
-        void blend_rgba16   (u8* dest, const u8* src, int width);
-        void blend_indexed  (u8* dest, const u8* src, int width);
-
         void deinterlace(u8* output, int width, int height, size_t stride, u8* buffer);
         void filter(u8* buffer, int bytes, int height);
         void process_range(const Surface& target, u8* buffer, int y0, int y1);
         void process_image(const Surface& target, u8* buffer);
 
-        void blend(Surface& d, Surface& s);
 
         size_t getBytesPerLine(int width) const
         {
@@ -2817,10 +2809,22 @@ namespace
         }
 
         m_frame.read(p);
+        if (!m_number_of_frames || !m_frame.width || !m_frame.height ||
+            u64(m_frame.xoffset) + m_frame.width > u32(m_width) ||
+            u64(m_frame.yoffset) + m_frame.height > u32(m_height) ||
+            m_frame.dispose > Frame::PREVIOUS || m_frame.blend > Frame::OVER)
+        {
+            setError("Invalid APNG frame control.");
+        }
     }
 
     void ParserPNG::read_fdAT(BigEndianConstPointer p, u32 size)
     {
+        if (size < 4)
+        {
+            setError("Incorrect fdAT chunk size.");
+            return;
+        }
         u32 sequence_number = p.read32();
         size -= 4;
 
@@ -2934,6 +2938,7 @@ namespace
     void ParserPNG::parse()
     {
         BigEndianConstPointer p = m_pointer;
+        bool frame = false;
 
         for ( ; p < m_end - 8; )
         {
@@ -2995,12 +3000,10 @@ namespace
                     break;
 
                 case u32_mask_rev('I', 'D', 'A', 'T'):
-                    read_IDAT(p, size);
-                    if (m_number_of_frames > 0)
-                    {
-                        m_pointer = ptr_next_chunk;
-                        return;
-                    }
+                    // IDAT before the first fcTL is a separate poster. A frame's
+                    // compressed stream may span multiple IDAT or fdAT chunks.
+                    if (!m_number_of_frames || frame)
+                        read_IDAT(p, size);
                     break;
 
                 case u32_mask_rev('a', 'c', 'T', 'L'):
@@ -3008,13 +3011,23 @@ namespace
                     break;
 
                 case u32_mask_rev('f', 'c', 'T', 'L'):
+                    if (frame)
+                    {
+                        m_pointer = p - 8;
+                        return;
+                    }
                     read_fcTL(p, size);
+                    frame = true;
                     break;
 
                 case u32_mask_rev('f', 'd', 'A', 'T'):
+                    if (!frame)
+                    {
+                        setError("Missing APNG frame control.");
+                        return;
+                    }
                     read_fdAT(p, size);
-                    m_pointer = ptr_next_chunk;
-                    return;
+                    break;
 
                 case u32_mask_rev('i', 'C', 'C', 'P'):
                     read_iCCP(p, size);
@@ -3038,25 +3051,15 @@ namespace
                     break;
 
                 case u32_mask_rev('I', 'E', 'N', 'D'):
-                    if (m_number_of_frames > 0)
-                    {
-                        // reset current pointer to first animation frame (for looping)
-                        ptr_next_chunk = m_first_frame;
-                    }
-                    else
-                    {
-                        // terminate parsing
-                        m_pointer = m_end;
-                        return;
-                    }
-                    break;
+                    m_pointer = m_first_frame ? m_first_frame : m_end;
+                    return;
 
                 default:
                     printLine(Print::Debug, "  # UNKNOWN: [\"{:c}{:c}{:c}{:c}\"] {} bytes", (id >> 24), (id >> 16), (id >> 8), (id >> 0), size);
                     break;
             }
 
-            if (m_error)
+            if (!m_header.success)
             {
                 // error occured while reading chunks
                 return;
@@ -3066,128 +3069,32 @@ namespace
         }
     }
 
-    void ParserPNG::blend_ia8(u8* dest, const u8* src, int width)
+    // Straight-alpha source-over. The destination alpha contributes to both
+    // the output alpha and the weights for the unassociated color channels.
+    template <typename T>
+    static void blend_over(const Surface& dest, const Surface& src)
     {
-        for (int x = 0; x < width; ++x)
+        constexpr u64 maxval = sizeof(T) == 1 ? 255 : 65535;
+        for (int y = 0; y < src.height; ++y)
         {
-            u8 alpha = src[1];
-            u8 invalpha = 255 - alpha;
-            dest[0] = src[0] + ((dest[0] - src[0]) * invalpha) / 255;
-            dest[1] = alpha;
-            src += 2;
-            dest += 2;
-        }
-    }
-
-    void ParserPNG::blend_ia16(u8* dest8, const u8* src8, int width)
-    {
-        u16* dest = reinterpret_cast<u16*>(dest8);
-        const u16* src = reinterpret_cast<const u16*>(src8);
-        for (int x = 0; x < width; ++x)
-        {
-            u16 alpha = src[1];
-            u16 invalpha = 255 - alpha;
-            dest[0] = src[0] + ((dest[0] - src[0]) * invalpha) / 255;
-            dest[1] = alpha;
-            src += 2;
-            dest += 2;
-        }
-    }
-
-    void ParserPNG::blend_rgba8(u8* dest, const u8* src, int width)
-    {
-        for (int x = 0; x < width; ++x)
-        {
-            u8 alpha = src[3];
-            u8 invalpha = 255 - alpha;
-            dest[0] = src[0] + ((dest[0] - src[0]) * invalpha) / 255;
-            dest[1] = src[1] + ((dest[1] - src[1]) * invalpha) / 255;
-            dest[2] = src[2] + ((dest[2] - src[2]) * invalpha) / 255;
-            dest[3] = alpha;
-            src += 4;
-            dest += 4;
-        }
-    }
-
-    void ParserPNG::blend_rgba16(u8* dest8, const u8* src8, int width)
-    {
-        u16* dest = reinterpret_cast<u16*>(dest8);
-        const u16* src = reinterpret_cast<const u16*>(src8);
-        for (int x = 0; x < width; ++x)
-        {
-            u16 alpha = src[3];
-            u16 invalpha = 255 - alpha;
-            dest[0] = src[0] + ((dest[0] - src[0]) * invalpha) / 65535;
-            dest[1] = src[1] + ((dest[1] - src[1]) * invalpha) / 65535;
-            dest[2] = src[2] + ((dest[2] - src[2]) * invalpha) / 65535;
-            dest[3] = alpha;
-            src += 4;
-            dest += 4;
-        }
-    }
-
-    void ParserPNG::blend_indexed(u8* dest, const u8* src, int width)
-    {
-        for (int x = 0; x < width; ++x)
-        {
-            u8 sample = src[x];
-            Color color = m_palette[sample];
-            if (color.a)
+            T* d = dest.address<T>(0, y);
+            const T* s = src.address<T>(0, y);
+            for (int x = 0; x < src.width; ++x, d += 4, s += 4)
             {
-                dest[x] = sample;
-            }
-        }
-    }
-
-    void ParserPNG::blend(Surface& d, Surface& s)
-    {
-        int width = s.width;
-        int height = s.height;
-
-        if (d.format.isIndexed())
-        {
-            if (s.format.isIndexed())
-            {
-                for (int y = 0; y < height; ++y)
+                if (!s[3])
+                    continue;
+                if (s[3] == maxval || !d[3])
                 {
-                    const u8* src = s.address(0, y);
-                    u8* dest = d.address(0, y);
-
-                    blend_indexed(dest, src, width);
+                    std::memcpy(d, s, 4 * sizeof(T));
+                    continue;
                 }
-            }
-        }
-        else
-        {
-            if (m_frame.blend == Frame::SOURCE || !s.format.isAlpha())
-            {
-                d.blit(0, 0, s);
-            }
-            else if (m_frame.blend == Frame::OVER)
-            {
-                for (int y = 0; y < height; ++y)
-                {
-                    const u8* src = s.address(0, y);
-                    u8* dest = d.address(0, y);
 
-                    switch (s.format.bits)
-                    {
-                        case 8:
-                            blend_ia8(dest, src, width);
-                            break;
-                        case 16:
-                            blend_ia16(dest, src, width);
-                            break;
-                        case 32:
-                            blend_rgba8(dest, src, width);
-                            break;
-                        case 64:
-                            blend_rgba16(dest, src, width);
-                            break;
-                        default:
-                            break;
-                    }
-                }
+                const u64 a = s[3] * maxval;
+                const u64 b = d[3] * (maxval - s[3]);
+                const u64 sum = a + b;
+                for (int c = 0; c < 3; ++c)
+                    d[c] = T((s[c] * a + d[c] * b + sum / 2) / sum);
+                d[3] = T((sum + maxval / 2) / maxval);
             }
         }
     }
@@ -3355,7 +3262,7 @@ namespace
 
     void ParserPNG::process_image(const Surface& target, u8* buffer)
     {
-        if (m_error)
+        if (!m_header.success)
         {
             return;
         }
@@ -3779,7 +3686,7 @@ namespace
             return status;
         }
 
-        const bool animated = m_number_of_frames > 1;
+        const bool animated = m_number_of_frames != 0;
         const u32 frame_index = m_next_frame_index;
 
         if (animated && dest.format.isIndexed())
@@ -3844,7 +3751,8 @@ namespace
         // --------------------------------------------------------------------
         // APNG frame decode into stream-native temp, then composite
         // --------------------------------------------------------------------
-        const Format canvas_format(32, Format::UNORM, Format::RGBA, 8, 8, 8, 8);
+        const int bits = m_color_state.bits == 16 ? 16 : 8;
+        const Format canvas_format(bits * 4, Format::UNORM, Format::RGBA, bits, bits, bits, bits);
         const Format stream_format = (m_color_type == COLOR_TYPE_PALETTE)
             ? IndexedFormat(8)
             : m_header.format;
@@ -3893,102 +3801,101 @@ namespace
             return status;
         }
 
-        auto composite_frame = [&](Surface& area)
+        // A new play starts with a transparent canvas, even when the last
+        // frame of the previous play used NONE.
+        if (!m_canvas)
+            m_canvas = std::make_unique<Bitmap>(m_width, m_height, canvas_format);
+        if (!frame_index)
+            std::memset(m_canvas->image, 0, size_t(m_canvas->stride) * m_height);
+
+        Surface area(*m_canvas, int(m_frame.xoffset), int(m_frame.yoffset),
+            int(m_frame.width), int(m_frame.height));
+        std::unique_ptr<Bitmap> previous;
+        if (m_frame.dispose == Frame::PREVIOUS && frame_index)
+            previous = std::make_unique<Bitmap>(area);
+
+        // Convert grayscale and indexed frames before blending so disposal
+        // can leave transparent pixels even with an opaque source format.
+        if (temp->format.isIndexed())
         {
-            if (temp->format.isIndexed())
-            {
-                *temp->palette = m_palette;
-                Bitmap frame_rgba(m_frame.width, m_frame.height, canvas_format);
-                image::resolve(frame_rgba, *temp);
-                blend(area, frame_rgba);
-            }
+            *temp->palette = m_palette;
+            auto rgba = std::make_unique<Bitmap>(area.width, area.height, canvas_format);
+            image::resolve(*rgba, *temp);
+            if (m_frame.blend == Frame::SOURCE)
+                area.blit(0, 0, *rgba);
             else
-            {
-                TemporaryBitmap bitmap(area, temp->format);
-                blend(bitmap, *temp);
-
-                if (area.format != bitmap.format)
-                {
-                    area.blit(0, 0, bitmap);
-                }
-            }
-        };
-
-        if (animated)
+                blend_over<u8>(area, *rgba);
+        }
+        else if (m_frame.blend == Frame::SOURCE)
+            area.blit(0, 0, *temp);
+        else
         {
-            // Persistent RGBA canvas so indexed frame-0 opt-in still primes history.
-            if (!m_canvas)
+            TemporaryBitmap rgba(*temp, canvas_format);
+            if (bits == 16)
+                blend_over<u16>(area, rgba);
+            else
+                blend_over<u8>(area, rgba);
+        }
+
+        if (indexed_frame0)
+        {
+            for (int y = 0; y < dest.height; ++y)
             {
-                m_canvas = std::make_unique<Bitmap>(m_width, m_height, canvas_format);
-                std::memset(m_canvas->image, 0, size_t(m_canvas->stride) * size_t(m_canvas->height));
+                std::memset(dest.address<u8>(0, y), 0, size_t(dest.width));
             }
 
-            Surface canvas_area(*m_canvas, int(m_frame.xoffset), int(m_frame.yoffset),
-                int(m_frame.width), int(m_frame.height));
-            composite_frame(canvas_area);
-
-            if (indexed_frame0)
+            for (int y = 0; y < temp->height; ++y)
             {
-                for (int y = 0; y < dest.height; ++y)
+                const int dy = int(m_frame.yoffset) + y;
+                if (dy < 0 || dy >= dest.height)
                 {
-                    std::memset(dest.address<u8>(0, y), 0, size_t(dest.width));
+                    continue;
                 }
 
-                for (int y = 0; y < temp->height; ++y)
+                const u8* src = temp->address<u8>(0, y);
+                u8* dst = dest.address<u8>(0, dy);
+
+                for (int x = 0; x < temp->width; ++x)
                 {
-                    const int dy = int(m_frame.yoffset) + y;
-                    if (dy < 0 || dy >= dest.height)
+                    const int dx = int(m_frame.xoffset) + x;
+                    if (dx < 0 || dx >= dest.width)
                     {
                         continue;
                     }
 
-                    const u8* src = temp->address<u8>(0, y);
-                    u8* dst = dest.address<u8>(0, dy);
-
-                    for (int x = 0; x < temp->width; ++x)
+                    const u8 sample = src[x];
+                    if (m_palette[sample].a == 0)
                     {
-                        const int dx = int(m_frame.xoffset) + x;
-                        if (dx < 0 || dx >= dest.width)
-                        {
-                            continue;
-                        }
-
-                        const u8 sample = src[x];
-                        if (m_palette[sample].a == 0)
-                        {
-                            continue;
-                        }
-
-                        dst[dx] = sample;
+                        continue;
                     }
-                }
 
-                *dest.palette = m_palette;
-                status.direct = true;
+                    dst[dx] = sample;
+                }
             }
-            else
-            {
-                DecodeTargetBitmap publish(dest, m_width, m_height, canvas_format);
-                static_cast<Surface&>(publish).blit(0, 0, *m_canvas);
-                publish.resolve();
-                status.direct = publish.isDirect();
-            }
+
+            *dest.palette = m_palette;
+            status.direct = true;
         }
         else
         {
-            // Degenerate single-frame APNG: composite directly into dest.
-            Surface area(dest, int(m_frame.xoffset), int(m_frame.yoffset),
-                int(m_frame.width), int(m_frame.height));
-            composite_frame(area);
-
-            if (dest.format.isIndexed() && dest.palette)
-            {
-                *dest.palette = m_palette;
-            }
-
-            status.direct = false;
+            DecodeTargetBitmap publish(dest, m_width, m_height, canvas_format);
+            static_cast<Surface&>(publish).blit(0, 0, *m_canvas);
+            publish.resolve();
+            status.direct = publish.isDirect();
         }
 
+        // The caller owns a copy of the displayed frame. Prepare the private
+        // canvas for the next decode, touching only this frame's rectangle.
+        if (previous)
+            area.blit(0, 0, *previous);
+        else if (m_frame.dispose != Frame::NONE)
+        {
+            for (int y = 0; y < area.height; ++y)
+                std::memset(area.address(0, y), 0, size_t(area.width) * canvas_format.bytes());
+        }
+
+        status.frame_delay_numerator = m_frame.delay_num;
+        status.frame_delay_denominator = m_frame.delay_den ? m_frame.delay_den : 100;
         status.current_frame_index = int(m_current_frame_index);
         status.next_frame_index = int(m_next_frame_index);
 
@@ -4791,6 +4698,7 @@ namespace mango::image
     void registerImageCodecPNG()
     {
         registerImageDecoder(createInterface, ".png");
+        registerImageDecoder(createInterface, ".apng");
         registerImageEncoder(imageEncode, ".png",
             ImageEncoderCapability::INDEXED |
             ImageEncoderCapability::UNORM16 |

@@ -31,6 +31,7 @@ set(MANGO_TESTS
     core_string
     core_checksum
     core_commandline
+    apng_test
     image_inspect_test
     jpeg_marker_test
 )
