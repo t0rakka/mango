@@ -145,8 +145,44 @@ namespace
         return true;
     }
 
+    bool test_ktx_luminance()
+    {
+        // KTX 1, two one-pixel rows padded to four bytes each.
+        u8 file[] =
+        {
+            0xab, 0x4b, 0x54, 0x58, 0x20, 0x31, 0x31, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a,
+            1, 2, 3, 4, 1, 0x14, 0, 0, 1, 0, 0, 0,
+            9, 0x19, 0, 0, 0x40, 0x80, 0, 0, 9, 0x19, 0, 0,
+            1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0,
+            8, 0, 0, 0, 37, 91, 0, 0, 203, 15, 0, 0
+        };
+        for (u32 internal : { 0x8040u, 0x1909u, 0x190au })
+        {
+            const bool alpha = internal == 0x190a;
+            file[24] = file[32] = alpha ? 10 : 9;
+            littleEndian::ustore32(file + 28, internal);
+            ImageDecoder decoder(ConstMemory(file, sizeof(file)), ".ktx");
+            const auto header = decoder.header();
+            CHECK(header && header.format.isLuminance());
+            CHECK(header.format.bits == (alpha ? 16 : 8));
+            CHECK(decoder.inspect().alpha == alpha);
+            Bitmap bitmap(1, 2, Format(32, Format::UNORM, Format::RGBA, 8, 8, 8, 8));
+            CHECK(decoder.decode(bitmap));
+            for (int y = 0; y < 2; ++y)
+            {
+                const u8* pixel = bitmap.address(0, y);
+                CHECK(pixel[0] == file[68 + 4 * y]);
+                CHECK(pixel[1] == pixel[0] && pixel[2] == pixel[0]);
+                CHECK(pixel[3] == (alpha ? file[69 + 4 * y] : 255));
+            }
+        }
+        return true;
+    }
+
     const Case cases[] =
     {
+        { "ktx_luminance", test_ktx_luminance },
         { "png_indexed_header_and_inspect", test_png_indexed_header_and_inspect },
         { "bmp_indexed_header_and_inspect", test_bmp_indexed_header_and_inspect },
         { "gif_encode_roundtrip_palette", test_gif_encode_roundtrip_palette },

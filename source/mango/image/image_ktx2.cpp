@@ -1717,11 +1717,13 @@ namespace
                         for (int i = 0; i < 4 && value + i < entry_end; ++i)
                             swizzle[i] = char(value[i]);
 
+                        header.block_transform |= std::memcmp(swizzle, "rgba", 4) != 0;
                         std::memcpy(m_swizzle, swizzle, 4);
                         if (!applyKtxSwizzleToFormat(header.format, swizzle))
                             m_swizzle_runtime = true;
                     }
 
+                    header.block_transform |= m_orientation_x || m_orientation_y || m_orientation_z;
                     printLine(Print::Debug, "  {}", key);
 
                     p = entry_end;

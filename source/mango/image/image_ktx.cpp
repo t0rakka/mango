@@ -58,6 +58,8 @@ namespace
         KTX_RG                            = 0x8227,
         KTX_RGB                           = 0x1907,
         KTX_RGBA                          = 0x1908,
+        KTX_LUMINANCE                     = 0x1909,
+        KTX_LUMINANCE_ALPHA               = 0x190a,
         KTX_BGR                           = 0x80E0,
         KTX_BGRA                          = 0x80E1,
         //KTX_ABGR_EXT                      = 0x8000,
@@ -309,6 +311,11 @@ namespace
 
         switch (glformat)
         {
+            case KTX_LUMINANCE:
+            case KTX_LUMINANCE_ALPHA:
+                type = Format::UNORM;
+                components = glformat == KTX_LUMINANCE ? 1 : 2;
+                break;
             case KTX_RED:
                 type = Format::UNORM;
                 order = Format::R;
@@ -519,7 +526,15 @@ namespace
                 return true;
         }
 
-        if (valid)
+        if (!valid || !size)
+            return false;
+
+        if (glformat == KTX_LUMINANCE || glformat == KTX_LUMINANCE_ALPHA)
+        {
+            // Both sized and unsized internal formats use the same pixel layout.
+            format = LuminanceFormat(components * size, type, size, components == 2 ? size : 0);
+        }
+        else
         {
             int bits = components * size;
             int s[4] = { 0 };
@@ -530,7 +545,7 @@ namespace
             format = Format(bits, type, order, s[0], s[1], s[2], s[3]);
         }
 
-        return valid;
+        return true;
     }
 
     // ----------------------------------------------------------------------------
@@ -850,6 +865,12 @@ namespace
 
                 // KTX format stores data with GL_UNPACK_ALIGNMENT of 4
                 stride = (stride + 3) & ~3;
+
+                if (!data.address || stride > data.size / size_t(height))
+                {
+                    status.setError("[ImageDecoder.KTX] Truncated image data.");
+                    return status;
+                }
 
                 Surface source(width, height, format, stride, data.address);
                 dest.blit(0, 0, source);

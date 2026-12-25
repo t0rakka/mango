@@ -624,6 +624,44 @@ namespace
 
 #endif
 
+    bool test_lzma_levels()
+    {
+        // A repeat outside the fastest dictionary must be reachable at level 6.
+        constexpr size_t distance = 192 * 1024;
+        Buffer input(distance * 2);
+        u32 seed = 42;
+        for (size_t i = 0; i < distance; ++i)
+        {
+            seed = seed * 1664525u + 1013904223u;
+            input.data()[i] = input.data()[i + distance] = u8(seed >> 24);
+        }
+
+        // MANGO_ENABLE_LZMA is private to mango-core.
+        for (const auto& codec : getCompressors())
+        {
+            if (codec.method != Compressor::LZMA && codec.method != Compressor::LZMA2)
+                continue;
+            Buffer encoded(codec.bound(input.size()));
+            Buffer output(input.size());
+            size_t fast = 0;
+            for (int level : { -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 })
+            {
+                auto result = codec.compress(encoded, input, level);
+                CHECK(result.success);
+                auto decoded = codec.decompress(output, Memory(encoded, result.size));
+                CHECK(decoded.success && decoded.size == input.size());
+                CHECK(mem_equal(input, output));
+                if (level == -1)
+                    fast = result.size;
+                if (level == 0)
+                    CHECK(result.size == fast);
+                if (level >= 6)
+                    CHECK(result.size < fast * 3 / 4);
+            }
+        }
+        return true;
+    }
+
     const Case g_cases [] =
     {
         { "nocompress roundtrip", test_nocompress_roundtrip },
@@ -639,6 +677,7 @@ namespace
 #if defined(MANGO_ENABLE_LIBDEFLATE)
         { "deflate roundtrip", test_deflate_roundtrip },
 #endif
+        { "lzma and lzma2 levels", test_lzma_levels },
         { "lzav roundtrip", test_lzav_roundtrip },
 #if defined(MANGO_ENABLE_ZSTD)
         { "get compressor by name", test_get_compressor_by_name },

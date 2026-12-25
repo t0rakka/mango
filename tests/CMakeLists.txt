@@ -109,5 +109,8 @@ list(LENGTH MANGO_TESTS _mango_tests_count)
 message("    Added ${_mango_tests_count} tests.")
 
 if (TARGET vulkan_compress)
+    if (IMAGE_FORMAT_KTX2)
+        target_compile_definitions(vulkan_compress PRIVATE MANGO_KTX2_DATA="${CMAKE_CURRENT_SOURCE_DIR}/../examples/vulkan/data/ktx2/")
+    endif ()
     set_tests_properties(vulkan_compress PROPERTIES SKIP_RETURN_CODE 77)
 endif ()

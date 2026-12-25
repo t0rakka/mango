@@ -75,6 +75,7 @@ namespace mango::image
         bool    premultiplied = false; // alpha is premultiplied
         bool    linear = false; // linear colorspace (non-linear is sRGB); mirrors color.isLinear()
         bool    alpha = false; // encoded stream carries alpha/transparency (not decode padding)
+        bool    block_transform = false; // raw blocks require orientation or channel conversion
         int     palette = 0; // palette color count (0 = no palette)
 
         // Color space signalling (primaries, transfer function, exact chromaticities).

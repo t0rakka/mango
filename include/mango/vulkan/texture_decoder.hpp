@@ -67,10 +67,13 @@ namespace mango::vulkan
     //
     // Decodes any image format mango can read into a sampled VkImage.
     //
-    // decode() parses the header, creates the VkImage and returns it right away;
-    // the pixels land asynchronously. Baseline/extended Huffman JPEG decodes with
-    // Vulkan compute; everything else decodes on the CPU (ImageDecoder) and is
-    // uploaded with a copy. A JPEG that does not fit maxImageDimension2D stays on
+    // decode() returns the planned format. The callback delivers the image and
+    // its actual format after any fallback. Sampleable blocks upload directly.
+    // BC, ETC/EAC and 2D ASTC use compute when sampling is unavailable or
+    // generated mipmaps need a writable base. Basis LDR and HDR transcode to
+    // BC7 and BC6H respectively. ImageDecoder handles unsupported paths,
+    // orientation and swizzle transforms, and colour conversion on the CPU.
+    // A JPEG that does not fit maxImageDimension2D stays on
     // the compute path and is decoded with a 4x4, 2x2, or DC-only iDCT (one half,
     // quarter, or eighth the frame). TextureInfo width and height are that
     // decoded size. Anything else too large is downscaled on the CPU.
@@ -109,8 +112,9 @@ namespace mango::vulkan
     enum class TextureDecodePath
     {
         None,       // header failed: no image
-        Compute,    // JPEG entropy + IDCT + colour on Vulkan compute
+        Compute,    // JPEG or block decompression on Vulkan compute
         Cpu,        // ImageDecoder + staging upload
+        Upload,     // compressed blocks copied directly to a sampled image
     };
 
     struct TextureInfo
@@ -135,8 +139,8 @@ namespace mango::vulkan
     struct TextureReport
     {
         TextureDecodePath path = TextureDecodePath::None;
-        std::string decoder;            // "jpeg-compute", "cpu"
-        std::string fallback_reason;    // why a JPEG did not take the compute path
+        std::string decoder;            // "jpeg-compute", "block-compute", "block-upload", "cpu"
+        std::string fallback_reason;    // reason for taking a fallback path
         std::string source_format;      // e.g. "JPEG Baseline DCT 4:2:0", "RGBA16F"
 
         bool downscaled = false;
@@ -152,7 +156,7 @@ namespace mango::vulkan
 
         double header_ms = 0.0;         // decode(): header parse and colour plan
         double image_ms = 0.0;          // decode(): VkImage creation
-        double prepare_ms = 0.0;        // compute: classify + entropy extract + host tables
+        double prepare_ms = 0.0;        // JPEG preparation or block extraction/transcoding
         double decode_ms = 0.0;         // cpu: ImageDecoder::decode
         double convert_ms = 0.0;        // cpu: linearize()
         double downscale_ms = 0.0;      // cpu: downscale
@@ -191,6 +195,13 @@ namespace mango::vulkan
         size_t staging_bytes = 0;       // host-visible bytes used for the upload
         size_t staging_reserved_bytes = 0;  // compute: staging arena size after this prepare
         size_t image_bytes = 0;         // VkImage memory requirement
+
+        // image::TextureCompression of the source blocks (or Basis transcode
+        // target). Zero for ordinary pixels. block_format describes the blocks
+        // staged for the GPU, and stays undefined for CPU-expanded pixels.
+        // Upload samples them directly. Compute and Cpu sample decoded pixels.
+        u32 block_compression = 0;
+        VkFormat block_format = VK_FORMAT_UNDEFINED;
     };
 
     struct TextureResult
@@ -215,7 +226,7 @@ namespace mango::vulkan
         // JPEGs below this pixel count decode on the CPU, where they are already fast.
         u64 compute_min_pixels = 1024 * 1024;
 
-        // Set false to force every file through the CPU path.
+        // Disable compute shaders. Native block uploads remain available.
         bool compute = true;
 
         // Compute shader variants compile in the background. By default a JPEG
@@ -224,14 +235,14 @@ namespace mango::vulkan
         // Set true to wait instead, e.g. for benchmarking the compute path.
         bool wait_for_pipelines = false;
 
-        // Compute decodes recorded but not yet retired. Each owns a slot of device
+        // JPEG compute decodes recorded but not yet retired. Each owns a slot of device
         // buffers sized to the largest JPEG it has decoded (132 bytes per 8x8
         // block, roughly 75 MB for a 24 MP 4:2:0 frame). Default 6 matches the
         // throughput sweet spot on high-end GPUs (jpegbench / RTX 4090); beyond
         // that READY grows with little wall-time gain.
         int max_inflight_compute = 6;
 
-        // Concurrent CPU decodes. Each one is multithreaded internally.
+        // Concurrent CPU decodes and compressed block preparation jobs.
         int max_concurrent_cpu = 2;
 
         // Host threads that classify JPEGs and run compute prepare() (entropy
@@ -239,7 +250,7 @@ namespace mango::vulkan
         // fed when max_inflight_compute is 6; set 1 to serialise prepare.
         int prepare_workers = 4;
 
-        // Host-visible upload memory for compute decodes. initial_chunk is
+        // Host-visible upload memory for JPEG compute decodes. initial_chunk is
         // reserved in the background at construction; the arena then stays
         // allocated until the decoder is destroyed or trimStaging(). At the
         // limit, preparation waits for retired decodes instead of growing.

@@ -211,6 +211,9 @@ namespace mango::vulkan
         vkGetPhysicalDeviceFeatures(m_physicalDevice, &supportedFeatures);
 
         VkPhysicalDeviceFeatures deviceFeatures {};
+        deviceFeatures.textureCompressionBC = supportedFeatures.textureCompressionBC;
+        deviceFeatures.textureCompressionETC2 = supportedFeatures.textureCompressionETC2;
+        deviceFeatures.textureCompressionASTC_LDR = supportedFeatures.textureCompressionASTC_LDR;
         if (supportedFeatures.shaderStorageImageReadWithoutFormat)
         {
             deviceFeatures.shaderStorageImageReadWithoutFormat = VK_TRUE;
@@ -228,16 +231,16 @@ namespace mango::vulkan
         {
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
         };
-        VkPhysicalDeviceDescriptorIndexingFeatures supportedIndexing
+        VkPhysicalDeviceVulkan13Features supported13
         {
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES,
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
             .pNext = &supported12,
         };
 
         VkPhysicalDeviceFeatures2 supportedFeatures2
         {
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
-            .pNext = &supportedIndexing,
+            .pNext = &supported13,
         };
 
         vkGetPhysicalDeviceFeatures2(m_physicalDevice, &supportedFeatures2);
@@ -248,7 +251,7 @@ namespace mango::vulkan
         {
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
             .descriptorBindingStorageBufferUpdateAfterBind =
-                supportedIndexing.descriptorBindingStorageBufferUpdateAfterBind,
+                supported12.descriptorBindingStorageBufferUpdateAfterBind,
             .timelineSemaphore = VK_TRUE,
             .bufferDeviceAddress = supported12.bufferDeviceAddress,
         };
@@ -257,6 +260,7 @@ namespace mango::vulkan
         {
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
             .pNext = &features12,
+            .textureCompressionASTC_HDR = supported13.textureCompressionASTC_HDR,
             .dynamicRendering = VK_TRUE,
         };
 

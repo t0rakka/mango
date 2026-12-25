@@ -126,7 +126,7 @@ namespace
                 const u32 modifierSgn = getBits(src, pixelNdx + 16, 1);
                 const int modifier	  = modifierTable[modifierNdx][tableNdx] ^ (0 - modifierSgn);
 
-                int32x4 c = clamp(base[subBlock] + modifier, 0, 255);
+                int32x4 c = clamp(base[subBlock] + int32x4(modifier, modifier, modifier, 0), 0, 255);
                 dest[x] = c.pack();
             }
         }
@@ -265,7 +265,7 @@ namespace
                         else
                             modifier = modifierTable[tableNdx][modifierNdx];
 
-                        int32x4 c = clamp(base[subBlock] + modifier, 0, 255);
+                        int32x4 c = clamp(base[subBlock] + int32x4(modifier, modifier, modifier, 0), 0, 255);
                         dest[x] = c.pack();
                     }
                 }

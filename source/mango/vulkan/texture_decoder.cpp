@@ -29,6 +29,7 @@
 #include <mango/vulkan/vulkan_api.hpp>
 
 #include "jpeg_compute.hpp"
+#include "decompress/block_compute.hpp"
 #include "queue_submitter.hpp"
 
 namespace mango::vulkan
@@ -519,7 +520,8 @@ struct TextureDecoder::Impl
     enum class Path
     {
         Cpu,
-        Compute,
+        JpegCompute,
+        Blocks,
     };
 
     struct Job
@@ -552,12 +554,17 @@ struct TextureDecoder::Impl
 
         Path path = Path::Cpu;
 
-        // CPU path
+        detail::BlockPlan blocks;
+        TextureInfo cpu_info;
+        VkPipeline pipeline = VK_NULL_HANDLE;
+        VkDescriptorPool pool = VK_NULL_HANDLE;
+
+        // CPU pixels or compressed blocks
         BufferAllocation staging;
         u32 staging_bytes_per_pixel = 0;
         std::future<void> future;
 
-        // compute path
+        // JPEG compute path
         std::unique_ptr<detail::JpegComputeJob> compute;
         VkImageView storage_view = VK_NULL_HANDLE;
 
@@ -572,6 +579,8 @@ struct TextureDecoder::Impl
 
     using JobPtr = std::shared_ptr<Job>;
 
+    std::unique_ptr<detail::BlockCompute> m_blocks;
+    u32 m_max_storage_range = 0;
     VkPhysicalDevice m_physical_device;
     VkDevice m_device;
     bool m_graphics = false;
@@ -638,6 +647,12 @@ struct TextureDecoder::Impl
         std::vector<VkQueueFamilyProperties> families(family_count);
         vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, &family_count, families.data());
         m_graphics = family < family_count && (families[family].queueFlags & VK_QUEUE_GRAPHICS_BIT);
+
+        if (config.compute && family < family_count && (families[family].queueFlags & VK_QUEUE_COMPUTE_BIT))
+        {
+            m_blocks = std::make_unique<detail::BlockCompute>(device);
+            m_max_storage_range = props.limits.maxStorageBufferRange;
+        }
 
         VkCommandPoolCreateInfo pool_info =
         {
@@ -876,7 +891,15 @@ struct TextureDecoder::Impl
         }
         report.color_transform = plan.convert;
         report.color_source = colorSourceName(header.color);
-        report.hdr = info.needs_tonemap;
+        // Source metadata is independent of the output format. Linear LDR
+        // textures and signed channel data can also use float working images.
+        if (header.compression && (header.compression & 0xff) != TextureCompression::PACKED)
+            report.block_compression = header.compression;
+        report.hdr = header.color.transfer == TransferFunction::PQ ||
+            header.color.transfer == TransferFunction::HLG ||
+            (header.supercompression & image::SUPERCOMPRESS_BASISU_UASTC_HDR) ||
+            (report.block_compression ? (report.block_compression & TextureCompression::FLOAT) != 0
+                                      : header.format.isFloat());
 
         // A JPEG decoded to float carries a gain map the CPU decoder applies.
         report.ultrahdr = job->jpeg && header.format.isFloat();
@@ -900,19 +923,23 @@ struct TextureDecoder::Impl
             info.storage = job->compute_reason.empty();
         }
 
+        if (!job->jpeg)
+            planBlocks(*job);
         report.header_ms = elapsedMs(t0);
 
         // Estimate only — the VkImage is allocated in ensureImage() at record/submit
         // time. Allocating here pinned ~1 GB per job for every prepare/CPU-wait entry
         // and blew past any client memory budget on 16k folders.
-        const size_t bpp = plan.format == VK_FORMAT_R16G16B16A16_SFLOAT ? 8u
-            : plan.format == VK_FORMAT_R32G32B32A32_SFLOAT ? 16u : 4u;
-        report.image_bytes = size_t(info.width) * size_t(info.height) * bpp;
+        const size_t bpp = info.format == VK_FORMAT_R16G16B16A16_SFLOAT ? 8u
+            : info.format == VK_FORMAT_R32G32B32A32_SFLOAT ? 16u : 4u;
+        report.image_bytes = job->blocks.bytes && job->blocks.native()
+            ? job->blocks.bytes : size_t(info.width) * size_t(info.height) * bpp;
 
         {
             std::lock_guard lock(m_mutex);
             job->handle = ++m_next_handle;
             m_jobs[job->handle] = job;
+            texture.info = info;
 
             if (job->jpeg)
             {
@@ -928,8 +955,129 @@ struct TextureDecoder::Impl
 
         // image stays empty until Ready/Failed; clients must use the callback.
         texture.handle = job->handle;
-        texture.info = info;
         return texture;
+    }
+
+    // Pick the transport format independently of the device. Basis exposes
+    // unorm transcode targets even when its transfer function is sRGB.
+    void planBlocks(Job& job)
+    {
+        const auto& header = job.header;
+        if (job.downscale || header.block_transform || job.report.icc_present ||
+            (header.color.primaries != ColorPrimaries::BT709 && header.color.primaries != ColorPrimaries::Unspecified) ||
+            (header.color.transfer != TransferFunction::Linear && header.color.transfer != TransferFunction::sRGB &&
+             header.color.transfer != TransferFunction::Unspecified) || header.color.gamma != 0)
+            return;
+
+        u32 compression = header.compression;
+        if (header.supercompression & image::SUPERCOMPRESS_BASISU_UASTC_HDR)
+            compression = TextureCompression::BC6H_UF16;
+        else if (header.supercompression & (image::SUPERCOMPRESS_BASISU_ETC1S | image::SUPERCOMPRESS_BASISU_UASTC))
+            compression = TextureCompression::BC7_UNORM;
+        if (!compression)
+            return;
+
+        TextureCompression tc(compression);
+        VkFormat source = VkFormat(tc.vulkan);
+        if (compression == TextureCompression::ETC1_RGB)
+            source = VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK;
+        if (compression == TextureCompression::BC7_UNORM && !header.compression && !header.linear)
+            source = VK_FORMAT_BC7_SRGB_BLOCK;
+        const bool astc_hdr = source >= VK_FORMAT_ASTC_4x4_SFLOAT_BLOCK && source <= VK_FORMAT_ASTC_12x12_SFLOAT_BLOCK;
+        if (!astc_hdr && (source < VK_FORMAT_BC1_RGB_UNORM_BLOCK || source > VK_FORMAT_ASTC_12x12_SRGB_BLOCK))
+            return;
+
+        auto& info = job.info;
+        const size_t bytes = size_t(tc.getBlocksX(header.width)) * tc.getBlocksY(header.height) * tc.bytes;
+        const bool srgb = !tc.isLinear() || source == VK_FORMAT_BC7_SRGB_BLOCK;
+        const bool hdr = astc_hdr || source == VK_FORMAT_BC6H_UFLOAT_BLOCK || source == VK_FORMAT_BC6H_SFLOAT_BLOCK;
+        VkFormat output = source;
+        VkImageFormatProperties props;
+        const auto usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        if (job.mipmaps != TextureMipmapMode::None ||
+            vkGetPhysicalDeviceImageFormatProperties(m_physical_device, source, VK_IMAGE_TYPE_2D,
+                VK_IMAGE_TILING_OPTIMAL, usage, 0, &props) != VK_SUCCESS ||
+            props.maxExtent.width < info.width || props.maxExtent.height < info.height)
+        {
+            if (!m_blocks || bytes > m_max_storage_range)
+                return;
+            const bool fp = hdr || (source >= VK_FORMAT_BC4_UNORM_BLOCK && source <= VK_FORMAT_BC5_SNORM_BLOCK)
+                || (source >= VK_FORMAT_EAC_R11_UNORM_BLOCK && source <= VK_FORMAT_EAC_R11G11_SNORM_BLOCK);
+            output = fp ? VK_FORMAT_R16G16B16A16_SFLOAT :
+                srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+            const VkFormat storage = fp ? output : VK_FORMAT_R8G8B8A8_UNORM;
+            if (vkGetPhysicalDeviceImageFormatProperties(m_physical_device, storage, VK_IMAGE_TYPE_2D,
+                    VK_IMAGE_TILING_OPTIMAL, usage | VK_IMAGE_USAGE_STORAGE_BIT, 0, &props) != VK_SUCCESS ||
+                (job.mipmaps == TextureMipmapMode::Clamp && !textureFormatCanBlit(m_physical_device, storage)) ||
+                (job.mipmaps == TextureMipmapMode::Tile && !textureFormatCanDraw(m_physical_device, storage)))
+                return;
+        }
+
+        job.cpu_info = info;
+        job.blocks = { compression, source, output, bytes };
+        info.format = output;
+        info.image_format = output == VK_FORMAT_R8G8B8A8_SRGB ? VK_FORMAT_R8G8B8A8_UNORM : output;
+        info.storage = !job.blocks.native();
+        info.linear = !srgb;
+        info.needs_tonemap = hdr;
+        job.report.color_transform = false;
+    }
+
+    void fallbackBlocks(Job& job)
+    {
+        job.info = job.cpu_info;
+        job.blocks = {};
+        job.pipeline = VK_NULL_HANDLE;
+        job.report.color_transform = job.plan.convert;
+        job.report.fallback_reason = job.error.empty() ? "block upload unavailable" : job.error;
+        job.error.clear();
+    }
+
+    enum class StageResult { Ready, Fallback, Failed };
+
+    StageResult stageBlocks(Job& job)
+    {
+        auto& report = job.report;
+        const auto& blocks = job.blocks;
+        if (!blocks.native())
+        {
+            const u64 start = Time::us();
+            job.pipeline = m_blocks->prepare(blocks, job.error);
+            report.compile_ms = elapsedMs(start);
+            if (!job.pipeline)
+                return StageResult::Fallback;
+        }
+        image::ImageDecodeOptions options;
+        options.compression = blocks.compression;
+        const u64 start = Time::us();
+        ConstMemory data = job.decoder->memory(0, 0, 0, options);
+        report.prepare_ms = elapsedMs(start);
+        if (!data.address)
+            return StageResult::Fallback;
+        if (data.size < blocks.bytes)
+        {
+            job.error = "missing or truncated compressed texture level";
+            return StageResult::Failed;
+        }
+
+        const u64 t = Time::us();
+        auto usage = blocks.native() ? VK_BUFFER_USAGE_TRANSFER_SRC_BIT : VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        job.staging = m_allocator.createBuffer(blocks.bytes, usage, MemoryUsage::Upload, true);
+        if (!job.staging || !job.staging.mapped)
+        {
+            m_allocator.destroyBuffer(job.staging);
+            job.staging = {};
+            return StageResult::Fallback;
+        }
+        std::memcpy(job.staging.mapped, data.address, blocks.bytes);
+        m_allocator.flush(job.staging.allocation, 0, blocks.bytes);
+        report.staging_ms = elapsedMs(t);
+        report.staging_bytes = blocks.bytes;
+        report.peak_host_bytes = blocks.bytes;
+        job.path = Path::Blocks;
+        report.path = blocks.native() ? TextureDecodePath::Upload : TextureDecodePath::Compute;
+        report.decoder = blocks.native() ? "block-upload" : "block-compute";
+        return StageResult::Ready;
     }
 
     // Create the output VkImage on first use (GPU record or CPU upload record).
@@ -952,7 +1100,7 @@ struct TextureDecoder::Impl
         {
             .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
             .imageType = VK_IMAGE_TYPE_2D,
-            .format = job.plan.format,
+            .format = job.info.image_format,
             .extent = { job.info.width, job.info.height, 1 },
             .mipLevels = job.info.levels,
             .arrayLayers = 1,
@@ -966,20 +1114,18 @@ struct TextureDecoder::Impl
 
         // Same image for both decoders: UNORM codes, mutable sRGB view. Compute
         // also needs storage usage, which an sRGB format cannot carry.
-        if (job.plan.format == VK_FORMAT_R8G8B8A8_SRGB)
+        if (job.info.format == VK_FORMAT_R8G8B8A8_SRGB)
         {
             image_info.pNext = &format_list;
             image_info.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
-            image_info.format = VK_FORMAT_R8G8B8A8_UNORM;
             if (job.info.storage)
-            {
                 image_info.flags |= VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
-                image_info.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
-            }
-            job.info.image_format = VK_FORMAT_R8G8B8A8_UNORM;
         }
 
-        if (m_spare && job.path == Path::Compute && job.info.levels == 1 &&
+        if (job.info.storage)
+            image_info.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+
+        if (m_spare && job.path == Path::JpegCompute && job.info.levels == 1 &&
             job.info.width == m_spare_width && job.info.height == m_spare_height)
         {
             job.image = m_spare;
@@ -1053,7 +1199,7 @@ struct TextureDecoder::Impl
             prepareJpeg(*job);
             job->prepared_us = Time::us();
 
-            if (job->path == Path::Compute)
+            if (job->path == Path::JpegCompute)
             {
                 {
                     std::lock_guard lock(m_mutex);
@@ -1120,7 +1266,7 @@ struct TextureDecoder::Impl
             if (prepared)
             {
                 job.compute = std::move(compute);
-                job.path = Path::Compute;
+                job.path = Path::JpegCompute;
                 report.compile_ms = job.compute->compile_ms;
                 report.staging_bytes = job.compute->staging_bytes;
                 report.peak_host_bytes = job.compute->staging_bytes;
@@ -1190,6 +1336,29 @@ struct TextureDecoder::Impl
 
         job.path = Path::Cpu;
         TextureReport& report = job.report;
+        if (job.blocks.bytes)
+        {
+            StageResult result = StageResult::Fallback;
+            try
+            {
+                result = stageBlocks(job);
+            }
+            catch (const std::exception& e)
+            {
+                job.error = e.what();
+            }
+            if (result == StageResult::Failed)
+            {
+                finish(std::move(self), TextureStatus::Failed);
+                return;
+            }
+            if (result == StageResult::Ready)
+            {
+                readyForUpload(std::move(self));
+                return;
+            }
+            fallbackBlocks(job);
+        }
         report.path = TextureDecodePath::Cpu;
         report.decoder = "cpu";
 
@@ -1306,7 +1475,11 @@ struct TextureDecoder::Impl
         report.staging_ms = elapsedMs(t);
         report.staging_bytes = bytes;
         report.peak_host_bytes = peak;
+        readyForUpload(std::move(self));
+    }
 
+    void readyForUpload(JobPtr self)
+    {
         {
             std::lock_guard lock(m_mutex);
             m_ready.push_back(std::move(self));
@@ -1463,7 +1636,7 @@ struct TextureDecoder::Impl
         if (!ensureImage(job))
             return false;
 
-        if (job.path == Path::Compute)
+        if (job.path == Path::JpegCompute || job.pipeline)
         {
             VkImageViewUsageCreateInfo usage =
             {
@@ -1476,7 +1649,7 @@ struct TextureDecoder::Impl
                 .pNext = &usage,
                 .image = job.image.image,
                 .viewType = VK_IMAGE_VIEW_TYPE_2D,
-                .format = VK_FORMAT_R8G8B8A8_UNORM,
+                .format = job.info.image_format,
                 .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
             };
             if (vkCreateImageView(m_device, &view_info, nullptr, &job.storage_view) != VK_SUCCESS)
@@ -1500,9 +1673,18 @@ struct TextureDecoder::Impl
         };
         vkBeginCommandBuffer(job.cmd, &begin);
 
-        if (job.path == Path::Compute)
+        if (job.path == Path::JpegCompute)
         {
             if (!m_compute->record(job.cmd, *job.compute, job.image.image, job.storage_view, job.error))
+            {
+                vkEndCommandBuffer(job.cmd);
+                return false;
+            }
+        }
+        else if (job.pipeline)
+        {
+            if (!m_blocks->record(job.cmd, job.pipeline, job.blocks, job.staging.buffer,
+                    job.image.image, job.storage_view, job.info.width, job.info.height, job.pool))
             {
                 vkEndCommandBuffer(job.cmd);
                 return false;
@@ -1527,7 +1709,7 @@ struct TextureDecoder::Impl
 
     void retire(Job& job)
     {
-        if (job.path == Path::Compute && job.compute)
+        if (job.path == Path::JpegCompute && job.compute)
         {
             if (job.submitted)
                 job.report.gpu_ms = m_compute->gpuMilliseconds(*job.compute);
@@ -1556,6 +1738,11 @@ struct TextureDecoder::Impl
             job.cmd = VK_NULL_HANDLE;
         }
         job.mip_keep = {};
+        if (job.pool)
+        {
+            vkDestroyDescriptorPool(m_device, job.pool, nullptr);
+            job.pool = VK_NULL_HANDLE;
+        }
 
         if (job.fence)
         {
@@ -1570,7 +1757,7 @@ struct TextureDecoder::Impl
 
     void fire(const JobPtr& job)
     {
-        if (job->path == Path::Compute)
+        if (job->path == Path::JpegCompute)
         {
             job->report.path = TextureDecodePath::Compute;
             job->report.decoder = "jpeg-compute";
@@ -1581,6 +1768,12 @@ struct TextureDecoder::Impl
                 ? double(Time::us() - job->submit_us) / 1000.0
                 : elapsedMs(job->start_us);
         job->report.visible_ms = elapsedMs(job->start_us);
+
+        if (job->blocks.bytes && job->status == TextureStatus::Ready)
+        {
+            job->report.block_compression = job->blocks.compression;
+            job->report.block_format = job->blocks.source;
+        }
 
         TextureResult result;
         result.handle = job->handle;
@@ -1700,21 +1893,34 @@ struct TextureDecoder::Impl
                 continue;
             }
 
-            if (job->path == Path::Compute && job->compute->slot < 0 && !m_compute->acquire(*job->compute))
+            if (job->path == Path::JpegCompute && job->compute->slot < 0 && !m_compute->acquire(*job->compute))
             {
                 blocked.push_back(job);
                 continue;
             }
 
             const u64 record_start = Time::us();
-            if (job->path == Path::Compute)
+            if (job->path == Path::JpegCompute)
                 job->report.record_wait_ms = double(record_start - job->prepared_us) / 1000.0;
             if (!recordJob(*job))
             {
+                if (job->path == Path::Blocks && !job->cancelled)
+                {
+                    retire(*job);
+                    m_allocator.destroyImage(job->image);
+                    job->image = {};
+                    fallbackBlocks(*job);
+                    // The staging task takes m_mutex on exit. Join it before
+                    // replacing its future under that lock.
+                    job->future.wait();
+                    std::lock_guard lock(m_mutex);
+                    startCpuLocked(job);
+                    continue;
+                }
                 // Compute can still fail after prepare, for example when the
                 // coefficient address is unavailable. The reduced CPU decode
                 // writes the same fitted image, so the frame still completes.
-                if (job->path == Path::Compute && !job->cancelled)
+                if (job->path == Path::JpegCompute && !job->cancelled)
                 {
                     if (job->compute)
                     {
@@ -1814,7 +2020,7 @@ void TextureDecoder::recycleImage(ImageAllocation image, const TextureInfo& info
 {
     if (!image)
         return;
-    if (!info.storage || info.levels != 1 || info.image_format != VK_FORMAT_R8G8B8A8_UNORM)
+    if (!info.storage || info.format != VK_FORMAT_R8G8B8A8_SRGB || info.levels != 1 || info.image_format != VK_FORMAT_R8G8B8A8_UNORM)
     {
         m->m_allocator.destroyImage(image);
         return;
@@ -2459,6 +2665,7 @@ std::string_view getString(TextureDecodePath path)
         case TextureDecodePath::None: return "none";
         case TextureDecodePath::Compute: return "compute";
         case TextureDecodePath::Cpu: return "cpu";
+        case TextureDecodePath::Upload: return "upload";
     }
     return "?";
 }

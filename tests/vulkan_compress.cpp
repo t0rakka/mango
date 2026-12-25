@@ -2,6 +2,8 @@
     MANGO Multimedia Development Platform
     Copyright (C) 2012-2026 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
+#include <mango/core/half.hpp>
+#include <mango/filesystem/filesystem.hpp>
 #include <mango/image/image.hpp>
 #include <mango/vulkan/texture_compressor.hpp>
 #include <algorithm>
@@ -64,6 +66,7 @@ static void testJpeg(VkPhysicalDevice physical, VkDevice device, VkQueue queue, 
 
     auto first = decode(large);
     CHECK(first.report.path == TextureDecodePath::Compute && !first.report.image_reused);
+    CHECK(!first.report.block_compression && first.report.block_format == VK_FORMAT_UNDEFINED);
     decoder.recycleImage(first.image, first.info);
     auto cancelled = decode(large, true);
     CHECK(!cancelled.image);
@@ -75,11 +78,255 @@ static void testJpeg(VkPhysicalDevice physical, VkDevice device, VkQueue queue, 
     allocator.destroyImage(resized.image);
 }
 
+static std::vector<u8> readback(VkDevice device, VkQueue queue, Allocator& allocator, VkCommandPool pool,
+                                VkImage image, size_t size, const std::vector<VkBufferImageCopy>& regions)
+{
+    auto bytes = allocator.createBuffer(size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, MemoryUsage::Readback, true);
+    CHECK(bytes.mapped);
+    VkCommandBufferAllocateInfo alloc { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+        .commandPool = pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1 };
+    VkCommandBuffer cmd;
+    CHECK(vkAllocateCommandBuffers(device, &alloc, &cmd) == VK_SUCCESS);
+    VkCommandBufferBeginInfo begin { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+    CHECK(vkBeginCommandBuffer(cmd, &begin) == VK_SUCCESS);
+    VkImageMemoryBarrier barrier {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT, .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+        .oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = image, .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, u32(regions.size()), 0, 1 },
+    };
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        0, 0, nullptr, 0, nullptr, 1, &barrier);
+    vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, bytes.buffer,
+        u32(regions.size()), regions.data());
+    VkMemoryBarrier host { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT };
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+        0, 1, &host, 0, nullptr, 0, nullptr);
+    CHECK(vkEndCommandBuffer(cmd) == VK_SUCCESS);
+    VkSubmitInfo submit { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cmd };
+    CHECK(vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE) == VK_SUCCESS);
+    CHECK(vkQueueWaitIdle(queue) == VK_SUCCESS);
+    allocator.invalidate(bytes.allocation, 0, size);
+    std::vector<u8> result(size);
+    std::memcpy(result.data(), bytes.mapped, size);
+    allocator.destroyBuffer(bytes);
+    vkFreeCommandBuffers(device, pool, 1, &cmd);
+    return result;
+}
+
+// One tightly packed KTX2 level, with the payload aligned to 16 bytes.
+static std::vector<u8> makeKtx2(VkFormat format, u32 width, u32 height, const std::vector<u8>& blocks)
+{
+    const u32 header[28] =
+    {
+        0x58544bab, 0xbb303220, 0x0a1a0a0d, u32(format), 1, width, height, 0, 0, 1, 1, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 112, 0, u32(blocks.size()), 0, u32(blocks.size()), 0,
+    };
+    std::vector<u8> data(sizeof(header) + blocks.size());
+    std::memcpy(data.data(), header, sizeof(header));
+    std::memcpy(data.data() + sizeof(header), blocks.data(), blocks.size());
+    return data;
+}
+
+static void testBlocks(VkPhysicalDevice physical, VkDevice device, VkQueue queue, u32 family, Allocator& allocator,
+                       VkCommandPool pool)
+{
+    using namespace mango::image;
+    constexpr u32 w = 37, h = 13;
+    VkPhysicalDeviceFeatures supported;
+    vkGetPhysicalDeviceFeatures(physical, &supported);
+    TextureDecoder decoder(physical, device, queue, family, allocator);
+#ifdef MANGO_KTX2_DATA
+    for (const char* path : { "etc1s_red5.ktx2", "uastc_piwelflower.ktx2", "uastc_hdr_entrance.ktx2" })
+    {
+        filesystem::File file(std::string(MANGO_KTX2_DATA) + path);
+        TextureResult result;
+        auto job = decoder.decode(file, ".ktx2", [&](const TextureResult& value) { result = value; });
+        CHECK(job);
+        decoder.wait();
+        CHECK(result.status == TextureStatus::Ready);
+        CHECK(result.report.path == (supported.textureCompressionBC ? TextureDecodePath::Upload : TextureDecodePath::Compute));
+        bool hdr = std::strstr(path, "hdr") != nullptr;
+        CHECK(result.info.needs_tonemap == hdr);
+        CHECK(result.report.hdr == hdr);
+        CHECK(result.report.block_compression == (hdr ? TextureCompression::BC6H_UF16 : TextureCompression::BC7_UNORM));
+        if (supported.textureCompressionBC)
+            CHECK(hdr ? result.info.format == VK_FORMAT_BC6H_UFLOAT_BLOCK :
+              result.info.format == VK_FORMAT_BC7_SRGB_BLOCK || result.info.format == VK_FORMAT_BC7_UNORM_BLOCK);
+        allocator.destroyImage(result.image);
+    }
+#endif
+    for (VkFormat format : { VK_FORMAT_BC1_RGB_UNORM_BLOCK, VK_FORMAT_BC1_RGBA_SRGB_BLOCK,
+                             VK_FORMAT_BC2_UNORM_BLOCK, VK_FORMAT_BC3_SRGB_BLOCK, VK_FORMAT_BC4_SNORM_BLOCK,
+                             VK_FORMAT_BC4_UNORM_BLOCK, VK_FORMAT_BC5_SNORM_BLOCK, VK_FORMAT_BC5_UNORM_BLOCK,
+                             VK_FORMAT_ETC2_R8G8B8A1_UNORM_BLOCK, VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK,
+                             VK_FORMAT_BC6H_UFLOAT_BLOCK, VK_FORMAT_BC7_UNORM_BLOCK, VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK,
+                             VK_FORMAT_EAC_R11G11_UNORM_BLOCK, VK_FORMAT_EAC_R11_SNORM_BLOCK,
+                             VK_FORMAT_EAC_R11_UNORM_BLOCK, VK_FORMAT_EAC_R11G11_SNORM_BLOCK, VK_FORMAT_BC6H_SFLOAT_BLOCK,
+                             VK_FORMAT_ASTC_4x4_UNORM_BLOCK, VK_FORMAT_ASTC_6x5_SRGB_BLOCK,
+                             VK_FORMAT_ASTC_8x8_UNORM_BLOCK, VK_FORMAT_ASTC_4x4_SFLOAT_BLOCK })
+    {
+        TextureCompression tc(static_cast<mango::vulkan::TextureFormat>(format));
+        std::vector<u8> blocks(tc.getBlockBytes(w, h));
+        u32 seed = 7;
+        for (auto& byte : blocks)
+        {
+            seed = seed * 1664525u + 1013904223u;
+            byte = u8(seed >> 24);
+        }
+        if (format == VK_FORMAT_BC7_UNORM_BLOCK)
+        {
+            for (size_t j = 0; j < blocks.size() / 16; ++j)
+                blocks[j * 16] = u8((blocks[j * 16] | 1) << (j % 8));
+        }
+        if (format == VK_FORMAT_BC6H_UFLOAT_BLOCK || format == VK_FORMAT_BC6H_SFLOAT_BLOCK)
+        {
+            constexpr u8 modes[] = { 0,1,2,6,10,14,18,22,26,30,3,7,11,15 };
+            for (size_t j = 0; j < sizeof(modes); ++j)
+                blocks[j * 16] = (blocks[j * 16] & 0xe0) | modes[j];
+        }
+        if (format >= VK_FORMAT_ASTC_4x4_UNORM_BLOCK)
+        {
+            if (!tc.encodeSurface)
+                continue;
+            Bitmap src(w, h, Format(32, Format::UNORM, Format::RGBA, 8, 8, 8, 8));
+            for (u32 j = 0; j < w * h * 4; ++j)
+                src.image[j] = u8(j * 43 + j / 7);
+            CHECK(tc.compress(Memory(blocks.data(), blocks.size()), src));
+        }
+        auto file = makeKtx2(format, w, h, blocks);
+        ConstMemory data(file.data(), file.size());
+        ImageDecoder reference(data, ".ktx2");
+        if (!reference.isDecoder())
+            return;
+        if (format == VK_FORMAT_BC1_RGB_UNORM_BLOCK)
+        {
+            TextureDecoderConfig config;
+            config.compute = false;
+            TextureDecoder cpu(physical, device, queue, family, allocator, config);
+            TextureResult result;
+            auto callback = [&](const TextureResult& value) { result = value; };
+            CHECK(cpu.decode(data, ".ktx2", callback, TextureMipmapMode::Clamp));
+            cpu.wait();
+            CHECK(result.status == TextureStatus::Ready && result.report.path == TextureDecodePath::Cpu);
+            CHECK(result.report.block_compression == TextureCompression::BC1_UNORM);
+            CHECK(result.report.block_format == VK_FORMAT_UNDEFINED && !result.report.hdr);
+            allocator.destroyImage(result.image);
+            auto job = decoder.decode(data, ".ktx2", callback);
+            CHECK(job);
+            decoder.cancel(job.handle);
+            decoder.wait();
+            CHECK(result.status == TextureStatus::Cancelled && !result.image);
+
+            auto truncated = makeKtx2(format, w, h, std::vector<u8>(blocks.size() - 1));
+            CHECK(decoder.decode(ConstMemory(truncated.data(), truncated.size()), ".ktx2", callback));
+            decoder.wait();
+            CHECK(result.status == TextureStatus::Failed && !result.image);
+        }
+        for (auto mode : { TextureMipmapMode::None, TextureMipmapMode::Clamp, TextureMipmapMode::Tile })
+        {
+            TextureResult result;
+            auto job = decoder.decode(data, ".ktx2", [&](const TextureResult& value) { result = value; }, mode);
+            if (!job) std::fprintf(stderr, "%s\n", job.error.c_str());
+            CHECK(job);
+            decoder.wait();
+            if (!result.report.fallback_reason.empty())
+                std::fprintf(stderr, "%s\n", result.report.fallback_reason.c_str());
+            CHECK(result.status == TextureStatus::Ready);
+            CHECK(result.report.staging_bytes == blocks.size());
+            CHECK(result.report.block_compression == reference.header().compression);
+            CHECK(result.report.block_format == format);
+            CHECK(result.report.hdr == bool(result.report.block_compression & TextureCompression::FLOAT));
+            VkImageView view = createTextureView(device, result.image, result.info);
+            CHECK(view);
+            vkDestroyImageView(device, view, nullptr);
+            bool native = result.report.path == TextureDecodePath::Upload;
+            CHECK(native || result.report.path == TextureDecodePath::Compute);
+            if (mode == TextureMipmapMode::None)
+            {
+                VkFormatProperties props;
+                vkGetPhysicalDeviceFormatProperties(physical, format, &props);
+                CHECK(native == bool(props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT));
+                if (native)
+                    CHECK(result.info.format == format);
+            }
+            if (mode != TextureMipmapMode::None)
+                CHECK(!native && result.info.levels == 6);
+            bool fp = result.info.image_format == VK_FORMAT_R16G16B16A16_SFLOAT;
+            size_t size = native ? blocks.size() : w * h * (fp ? 8 : 4);
+            VkBufferImageCopy region { .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+                                       .imageExtent = { w, h, 1 } };
+            auto bytes = readback(device, queue, allocator, pool, result.image.image, size, {region});
+            if (native)
+                CHECK(bytes == blocks);
+            else if (fp)
+            {
+                const bool eac = format >= VK_FORMAT_EAC_R11_UNORM_BLOCK && format <= VK_FORMAT_EAC_R11G11_SNORM_BLOCK;
+                const bool snorm = format == VK_FORMAT_EAC_R11_SNORM_BLOCK || format == VK_FORMAT_EAC_R11G11_SNORM_BLOCK;
+                const u32 channels = format <= VK_FORMAT_EAC_R11_SNORM_BLOCK ? 1 : 2;
+                Bitmap bitmap(w, h, eac ? tc.format : Format(64, Format::FLOAT16, Format::RGBA, 16, 16, 16, 16));
+                CHECK(reference.decode(bitmap));
+                for (u32 j = 0; j < w * h * 4; ++j)
+                {
+                    float cpu;
+                    if (eac)
+                    {
+                        // Compare in native R16/RG16, with Vulkan defaults for absent channels.
+                        const u8* pixel = bitmap.address(j / 4 % w, j / 4 / w);
+                        cpu = j % 4 == 3 ? 1.0f : 0.0f;
+                        if (j % 4 < channels)
+                            cpu = snorm ? reinterpret_cast<const s16*>(pixel)[j % 4] / 32767.0f
+                                        : reinterpret_cast<const u16*>(pixel)[j % 4] / 65535.0f;
+                    }
+                    else
+                    {
+                        cpu = reinterpret_cast<Half*>(bitmap.image)[j];
+                    }
+                    float gpu = reinterpret_cast<Half*>(bytes.data())[j];
+                    if (!(std::abs(cpu - gpu) <= 0.002f * std::max(1.0f, std::abs(cpu))))
+                    {
+                        std::fprintf(stderr, "format %d value %u GPU %f CPU %f\n", format, j, gpu, cpu);
+                        CHECK(false);
+                    }
+                }
+            }
+            else
+            {
+                Bitmap bitmap(w, h, Format(32, Format::UNORM, Format::RGBA, 8, 8, 8, 8));
+                CHECK(reference.decode(bitmap));
+                for (u32 j = 0; j < bytes.size(); ++j)
+                {
+                    const int cpu = bitmap.address(0, j / (w * 4))[j % (w * 4)];
+                    if (std::abs(int(bytes[j]) - cpu) > 2)
+                    {
+                        std::fprintf(stderr, "format %d byte %u GPU %u CPU %d\n", format, j, bytes[j], cpu);
+                        CHECK(false);
+                    }
+                }
+            }
+            allocator.destroyImage(result.image);
+        }
+    }
+}
+
 static void test(VkInstance instance, VkPhysicalDevice physical, VkDevice device, u32 family)
 {
     VkQueue queue;
     vkGetDeviceQueue(device, family, 0, &queue);
     Allocator allocator(instance, physical, device, VK_API_VERSION_1_3);
+    VkCommandPoolCreateInfo poolInfo { .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = family };
+    VkCommandPool pool;
+    CHECK(vkCreateCommandPool(device, &poolInfo, nullptr, &pool) == VK_SUCCESS);
+    testBlocks(physical, device, queue, family, allocator, pool);
+    VkPhysicalDeviceFeatures supported;
+    vkGetPhysicalDeviceFeatures(physical, &supported);
+    if (!supported.textureCompressionBC)
+    {
+        vkDestroyCommandPool(device, pool, nullptr);
+        return;
+    }
     testJpeg(physical, device, queue, family, allocator);
     int submissions = 0;
     TextureCompressorConfig config;
@@ -121,9 +368,6 @@ static void test(VkInstance instance, VkPhysicalDevice physical, VkDevice device
     req.pixels = nullptr;
     req.source = base.image.image;
     req.sourceView = base.view;
-    VkCommandPoolCreateInfo poolInfo { .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = family };
-    VkCommandPool pool;
-    CHECK(vkCreateCommandPool(device, &poolInfo, nullptr, &pool) == VK_SUCCESS);
     std::vector<u8> clamp;
     for (auto mode : { TextureMipmapMode::Clamp, TextureMipmapMode::Tile })
     {
@@ -153,37 +397,7 @@ static void test(VkInstance instance, VkPhysicalDevice physical, VkDevice device
             CHECK(clamp != file.blocks);
         }
 
-        // Test-only readback of the returned image, independent of Blocks.
-        auto bytes = allocator.createBuffer(size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, MemoryUsage::Readback, true);
-        CHECK(bytes.mapped);
-        VkCommandBufferAllocateInfo alloc { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-            .commandPool = pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1 };
-        VkCommandBuffer cmd;
-        CHECK(vkAllocateCommandBuffers(device, &alloc, &cmd) == VK_SUCCESS);
-        VkCommandBufferBeginInfo begin { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
-        CHECK(vkBeginCommandBuffer(cmd, &begin) == VK_SUCCESS);
-        VkImageMemoryBarrier barrier {
-            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
-            .oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-            .image = image.image.image, .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, image.levels, 0, 1 },
-        };
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-            0, 0, nullptr, 0, nullptr, 1, &barrier);
-        vkCmdCopyImageToBuffer(cmd, image.image.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, bytes.buffer,
-            image.levels, regions.data());
-        VkMemoryBarrier host { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
-            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT };
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
-            0, 1, &host, 0, nullptr, 0, nullptr);
-        CHECK(vkEndCommandBuffer(cmd) == VK_SUCCESS);
-        VkSubmitInfo submit { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cmd };
-        CHECK(vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE) == VK_SUCCESS);
-        CHECK(vkQueueWaitIdle(queue) == VK_SUCCESS);
-        allocator.invalidate(bytes.allocation, 0, size);
-        CHECK(std::memcmp(bytes.mapped, file.blocks.data(), size) == 0);
-        allocator.destroyBuffer(bytes);
+        CHECK(readback(device, queue, allocator, pool, image.image.image, size, regions) == file.blocks);
         release(image);
     }
     vkDestroyCommandPool(device, pool, nullptr);
@@ -288,7 +502,7 @@ int main()
         vkGetPhysicalDeviceProperties(physical, &props);
         VkPhysicalDeviceFeatures supported;
         vkGetPhysicalDeviceFeatures(physical, &supported);
-        if (props.apiVersion < VK_API_VERSION_1_3 || !supported.textureCompressionBC)
+        if (props.apiVersion < VK_API_VERSION_1_3)
             continue;
         vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, nullptr);
         std::vector<VkQueueFamilyProperties> families(count);
@@ -301,8 +515,14 @@ int main()
             float priority = 1;
             VkDeviceQueueCreateInfo queue { .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
                 .queueFamilyIndex = family, .queueCount = 1, .pQueuePriorities = &priority };
+            VkPhysicalDeviceVulkan13Features supported13 { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
+            VkPhysicalDeviceFeatures2 query { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &supported13 };
+            vkGetPhysicalDeviceFeatures2(physical, &query);
+            VkPhysicalDeviceVulkan12Features features12 {
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .bufferDeviceAddress = VK_TRUE };
             VkPhysicalDeviceVulkan13Features features { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
-                .dynamicRendering = VK_TRUE };
+                .pNext = &features12,
+                .textureCompressionASTC_HDR = supported13.textureCompressionASTC_HDR, .dynamicRendering = VK_TRUE };
             VkDeviceCreateInfo create { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &features,
                 .queueCreateInfoCount = 1, .pQueueCreateInfos = &queue, .pEnabledFeatures = &supported };
 #ifdef __APPLE__

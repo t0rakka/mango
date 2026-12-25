@@ -130,6 +130,9 @@ namespace mango
         CompressionStatus decompress(Memory dest, ConstMemory source);
     }
 
+    // LZMA and LZMA2: 0..10 increases match search and doubles the dictionary
+    // per level (64 KiB to 64 MiB, 4 MiB at level 6), limited by input size.
+    // Encoders use one thread so callers can parallelize independent streams.
     namespace lzma
     {
         size_t bound(size_t size);

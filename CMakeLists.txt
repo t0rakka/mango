@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.19)
 project(mango
-        VERSION 3.17.0
+        VERSION 3.17.1
         DESCRIPTION "C++ Graphics Library for the NÖRDS"
         LANGUAGES CXX C)
 
@@ -673,6 +673,7 @@ if (BUILD_VULKAN)
         ${MANGO_SOURCE_DIR}/vulkan/staging_arena.cpp
         ${MANGO_SOURCE_DIR}/vulkan/texture_compressor.cpp
         ${MANGO_SOURCE_DIR}/vulkan/texture_decoder.cpp
+        ${MANGO_SOURCE_DIR}/vulkan/decompress/block_compute.cpp
 
         ${MANGO_SOURCE_DIR}/vulkan/compress/astc_arm_compute.cpp
         ${MANGO_SOURCE_DIR}/vulkan/compress/astc_niepp_compute.cpp

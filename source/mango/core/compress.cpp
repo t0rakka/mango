@@ -772,20 +772,31 @@ namespace lzma
         return (size * 3) / 2 + 1024 * 16;
     }
 
+    static void configure(CLzmaEncProps& props, int level, size_t size)
+    {
+        level = math::clamp(level, 0, 10);
+        // Mango level 6 maps to SDK default 5. Use a predictable memory
+        // ladder instead of the SDK's large dictionaries per concurrent job.
+        props.level = level ? level - 1 : 0;
+        props.dictSize = UInt32(1) << (16 + level);
+        props.reduceSize = size;
+        props.fb = 16 + level * 8;
+        props.numThreads = 1;
+    }
+
     CompressionStatus compress(Memory dest, ConstMemory source, int level)
     {
         CLzmaEncProps props;
         LzmaEncProps_Init(&props);
 
-        level = math::clamp(level - 1, 0, 9);
+        configure(props, level, source.size);
 
-        props.level = level; // [0, 9] (default: 5)
-        props.dictSize = 2048 << level; // use (1 << N) or (3 << N). 4 KB < dictSize <= 128 MB
-        props.lc = 3; // [0, 8] (default: 3)
-        props.lp = 0; // [0, 4] (default: 0)
-        props.pb = 2; // [0, 4] (default: 2)
-        props.fb = 32; // [5, 273] (default: 32)
-        props.numThreads = 1;
+        CompressionStatus status;
+        if (dest.size < LZMA_PROPS_SIZE)
+        {
+            status.setError("[lzma] insufficient output");
+            return status;
+        }
 
         u8* start = dest.address;
 
@@ -802,8 +813,6 @@ namespace lzma
             dest.address, &dest_length, source.address, source_length,
             &props, props_output, &props_output_size, 0,
             nullptr, &g_Alloc, &g_Alloc);
-
-        CompressionStatus status;
 
         const char* error = get_error_string(result);
         if (error)
@@ -866,13 +875,29 @@ namespace lzma2
     {
         CLzma2EncProps props;
         Lzma2EncProps_Init(&props);
-        Lzma2EncProps_Normalize(&props);
+        lzma::configure(props.lzmaProps, level, source.size);
+        props.numTotalThreads = 1;
 
-        level = math::clamp(level, 0, 10);
+        CompressionStatus status;
+        if (dest.size < 1)
+        {
+            status.setError("[lzma2] insufficient output");
+            return status;
+        }
 
         CLzma2EncHandle encoder = Lzma2Enc_Create(&g_Alloc, &g_Alloc);
-
-        Lzma2Enc_SetProps(encoder, &props);
+        if (!encoder)
+        {
+            status.setError("[lzma2] memory allocation failed");
+            return status;
+        }
+        // SetProps normalizes the nested LZMA properties after level selection.
+        if (Lzma2Enc_SetProps(encoder, &props) != SZ_OK)
+        {
+            Lzma2Enc_Destroy(encoder);
+            status.setError("[lzma2] unsupported properties");
+            return status;
+        }
         Byte p = Lzma2Enc_WriteProperties(encoder);
 
         u8* start = dest.address;
@@ -893,8 +918,6 @@ namespace lzma2
             nullptr, inData, inDataSize, nullptr);
 
         Lzma2Enc_Destroy(encoder);
-
-        CompressionStatus status;
 
         const char* error = lzma::get_error_string(result);
         if (error)
