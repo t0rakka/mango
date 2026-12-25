@@ -85,6 +85,7 @@ namespace mango::vulkan
         BufferAllocation m_tables;
         BufferAllocation m_scratch[7] {};
         VkDeviceSize m_tables_bytes = 0;
+        VkDeviceSize m_max_storage_range = 0; // VkPhysicalDeviceLimits::maxStorageBufferRange
         SizePipe m_sizes[kSizeCount];
         bool m_ready = false;
 
