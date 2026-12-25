@@ -5154,6 +5154,10 @@ static const u16 kModePercentile[28672] =
         m_pool = pool;
         m_allocator = &allocator;
 
+        VkPhysicalDeviceProperties properties {};
+        vkGetPhysicalDeviceProperties(physical, &properties);
+        m_max_storage_range = properties.limits.maxStorageBufferRange;
+
         std::vector<u32> tables = buildTables(error);
         if (tables.empty())
         {
@@ -5304,7 +5308,9 @@ static const u16 kModePercentile[28672] =
         const u64 perBlock = recBytes + partialBytes + ntop * 4 + ntop * 32;
         const u32 totalBlocks = blocksX * blocksY;
         // Refine dispatches ntop invocations per block in one dimension (65535 workgroups max).
-        const u64 maxChunk = std::min<u64>(kChunkBytes / perBlock, 65535ull * 64 / ntop) / 64 * 64;
+        // No scratch buffer of a chunk is larger than maxStorageBufferRange.
+        const u64 largestPerBlock = std::max<u64>({ recBytes, partialBytes, u64(ntop) * 32 });
+        const u64 maxChunk = std::min<u64>({ kChunkBytes / perBlock, m_max_storage_range / largestPerBlock, 65535ull * 64 / ntop }) / 64 * 64;
         const u32 chunk = u32(std::clamp<u64>(maxChunk, 64, (totalBlocks + 63) / 64 * 64));
 
         // Levels are recorded largest first. Reuse the chunk workspace after
