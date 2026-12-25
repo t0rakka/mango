@@ -454,6 +454,65 @@ namespace mango::filesystem::hbs
             });
         }
 
+        struct ReadTaskScope
+        {
+            ReadObserver& observer;
+            size_t block;
+
+            ReadTaskScope(ReadObserver& observer, size_t block)
+                : observer(observer)
+                , block(block)
+            {
+                observer.onTaskBegin(block);
+            }
+
+            ~ReadTaskScope()
+            {
+                observer.onTaskEnd(block);
+            }
+        };
+
+        // Logical order may differ from physical write order. Reuse block
+        // checksums and read only the header and padding from the mapping.
+        bool payloadMatches(const Archive& archive, const std::vector<u32>* actual,
+                            ReadObserver& observer)
+        {
+            std::vector<size_t> ordered;
+            ordered.reserve(archive.blocks.size());
+            for (size_t i = 0; i < archive.blocks.size(); ++i)
+                if (archive.blocks[i].compressed)
+                    ordered.push_back(i);
+            std::sort(ordered.begin(), ordered.end(), [&](size_t a, size_t b)
+            {
+                return archive.blocks[a].offset < archive.blocks[b].offset;
+            });
+
+            u32 crc = 0;
+            u64 offset = 0;
+            auto gap = [&](u64 end)
+            {
+                if (end < offset)
+                    MANGO_EXCEPTION("[hbs] Overlapping blocks.");
+                while (offset < end)
+                {
+                    if (observer.isCancelled())
+                        MANGO_EXCEPTION("Cancelled.");
+                    const u64 bytes = std::min(write_chunk_size, end - offset);
+                    crc = checksum(crc, archive.memory.address + offset, bytes);
+                    offset += bytes;
+                }
+            };
+            for (size_t i : ordered)
+            {
+                const auto& block = archive.blocks[i];
+                gap(block.offset);
+                crc = crc32c_combine(crc, actual ? (*actual)[i] : block.checksum, size_t(block.compressed));
+                offset += block.compressed;
+            }
+            gap(archive.memory.size - archive.index_bytes);
+            return crc == archive.payload_crc;
+        }
+
         class Reader
         {
         protected:
@@ -470,24 +529,6 @@ namespace mango::filesystem::hbs
                 std::mutex mutex;
                 std::unique_ptr<OutputFileStream> output;
                 size_t segments_left = 0;
-            };
-
-            struct TaskScope
-            {
-                ReadObserver& observer;
-                size_t block;
-
-                TaskScope(ReadObserver& observer, size_t block)
-                    : observer(observer)
-                    , block(block)
-                {
-                    observer.onTaskBegin(block);
-                }
-
-                ~TaskScope()
-                {
-                    observer.onTaskEnd(block);
-                }
             };
 
             const Archive& m_archive;
@@ -561,7 +602,7 @@ namespace mango::filesystem::hbs
 
             void task(size_t index)
             {
-                TaskScope scope(m_observer, index);
+                ReadTaskScope scope(m_observer, index);
 
                 const Block& block = m_archive.blocks[index];
                 ConstMemory memory(m_archive.memory.address + block.offset, size_t(block.compressed));
@@ -644,37 +685,6 @@ namespace mango::filesystem::hbs
                     if (!folder.empty() && folders.insert(folder).second)
                         createFolder(folder);
                 }
-            }
-
-            void checkPayload() const
-            {
-                // All block CRCs matched. Combine them in physical order and
-                // read only the gaps (alignment padding) and header directly.
-                std::vector<const Block*> ordered;
-                ordered.reserve(m_archive.blocks.size());
-                for (const auto& block : m_archive.blocks)
-                    if (block.compressed)
-                        ordered.push_back(&block);
-                std::sort(ordered.begin(), ordered.end(), [](const Block* a, const Block* b)
-                {
-                    return a->offset < b->offset;
-                });
-
-                u32 crc = 0;
-                u64 offset = 0;
-                for (const auto* block : ordered)
-                {
-                    if (block->offset < offset)
-                        MANGO_EXCEPTION("[hbs] Overlapping blocks.");
-                    if (block->offset > offset)
-                        crc = checksum(crc, m_archive.memory.address + offset, block->offset - offset);
-                    crc = crc32c_combine(crc, block->checksum, size_t(block->compressed));
-                    offset = block->offset + block->compressed;
-                }
-                const u64 end = m_archive.memory.size - m_archive.index_bytes;
-                crc = checksum(crc, m_archive.memory.address + offset, end - offset);
-                if (crc != m_archive.payload_crc)
-                    MANGO_EXCEPTION("[hbs] Payload checksum mismatch.");
             }
 
             void getErrors(ReadResult& result) const
@@ -783,7 +793,8 @@ namespace mango::filesystem::hbs
                 {
                     if (std::find(m_failed_blocks.begin(), m_failed_blocks.end(), 1) != m_failed_blocks.end())
                         MANGO_EXCEPTION("[hbs] Block checksum mismatch.");
-                    checkPayload();
+                    if (!payloadMatches(m_archive, nullptr, m_observer))
+                        MANGO_EXCEPTION("[hbs] Payload checksum mismatch.");
                 }
 
                 result.read_ms = Time::ms() - time0;
@@ -893,6 +904,89 @@ namespace mango::filesystem::hbs
     {
         ReadObserver default_observer;
         return Reader(archive, true, observer ? *observer : default_observer, nullptr).run();
+    }
+
+    StoredResult verifyStoredArchive(const Archive& archive, ReadObserver* observer)
+    {
+        if (!archive.supportsStoredVerification())
+            MANGO_EXCEPTION("[hbs] Stored verification requires HBS 1.1.");
+
+        ReadObserver fallback;
+        ReadObserver& target = observer ? *observer : fallback;
+        const u64 total = archive.memory.size;
+        const size_t count = archive.blocks.size();
+        struct Part
+        {
+            size_t block;
+            u64 offset;
+            size_t size;
+            u32 crc = 0;
+        };
+        // A single mapped file may be many GiB. Divide the work without
+        // changing block boundaries in the archive or allocating output buffers.
+        std::vector<Part> parts;
+        std::vector<std::atomic<size_t>> remaining(count);
+        for (size_t i = 0; i < count; ++i)
+        {
+            if (target.isCancelled())
+                MANGO_EXCEPTION("Cancelled.");
+            const auto& block = archive.blocks[i];
+            const size_t first = parts.size();
+            u64 offset = 0;
+            do
+            {
+                const size_t size = size_t(std::min(write_chunk_size, block.compressed - offset));
+                parts.push_back({ i, block.offset + offset, size });
+                offset += size;
+            }
+            while (offset < block.compressed);
+            remaining[i] = parts.size() - first;
+        }
+
+        std::atomic<bool> stop { false };
+        std::atomic<u64> done { archive.index_bytes };
+        runTasks("hbs.verifyStored", parts.size(), stop, [&](size_t index)
+        {
+            if (stop || target.isCancelled())
+                return;
+            auto& part = parts[index];
+            ReadTaskScope scope(target, part.block);
+            part.crc = checksum(0, archive.memory.address + part.offset, part.size);
+            done += part.size;
+            if (--remaining[part.block] == 0)
+                target.onBlock(part.block);
+        }, [&] { target.onUpdate(done, total); });
+
+        if (target.isCancelled())
+            MANGO_EXCEPTION("Cancelled.");
+        std::vector<u32> actual(count);
+        for (const auto& part : parts)
+            actual[part.block] = crc32c_combine(actual[part.block], part.crc, part.size);
+
+        StoredResult result;
+        result.payload_match = payloadMatches(archive, &actual, target);
+        for (size_t i = 0; i < count; ++i)
+            if (actual[i] != archive.blocks[i].checksum)
+                result.damaged_blocks.push_back(i);
+
+        if (!result.damaged_blocks.empty())
+        {
+            for (size_t i = 0; i < archive.files.size(); ++i)
+            {
+                for (const auto& segment : archive.files[i].segments)
+                {
+                    if (actual[segment.block] != archive.blocks[segment.block].checksum)
+                    {
+                        result.affected_files.push_back(i);
+                        break;
+                    }
+                }
+            }
+        }
+        if (target.isCancelled())
+            MANGO_EXCEPTION("Cancelled.");
+        target.onUpdate(total, total);
+        return result;
     }
 
     // ----------------------------------------------------------------------------

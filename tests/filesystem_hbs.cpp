@@ -433,6 +433,8 @@ namespace
         filesystem::File file("data/ziptest/test.hbs");
         const auto archive = hbs::readArchive(file);
         CHECK(archive.version == HBS_VERSION_1_0);
+        CHECK(!archive.supportsStoredVerification());
+        CHECK(contains(getError([&] { hbs::verifyStoredArchive(archive); }), "1.1"));
         CHECK(!archive.files.empty());
         CHECK(hbs::verifyArchive(archive).errors.empty());
         return true;
@@ -459,8 +461,19 @@ namespace
         CHECK(hbs::verifyArchive(archive).errors.empty());
         const size_t table = bytes.size() - size_t(archive.index_bytes);
         CHECK(crc32c(0, ConstMemory(bytes.data(), table)) == archive.payload_crc);
+        CHECK(hbs::verifyStoredArchive(archive).passed());
         auto wrong = archive;
+        for (auto& block : wrong.blocks)
+            block.method = 0xffffffff; // fast verification never calls a payload codec
+        CHECK(hbs::verifyStoredArchive(wrong).passed());
+        wrong = archive;
         wrong.payload_crc ^= 1;
+        CHECK(!hbs::verifyStoredArchive(wrong).passed());
+        struct Cancel : hbs::ReadObserver
+        {
+            bool isCancelled() const override { return true; }
+        } cancel;
+        CHECK(contains(getError([&] { hbs::verifyStoredArchive(archive, &cancel); }), "Cancelled"));
         CHECK(contains(getError([&] { hbs::verifyArchive(wrong); }), "Payload checksum"));
         for (const auto& block : archive.blocks)
         {
@@ -469,6 +482,10 @@ namespace
             {
                 bytes.data()[block.offset] ^= 1;
                 CHECK(!hbs::verifyArchive(archive).errors.empty());
+                auto fast = hbs::verifyStoredArchive(archive);
+                CHECK(!fast.passed() && !fast.payload_match);
+                CHECK(fast.damaged_blocks.size() == 1 && &archive.blocks[fast.damaged_blocks[0]] == &block);
+                CHECK(!fast.affected_files.empty());
                 bytes.data()[block.offset] ^= 1;
             }
         }
@@ -554,6 +571,7 @@ namespace
             for (const auto& block : archive.blocks)
                 payload += block.compressed;
             CHECK(observer.intermediate && observer.monotonic);
+            CHECK(hbs::verifyStoredArchive(archive).passed());
             CHECK(observer.processed == data.size() && observer.written == payload);
             const bool fused = threshold != 98;
             CHECK(archive.blocks.size() == (fused ? 1 : 3));

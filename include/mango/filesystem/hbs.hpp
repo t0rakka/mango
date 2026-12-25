@@ -151,6 +151,8 @@ namespace mango::filesystem::hbs
         u64 index_bytes = 0;
         u32 version = HBS_VERSION_1_0;
         u32 payload_crc = 0;
+
+        bool supportsStoredVerification() const { return version == HBS_VERSION_1_1; }
     };
 
     // Reads the index. Throws if it is not valid: the functions below can trust the archive.
@@ -203,6 +205,21 @@ namespace mango::filesystem::hbs
                               const ReadOptions& options = {}, ReadObserver* observer = nullptr);
 
     ReadResult verifyArchive(const Archive& archive, ReadObserver* observer = nullptr);
+
+    struct StoredResult
+    {
+        bool payload_match = false;
+        std::vector<size_t> damaged_blocks; // indices into Archive::blocks
+        std::vector<size_t> affected_files; // files referencing at least one damaged block
+
+        bool passed() const { return payload_match && damaged_blocks.empty(); }
+    };
+
+    // Use a freshly read Archive so its index has been validated. Checks stored
+    // bytes and alignment gaps without reconstructing files. Progress counts
+    // archive bytes. A large block can have multiple concurrent task pairs
+    // but receives just one onBlock notification.
+    StoredResult verifyStoredArchive(const Archive& archive, ReadObserver* observer = nullptr);
 
     // ----------------------------------------------------------------------------
     // writer
