@@ -165,8 +165,31 @@ namespace
         return true;
     }
 
+    bool test_large_combine()
+    {
+        // Double a virtual suffix one bit at a time. Compare appending it
+        // in one operation with appending its two halves independently.
+        const u8 byte = 0x53;
+        auto check = [&](auto combine, u32 half)
+        {
+            constexpr u32 seed = 0x12345678;
+            for (size_t size = 1; size <= size_t(-1) / 2; size *= 2)
+            {
+                const u32 both = combine(half, half, size);
+                const u32 expected = combine(combine(seed, half, size), half, size);
+                CHECK(combine(seed, both, size * 2) == expected);
+                half = both;
+            }
+            return true;
+        };
+        CHECK(check(crc32c_combine, crc32c(0, ConstMemory(&byte, 1))));
+        CHECK(check(crc32_combine, crc32(0, ConstMemory(&byte, 1))));
+        return true;
+    }
+
     const Case g_cases [] =
     {
+        { "large CRC combine lengths", test_large_combine },
         { "crc32 lengths alignment split", test_crc32_lengths_alignment_and_split },
         { "crc32c lengths alignment split", test_crc32c_lengths_alignment_and_split },
         { "adler32 lengths alignment split", test_adler32_lengths_alignment_and_split },

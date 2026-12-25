@@ -18,7 +18,6 @@ namespace
     using namespace mango;
     namespace fs = mango::filesystem;
 
-    static constexpr u64 hbs_index_size = 24;
     static constexpr u32 block_cache_size = 96;
 
     using Segment = fs::hbs::File::Segment;
@@ -66,59 +65,20 @@ namespace
         ConstMemory m_memory;
         fs::Indexer<FileHeader> m_folders;
         std::vector<Block> m_blocks;
-        fs::IndexCallback m_callback;
-        u32 m_version { 0 };
-
         IndexHBS(ConstMemory memory, const fs::IndexCallback& callback = {})
             : m_memory(memory)
-            , m_callback(callback)
         {
-            if (!memory.address)
-            {
-                // MANGO_EXCEPTION("[mapper.hbs] Parent container doesn't have memory");
+            if (!memory.address || memory.size < 4 || littleEndian::uload32(memory.address) != fs::HBS_MAGIC0)
                 return;
-            }
 
-            LittleEndianConstPointer p = memory.address;
-            u32 magic0 = p.read32();
-            if (magic0 != fs::HBS_MAGIC0)
-            {
-                //MANGO_EXCEPTION("[mapper.hbs] Incorrect file identifier (%x)", magic0);
-                return;
-            }
-
-            u64 index_offset = memory.size - hbs_index_size;
-            p = memory.address + index_offset;
-
-            u32 magic3 = p.read32();
-            if (magic3 != fs::HBS_MAGIC3)
-            {
-                //MANGO_EXCEPTION("[mapper.hbs] Incorrect index identifier (%x)", magic3);
-                return;
-            }
-
-            m_version = p.read32();
-            u64 block_offset = p.read64();
-            u64 file_offset = p.read64();
-
-            u64 block_size = file_offset - block_offset;
-            u64 file_size = index_offset - file_offset;
-
-            ConstMemory block_memory = m_memory.slice(block_offset, block_size);
-            ConstMemory file_memory = m_memory.slice(file_offset, file_size);
-
-            parseBlocks(block_memory);
-            parseFileArray(file_memory);
+            // Both the mapper and archive tools use the same version and CRC checks.
+            const auto archive = fs::hbs::readArchive(memory, callback);
+            parseBlocks(archive.blocks);
+            parseFileArray(archive.files);
         }
 
-        ~IndexHBS()
+        void parseBlocks(const std::vector<fs::hbs::Block>& blocks)
         {
-        }
-
-        void parseBlocks(ConstMemory block_memory)
-        {
-            std::vector<fs::hbs::Block> blocks = fs::hbs::readBlockArray(block_memory);
-
             m_blocks.reserve(blocks.size());
 
             const u8* archive_end = m_memory.address + m_memory.size;
@@ -141,10 +101,8 @@ namespace
             }
         }
 
-        void parseFileArray(ConstMemory file_memory)
+        void parseFileArray(const std::vector<fs::hbs::File>& files)
         {
-            std::vector<fs::hbs::File> files = fs::hbs::readFileArray(file_memory, m_callback);
-
             for (const auto& entry : files)
             {
                 FileHeader header;

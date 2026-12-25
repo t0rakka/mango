@@ -373,6 +373,10 @@ namespace
             Workspace workspace;
             const auto a = g_source + "a.txt";
             const auto b = g_source + "b.txt";
+            const auto c = g_source + "c.txt";
+            const auto d = g_source + "d.txt";
+            writeFile(c, "old");
+            writeFile(d, "old");
             writeFile(a, "first");
             writeFile(b, "second");
             const auto expected = readTree(g_source);
@@ -381,24 +385,34 @@ namespace
                 std::error_code ec;
                 fs::last_write_time(native(a), fs::last_write_time(native(a), ec) + std::chrono::seconds(10), ec);
                 fs::remove(native(b), ec);
+                for (const auto& name : {c, d})
+                {
+                    const auto time = fs::last_write_time(native(name), ec);
+                    fs::resize_file(native(name), 7, ec);
+                    fs::last_write_time(native(name), time + std::chrono::seconds(name == c ? 0 : 10), ec);
+                }
             });
 
             int calls = 0;
             bool pending = false;
-            std::map<std::string, hbs::SourceChange::Kind> seen;
+            std::map<std::string, hbs::SourceChange> seen;
             auto review = [&](const std::vector<hbs::SourceChange>& changes)
             {
                 ++calls;
                 pending = !exists(g_archive) && exists(g_archive + ".partial");
                 for (const auto& change : changes)
-                    seen.emplace(change.filename, change.kind);
+                    seen.emplace(change.filename, change);
                 return accept;
             };
             auto error = getError([&] { hbs::writeArchive(g_archive, { g_source }, {}, &observer, review); });
             CHECK(calls == 1 && pending);
-            CHECK(seen.size() == 2);
-            CHECK(seen.at(a) == hbs::SourceChange::Kind::Modified);
-            CHECK(seen.at(b) == hbs::SourceChange::Kind::Removed);
+            CHECK(seen.size() == 4);
+            CHECK(seen.at(a).kind == hbs::SourceChange::Kind::Modified);
+            CHECK(seen.at(b).kind == hbs::SourceChange::Kind::Removed);
+            CHECK(seen.at(a).reason == "timestamp changed");
+            CHECK(seen.at(b).reason == "file removed");
+            CHECK(seen.at(c).reason == "size changed from 3 to 7 bytes");
+            CHECK(seen.at(d).reason == "size changed from 3 to 7 bytes, timestamp changed");
             CHECK(!exists(g_archive + ".partial"));
             CHECK(exists(g_archive) == accept);
             CHECK(error.empty() == accept);
@@ -409,6 +423,147 @@ namespace
                 CHECK(hbs::verifyArchive(archive).errors.empty());
                 CHECK(hbs::extractArchive(archive, g_target).errors.empty());
                 CHECK(readTree(g_target) == expected);
+            }
+        }
+        return true;
+    }
+
+    bool test_legacy()
+    {
+        filesystem::File file("data/ziptest/test.hbs");
+        const auto archive = hbs::readArchive(file);
+        CHECK(archive.version == HBS_VERSION_1_0);
+        CHECK(!archive.files.empty());
+        CHECK(hbs::verifyArchive(archive).errors.empty());
+        return true;
+    }
+
+    bool test_integrity()
+    {
+        Workspace workspace;
+        writeFile(g_source + "packed.txt", std::string(200000, 'a'));
+        writeFile(g_source + "raw.png", makeData(100000, 30));
+        writeFile(g_source + "a.png", "one");
+        writeFile(g_source + "b.png", "two");
+        writeFile(g_source + "empty", "");
+
+        hbs::WriteOptions options;
+        u64 checked = 0;
+        options.verifyWrite = [&](u64 done, u64) { checked = done; return true; };
+        const auto result = hbs::writeArchive(g_archive, { g_source }, options);
+        filesystem::File file(g_archive);
+        CHECK(checked == file.size() && crc32c(0, file) == result.archive_crc);
+        Buffer bytes(file.data(), size_t(file.size()));
+        const auto archive = hbs::readArchive(bytes);
+        CHECK(archive.version == HBS_VERSION_1_1);
+        CHECK(hbs::verifyArchive(archive).errors.empty());
+        const size_t table = bytes.size() - size_t(archive.index_bytes);
+        CHECK(crc32c(0, ConstMemory(bytes.data(), table)) == archive.payload_crc);
+        auto wrong = archive;
+        wrong.payload_crc ^= 1;
+        CHECK(contains(getError([&] { hbs::verifyArchive(wrong); }), "Payload checksum"));
+        for (const auto& block : archive.blocks)
+        {
+            CHECK(block.checksum == crc32c(0, ConstMemory(bytes.data() + block.offset, size_t(block.compressed))));
+            if (block.compressed)
+            {
+                bytes.data()[block.offset] ^= 1;
+                CHECK(!hbs::verifyArchive(archive).errors.empty());
+                bytes.data()[block.offset] ^= 1;
+            }
+        }
+        for (auto offset : { table + 12, bytes.size() - 33, bytes.size() - 32, bytes.size() - 28, bytes.size() - 20 })
+        {
+            bytes.data()[offset] ^= 2;
+            CHECK(!getError([&] { hbs::readArchive(bytes); }).empty());
+            bytes.data()[offset] ^= 2;
+        }
+        return true;
+    }
+
+    bool test_readback_failure()
+    {
+        Workspace workspace;
+        writeFile(g_archive, "original");
+        writeFile(g_source + "test.txt", "test data");
+        for (bool cancel : { true, false })
+        {
+            hbs::WriteOptions options;
+            options.verifyWrite = [&](u64 done, u64)
+            {
+                if (cancel)
+                    return false;
+                if (!done)
+                {
+                    std::fstream f(native(g_archive + ".partial"), std::ios::in | std::ios::out | std::ios::binary);
+                    f.put('X');
+                }
+                return true;
+            };
+            const auto error = getError([&] { hbs::writeArchive(g_archive, { g_source }, options); });
+            CHECK(contains(error, cancel ? "Cancelled" : "Readback checksum mismatch"));
+            CHECK(!exists(g_archive + ".partial"));
+            filesystem::File old(g_archive);
+            CHECK(old.size() == 8 && !std::memcmp(old.data(), "original", 8));
+        }
+        return true;
+    }
+
+    bool test_fusion()
+    {
+        Workspace workspace;
+        std::string data(12 << 20, ' ');
+        u32 seed = 42;
+        for (auto& byte : data)
+        {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            byte = char(seed);
+        }
+        // One block saves 10%, but the entire file saves less than 5%.
+        data.replace(0, 400000, 400000, 'X');
+        writeFile(g_source + "mixed.bin", data);
+        struct ProgressObserver : hbs::WriteObserver
+        {
+            u64 processed = 0;
+            u64 written = 0;
+            bool monotonic = true;
+            bool intermediate = false;
+
+            void onWriteProgress(u64 input, u64 payload) override
+            {
+                monotonic &= input > processed && payload >= written;
+                intermediate |= processed > 0;
+                processed = input;
+                written = payload;
+            }
+        };
+        for (size_t threshold : { 95, 98, 0 })
+        {
+            hbs::WriteOptions options;
+            options.store_threshold = threshold;
+            options.verifyWrite = [](u64, u64) { return true; };
+            ProgressObserver observer;
+            if (!threshold)
+                options.isStored = [](const std::string&, u64) { return true; };
+            hbs::writeArchive(g_archive, { g_source }, options, &observer);
+            filesystem::File file(g_archive);
+            const auto archive = hbs::readArchive(file);
+            u64 payload = 0;
+            for (const auto& block : archive.blocks)
+                payload += block.compressed;
+            CHECK(observer.intermediate && observer.monotonic);
+            CHECK(observer.processed == data.size() && observer.written == payload);
+            const bool fused = threshold != 98;
+            CHECK(archive.blocks.size() == (fused ? 1 : 3));
+            CHECK(hbs::verifyArchive(archive).errors.empty());
+            filesystem::File mapped(file, ".hbs", "mixed.bin");
+            CHECK(mapped.size() == data.size() && !std::memcmp(mapped.data(), data.data(), data.size()));
+            if (fused)
+            {
+                CHECK(archive.blocks[0].method == Compressor::NONE);
+                CHECK(mapped.data() == file.data() + archive.blocks[0].offset);
             }
         }
         return true;
@@ -455,6 +610,10 @@ namespace
         { "single file inputs",          test_single_file_inputs },
         { "write protected archive",     test_write_protected_archive },
         { "unsafe names",                test_unsafe_names },
+        { "legacy 1.0",                  test_legacy },
+        { "stored CRCs and index",       test_integrity },
+        { "readback rollback",           test_readback_failure },
+        { "opportunistic fusion",        test_fusion },
         { "change review",               test_change_review },
         { "changes are detected",        test_changes_are_detected },
         { "status error is not removal", test_status_error_is_not_removal },

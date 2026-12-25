@@ -33,6 +33,7 @@ namespace mango::filesystem
         u64         compressed
         u64         uncompressed
         u32         compression method
+        u32         CRC32C of stored block bytes (1.1+)
 
     Segment:
         u32         block index
@@ -66,14 +67,20 @@ namespace mango::filesystem
         File[]      files (compressed with zstd)
 
     Index:
-        u32         magic: hbs3
+        u32         CRC32C of everything preceding the tables, including padding (1.1+)
+        u32         CRC32C of both tables and footer excluding this field (1.1+)
+        u32         magic: hbs4 (hbs3 in 1.0)
         u32         version
         u64         offset to block info array
         u64         offset to file info array
     */
 
     // major = high byte, minor = low byte (1.0 -> 0x0100)
-    constexpr u32 HBS_VERSION = 0x0100;
+    // Freeze each wire version. Keep the final 24-byte locator at EOF and add
+    // explicit reader cases before enabling a new writer. Never guess a layout.
+    constexpr u32 HBS_VERSION_1_0 = 0x0100;
+    constexpr u32 HBS_VERSION_1_1 = 0x0101;
+    constexpr u32 HBS_VERSION = HBS_VERSION_1_1;
 
     enum : u32
     {
@@ -81,6 +88,7 @@ namespace mango::filesystem
         HBS_MAGIC1 = u32_mask('h', 'b', 's', '1'),
         HBS_MAGIC2 = u32_mask('h', 'b', 's', '2'),
         HBS_MAGIC3 = u32_mask('h', 'b', 's', '3'),
+        HBS_MAGIC4 = u32_mask('h', 'b', 's', '4'),
     };
 
     namespace hbs
@@ -91,6 +99,7 @@ namespace mango::filesystem
             u64 compressed;
             u64 uncompressed;
             u32 method;
+            u32 checksum = 0;
         };
 
         struct File
@@ -110,7 +119,8 @@ namespace mango::filesystem
 
         void writeBlockArray(LittleEndianStream& output, const std::vector<Block>& blocks);
         void writeFileArray(LittleEndianStream& output, const std::vector<File>& files);
-        void writeIndex(LittleEndianStream& output, u64 block_offset, u64 file_offset);
+        void writeIndex(LittleEndianStream& output, u64 block_offset, u64 file_offset,
+                        ConstMemory tables, u32 payload_crc);
 
         std::vector<Block> readBlockArray(ConstMemory memory);
         std::vector<File> readFileArray(ConstMemory memory);
@@ -139,6 +149,8 @@ namespace mango::filesystem::hbs
         std::vector<Block> blocks;
         std::vector<File> files;   // folders do not have segments
         u64 index_bytes = 0;
+        u32 version = HBS_VERSION_1_0;
+        u32 payload_crc = 0;
     };
 
     // Reads the index. Throws if it is not valid: the functions below can trust the archive.
@@ -246,6 +258,8 @@ namespace mango::filesystem::hbs
         enum class Kind { Modified, Removed };
         std::string filename;
         Kind kind;
+        // Observations from the final metadata check. Equal sizes do not imply equal contents.
+        std::string reason;
     };
 
     // Called on the writing thread only when all reads succeeded but sources
@@ -258,11 +272,17 @@ namespace mango::filesystem::hbs
         int level = 6;
 
         // A block is stored when it compresses to more than this percentage of
-        // the original size. Zero stores everything.
+        // the original size. Zero stores everything. For split files the same
+        // target is applied to total savings while pending compressed parts fit
+        // in a shared 64 MiB budget per writer. Otherwise fall back to per-block decisions.
         size_t store_threshold = 95;
 
         // Selects files which are stored without trying to compress them.
         std::function<bool(const std::string& filename, u64 size)> isStored = isStoredByDefault;
+
+        // If set, read back the closed partial file before publishing it. Return
+        // false to cancel. Progress includes the header, padding and index.
+        std::function<bool(u64 done, u64 total)> verifyWrite;
     };
 
     // layout
@@ -352,6 +372,11 @@ namespace mango::filesystem::hbs
 
         // Called from any thread. writeArchive() throws after this returns true.
         virtual bool isCancelled() const { return false; }
+
+        // Cumulative input and payload bytes committed so far, excluding padding
+        // and index. Large raw and fused blocks report partial progress before
+        // onBlock. Serialized under the write lock: keep this callback short.
+        virtual void onWriteProgress(u64 input, u64 payload) { (void) input; (void) payload; }
     };
 
     // write
@@ -365,6 +390,7 @@ namespace mango::filesystem::hbs
         u64 bytes_out = 0;  // archive size
         u64 gather_ms = 0;
         u64 write_ms = 0;   // read + checksum + compress + write
+        u32 archive_crc = 0; // expected CRC32C of the complete serialized archive
     };
 
     // Writes to "<archive>.partial", which is renamed when complete. Throws mango::Exception on

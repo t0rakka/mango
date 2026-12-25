@@ -1243,6 +1243,9 @@ namespace
         0x429a969e, 0x148d302a, 0xc40ba6d0, 0xc4e22c3c,
     };
 
+    // Castagnoli repeats after 31 powers, IEEE after 32. Do not pad this
+    // table with its first entry: the first wrong wrap would occur at
+    // 2^29 bytes (512 MiB), since indexing starts at bit power 3.
     static constexpr
     u32 g_crc32c_combine_table [] =
     {
@@ -1253,7 +1256,7 @@ namespace
         0x28461564, 0xbf455269, 0xe2ea32dc, 0xfe7740e6,
         0xf946610b, 0x3c204f8f, 0x538586e3, 0x59726915,
         0x734d5309, 0xbc1ac763, 0x7d0722cc, 0xd289cabe,
-        0xe94ca9bc, 0x05b74f3f, 0xa51e1f42, 0x40000000,
+        0xe94ca9bc, 0x05b74f3f, 0xa51e1f42,
     };
 
     inline
@@ -1277,8 +1280,9 @@ namespace
         return p;
     }
 
+    template <size_t Period>
     inline
-    u32 CombineCRC(u32 crc0, u32 crc1, size_t length, const u32* table)
+    u32 CombineCRC(u32 crc0, u32 crc1, size_t length, const u32 (&table)[Period])
     {
         const u32 polynomial = table[5];
 
@@ -1288,7 +1292,7 @@ namespace
         while (length > 0)
         {
             if (length & 1)
-                p = multmodp(table[k & 31], p, polynomial);
+                p = multmodp(table[k % Period], p, polynomial);
             length >>= 1;
             ++k;
         }

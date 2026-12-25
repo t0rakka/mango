@@ -115,6 +115,8 @@ namespace
                 block.compressed = status.size;
             }
 
+            ConstMemory bytes = stream;
+            block.checksum = crc32c(0, bytes.slice(block.offset, block.compressed));
             blocks.push_back(block);
             return u32(blocks.size() - 1);
         }
@@ -131,7 +133,9 @@ namespace
             hbs::writeBlockArray(s, blocks);
             const u64 file_offset = stream.offset();
             hbs::writeFileArray(s, files);
-            hbs::writeIndex(s, block_offset, file_offset);
+            ConstMemory bytes = stream;
+            hbs::writeIndex(s, block_offset, file_offset, bytes.slice(block_offset, bytes.size - block_offset),
+                            crc32c(0, bytes.slice(0, block_offset)));
 
             ConstMemory memory = stream;
             return std::vector<u8>(memory.address, memory.address + memory.size);

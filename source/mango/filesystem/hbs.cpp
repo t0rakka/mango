@@ -99,6 +99,7 @@ namespace mango::filesystem::hbs
             output.write64(block.compressed);
             output.write64(block.uncompressed);
             output.write32(block.method);
+            output.write32(block.checksum);
         }
     }
 
@@ -153,16 +154,47 @@ namespace mango::filesystem::hbs
         output.write(compressed, status.size);
     }
 
-    void writeIndex(LittleEndianStream& output, u64 block_offset, u64 file_offset)
+    void writeIndex(LittleEndianStream& output, u64 block_offset, u64 file_offset,
+                    ConstMemory tables, u32 payload_crc)
     {
-        output.write32(filesystem::HBS_MAGIC3);
-        output.write32(filesystem::HBS_VERSION);
-        output.write64(block_offset);
-        output.write64(file_offset);
+        // Keep the locator at EOF. Legacy readers check its magic before offsets.
+        u8 footer[32];
+        LittleEndianPointer p = footer;
+        p.write32(payload_crc);
+        p.write32(0);
+        p.write32(filesystem::HBS_MAGIC4);
+        p.write32(filesystem::HBS_VERSION);
+        p.write64(block_offset);
+        p.write64(file_offset);
+        u32 crc = crc32c(0, tables);
+        crc = crc32c(crc, ConstMemory(footer, 4));
+        crc = crc32c(crc, ConstMemory(footer + 8, 24));
+        littleEndian::ustore32(footer + 4, crc);
+        output.write(footer, sizeof(footer));
+    }
+
+    struct WireFormat
+    {
+        u32 magic;
+        u64 footer_size;
+        u64 block_stride;
+        bool checksums;
+    };
+
+    static WireFormat wireFormat(u32 version)
+    {
+        switch (version)
+        {
+            case HBS_VERSION_1_0: return { HBS_MAGIC3, 24, 28, false };
+            case HBS_VERSION_1_1: return { HBS_MAGIC4, 32, 32, true };
+            default: MANGO_EXCEPTION("[hbs] Unsupported version {:#x}.", version);
+        }
     }
 
     std::vector<Block> readBlockArray(ConstMemory memory)
     {
+        if (memory.size < 12)
+            MANGO_EXCEPTION("[hbs] Truncated table.");
         LittleEndianConstPointer p = memory.address;
 
         u32 magic1 = p.read32();
@@ -172,13 +204,12 @@ namespace mango::filesystem::hbs
         }
 
         u32 version = p.read32();
-        MANGO_UNREFERENCED(version);
+        const auto format = wireFormat(version);
 
         u32 count = p.read32();
 
         constexpr u64 header_size = 12;
-        constexpr u64 block_size = 28;
-        if (memory.size != header_size + count * block_size)
+        if (memory.size != header_size + count * format.block_stride)
         {
             MANGO_EXCEPTION("[hbs] Incorrect block array size.");
         }
@@ -193,6 +224,8 @@ namespace mango::filesystem::hbs
             block.compressed = p.read64();
             block.uncompressed = p.read64();
             block.method = p.read32();
+            if (format.checksums)
+                block.checksum = p.read32();
             blocks.push_back(block);
         }
 
@@ -206,6 +239,8 @@ namespace mango::filesystem::hbs
 
     std::vector<File> readFileArray(ConstMemory memory, const std::function<void(u64, u64)>& callback)
     {
+        if (memory.size < 24)
+            MANGO_EXCEPTION("[hbs] Truncated table.");
         LittleEndianConstPointer p = memory.address;
 
         u32 magic2 = p.read32();
@@ -215,7 +250,7 @@ namespace mango::filesystem::hbs
         }
 
         u32 version = p.read32();
-        MANGO_UNREFERENCED(version);
+        wireFormat(version);
 
         u64 compressed = p.read64();
         u64 uncompressed = p.read64();
@@ -230,7 +265,7 @@ namespace mango::filesystem::hbs
         Buffer temp(uncompressed);
 
         CompressionStatus status = zstd::decompress(temp, source);
-        if (status.size != uncompressed)
+        if (!status || status.size != uncompressed)
         {
             MANGO_EXCEPTION("[hbs] Incorrect compressed file array.");
         }
@@ -458,6 +493,7 @@ namespace mango::filesystem::hbs
             const Archive& m_archive;
             const bool m_extract;
             const bool m_checksum;
+            const bool m_check_blocks;
             std::string m_destination;
             ReadObserver& m_observer;
 
@@ -531,6 +567,14 @@ namespace mango::filesystem::hbs
                 ConstMemory memory(m_archive.memory.address + block.offset, size_t(block.compressed));
                 Buffer buffer;
 
+                if (m_check_blocks &&
+                    block.method != Compressor::NONE && checksum(0, memory.address, memory.size) != block.checksum)
+                {
+                    m_failed_blocks[index] = 1;
+                    m_bytes += block.uncompressed;
+                    m_observer.onBlock(index);
+                    return;
+                }
                 if (!block.uncompressed)
                 {
                     memory = ConstMemory();
@@ -548,6 +592,10 @@ namespace mango::filesystem::hbs
                     memory = buffer;
                 }
 
+                u32 raw_crc = 0;
+                u64 covered = 0;
+                const bool check_raw = m_check_blocks &&
+                                       block.method == Compressor::NONE;
                 for (const Use& use : m_uses[index])
                 {
                     if (stopped())
@@ -557,7 +605,15 @@ namespace mango::filesystem::hbs
                         memory.slice(size_t(use.range.block_offset), size_t(use.size)) : ConstMemory();
 
                     if (m_checksum)
-                        m_checksums[use.file][use.segment] = checksum(0, segment.address, segment.size);
+                    {
+                        const u32 crc = checksum(0, segment.address, segment.size);
+                        m_checksums[use.file][use.segment] = crc;
+                        if (check_raw && covered == use.range.block_offset)
+                        {
+                            raw_crc = crc32c_combine(raw_crc, crc, segment.size);
+                            covered += segment.size;
+                        }
+                    }
 
                     if (m_extract)
                         writeSegment(use, segment);
@@ -565,6 +621,15 @@ namespace mango::filesystem::hbs
                         m_bytes += use.size;
                 }
 
+                if (check_raw)
+                {
+                    // The writer normally packs segments in file order. Other
+                    // layouts may leave gaps or present them out of order.
+                    if (covered != block.compressed)
+                        raw_crc = checksum(0, memory.address, memory.size);
+                    if (raw_crc != block.checksum)
+                        m_failed_blocks[index] = 1;
+                }
                 m_observer.onBlock(index);
             }
 
@@ -579,6 +644,37 @@ namespace mango::filesystem::hbs
                     if (!folder.empty() && folders.insert(folder).second)
                         createFolder(folder);
                 }
+            }
+
+            void checkPayload() const
+            {
+                // All block CRCs matched. Combine them in physical order and
+                // read only the gaps (alignment padding) and header directly.
+                std::vector<const Block*> ordered;
+                ordered.reserve(m_archive.blocks.size());
+                for (const auto& block : m_archive.blocks)
+                    if (block.compressed)
+                        ordered.push_back(&block);
+                std::sort(ordered.begin(), ordered.end(), [](const Block* a, const Block* b)
+                {
+                    return a->offset < b->offset;
+                });
+
+                u32 crc = 0;
+                u64 offset = 0;
+                for (const auto* block : ordered)
+                {
+                    if (block->offset < offset)
+                        MANGO_EXCEPTION("[hbs] Overlapping blocks.");
+                    if (block->offset > offset)
+                        crc = checksum(crc, m_archive.memory.address + offset, block->offset - offset);
+                    crc = crc32c_combine(crc, block->checksum, size_t(block->compressed));
+                    offset = block->offset + block->compressed;
+                }
+                const u64 end = m_archive.memory.size - m_archive.index_bytes;
+                crc = checksum(crc, m_archive.memory.address + offset, end - offset);
+                if (crc != m_archive.payload_crc)
+                    MANGO_EXCEPTION("[hbs] Payload checksum mismatch.");
             }
 
             void getErrors(ReadResult& result) const
@@ -610,6 +706,7 @@ namespace mango::filesystem::hbs
                 : m_archive(archive)
                 , m_extract(destination != nullptr)
                 , m_checksum(checksum)
+                , m_check_blocks(checksum && wireFormat(archive.version).checksums)
                 , m_observer(observer)
                 , m_uses(archive.blocks.size())
                 , m_checksums(archive.files.size())
@@ -682,6 +779,12 @@ namespace mango::filesystem::hbs
 
                 update();
                 getErrors(result);
+                if (m_check_blocks && result.errors.empty())
+                {
+                    if (std::find(m_failed_blocks.begin(), m_failed_blocks.end(), 1) != m_failed_blocks.end())
+                        MANGO_EXCEPTION("[hbs] Block checksum mismatch.");
+                    checkPayload();
+                }
 
                 result.read_ms = Time::ms() - time0;
                 return result;
@@ -695,25 +798,42 @@ namespace mango::filesystem::hbs
         if (memory.size < index_size + sizeof(u32))
             MANGO_EXCEPTION("[hbs] The archive is too small.");
 
-        const u64 index_offset = memory.size - index_size;
-
+        const u8* locator = memory.address + memory.size - index_size;
         LittleEndianConstPointer p = memory.address;
         if (p.read32() != HBS_MAGIC0)
             MANGO_EXCEPTION("[hbs] Incorrect archive identifier.");
 
-        p = memory.address + index_offset;
-        if (p.read32() != HBS_MAGIC3)
+        p = locator;
+        const u32 magic = p.read32();
+        const u32 version = p.read32();
+        const auto format = wireFormat(version);
+        if (magic != format.magic)
             MANGO_EXCEPTION("[hbs] Incorrect index identifier.");
 
-        const u32 version = p.read32();
-        MANGO_UNREFERENCED(version);
-
+        const u64 footer_size = format.footer_size;
+        if (memory.size < footer_size + 4)
+            MANGO_EXCEPTION("[hbs] Truncated footer.");
+        const u64 index_offset = memory.size - footer_size;
         const u64 block_offset = p.read64();
         const u64 file_offset = p.read64();
-        if (block_offset > file_offset || file_offset > index_offset)
+        if (block_offset < 4 || block_offset > file_offset || file_offset > index_offset ||
+            file_offset - block_offset < 12 || index_offset - file_offset < 24)
             MANGO_EXCEPTION("[hbs] Incorrect index.");
 
         Archive archive;
+        archive.version = version;
+        if (format.checksums)
+        {
+            archive.payload_crc = littleEndian::uload32(locator - 8);
+            const u32 expected = littleEndian::uload32(locator - 4);
+            u32 crc = crc32c(0, memory.slice(block_offset, index_offset - block_offset + 4));
+            crc = crc32c(crc, ConstMemory(locator, 24));
+            if (crc != expected)
+                MANGO_EXCEPTION("[hbs] Index checksum mismatch.");
+        }
+        if (littleEndian::uload32(memory.address + block_offset + 4) != version ||
+            littleEndian::uload32(memory.address + file_offset + 4) != version)
+            MANGO_EXCEPTION("[hbs] Inconsistent table versions.");
 
         archive.memory = memory;
         archive.blocks = readBlockArray(memory.slice(size_t(block_offset), size_t(file_offset - block_offset)));
@@ -727,7 +847,7 @@ namespace mango::filesystem::hbs
 
         for (const auto& block : archive.blocks)
         {
-            if (!isInside(block.offset, block.compressed, memory.size) ||
+            if (block.offset < 4 || !isInside(block.offset, block.compressed, block_offset) ||
                 (block.method == Compressor::NONE && block.compressed != block.uncompressed))
             {
                 MANGO_EXCEPTION("[hbs] Incorrect block (offset: {}, compressed: {}, uncompressed: {}).",
@@ -836,13 +956,15 @@ namespace mango::filesystem::hbs
                 {
                     u32 checksum = 0;
                     bool pending = false;
+                    std::unique_ptr<Buffer> compressed;
                 };
 
                 std::mutex mutex;
                 std::vector<Part> parts;
                 size_t first_block = 0;
                 size_t pending_count = 0;
-                bool any_compressed = false;
+                u64 saved = 0;
+                bool committed = false;
             };
 
             struct TaskScope
@@ -873,6 +995,12 @@ namespace mango::filesystem::hbs
             std::mutex m_write_mutex;
             OutputFileStream m_output;
             u64 m_offset = 0;
+            u64 m_input_bytes = 0;
+            u64 m_payload_bytes = 0;
+            u64 m_reported_bytes = 0;
+            u32 m_crc = 0; // physical write order, independent of layout order
+            static constexpr size_t pending_limit = 64 << 20;
+            std::atomic<size_t> m_pending_bytes { 0 };
             std::vector<Block> m_blocks;
             std::vector<u8> m_written;
 
@@ -898,7 +1026,7 @@ namespace mango::filesystem::hbs
 
             // Returns an error message if the file is not the same as when the layout was made, or
             // when that can't be determined. The message is empty when nothing has changed.
-            std::string getChange(size_t index, std::optional<SourceChange::Kind>* kind = nullptr) const
+            std::string getChange(size_t index, std::optional<SourceChange>* change = nullptr) const
             {
                 const InputFile& file = m_layout.files[index];
                 const std::filesystem::path path = toNativePath(file.source);
@@ -906,8 +1034,8 @@ namespace mango::filesystem::hbs
                 std::error_code error;
                 auto statusError = [&]
                 {
-                    if (kind && isNotFound(error))
-                        *kind = SourceChange::Kind::Removed;
+                    if (change && isNotFound(error))
+                        *change = SourceChange { file.source, SourceChange::Kind::Removed, "file removed" };
                     return getStatusError(file.source, error);
                 };
                 const auto time = std::filesystem::last_write_time(path, error);
@@ -921,11 +1049,24 @@ namespace mango::filesystem::hbs
                 if (!has_size && (file.size > 0 || isNotFound(error)))
                     return statusError();
 
-                if ((has_size ? size : 0) != file.size || time != m_times[index])
+                const bool resized = has_size && size != file.size;
+                const bool retimed = time != m_times[index];
+                if (resized || retimed)
                 {
-                    if (kind)
-                        *kind = SourceChange::Kind::Modified;
-                    return fmt::format("Tree modified during compression: \"{}\" was modified.", file.source);
+                    std::string reason;
+                    if (resized)
+                    {
+                        reason = fmt::format("size changed from {} to {} bytes", file.size, size);
+                        if (retimed)
+                            reason += ", timestamp changed";
+                    }
+                    else
+                    {
+                        reason = "timestamp changed";
+                    }
+                    if (change)
+                        *change = SourceChange { file.source, SourceChange::Kind::Modified, reason };
+                    return fmt::format("Tree modified during compression: \"{}\" was modified ({}).", file.source, reason);
                 }
 
                 return {};
@@ -965,16 +1106,16 @@ namespace mango::filesystem::hbs
                 {
                     for (size_t i = begin; i < end; ++i)
                     {
-                        std::optional<SourceChange::Kind> kind;
-                        const auto message = getChange(i, &kind);
+                        std::optional<SourceChange> change;
+                        const auto message = getChange(i, &change);
                         if (message.empty())
                             continue;
 
                         std::lock_guard lock(mutex);
-                        if (!kind)
+                        if (!change)
                             failure = message;
                         else if (review)
-                            changes.push_back({ m_layout.files[i].source, *kind });
+                            changes.push_back(std::move(*change));
                         if (first.empty())
                             first = message;
                     }
@@ -1073,6 +1214,17 @@ namespace mango::filesystem::hbs
                 m_offset += size;
             }
 
+            void accountWrite(u64 input, u64 payload, bool complete = false)
+            {
+                m_input_bytes += input;
+                m_payload_bytes += payload;
+                if (m_input_bytes - m_reported_bytes >= write_chunk_size || (complete && m_input_bytes != m_reported_bytes))
+                {
+                    m_reported_bytes = m_input_bytes;
+                    m_observer.onWriteProgress(m_input_bytes, m_payload_bytes);
+                }
+            }
+
             void beginBlock(size_t index, u64 uncompressed, u64 compressed, u32 method)
             {
                 const u64 alignment = std::max(u32(1), m_compressor.alignment);
@@ -1081,10 +1233,32 @@ namespace mango::filesystem::hbs
                 {
                     const std::vector<u8> zeros(size_t(padding), 0);
                     write(zeros.data(), padding);
+                    m_crc = crc32c(m_crc, ConstMemory(zeros.data(), zeros.size()));
                 }
 
                 m_blocks[index] = { m_offset, compressed, uncompressed, method };
                 m_written[index] = 1;
+            }
+
+            void finishBlock(size_t index, u32 crc)
+            {
+                // Small blocks can still be slow (for example LZMA or many
+                // tiny source files). Flush progress at each block boundary.
+                accountWrite(0, 0, true);
+                auto& block = m_blocks[index];
+                block.checksum = crc;
+                m_crc = crc32c_combine(m_crc, crc, size_t(block.compressed));
+            }
+
+            u32 rawChecksum(const LayoutBlock& block) const
+            {
+                if (block.kind == LayoutBlock::Kind::Split)
+                    return m_split_files[block.sources.front().file]->parts[block.part_index].checksum;
+
+                u32 crc = 0;
+                for (const auto& source : block.sources)
+                    crc = crc32c_combine(crc, m_files[source.file].checksum, size_t(source.size));
+                return crc;
             }
 
             void copySources(const LayoutBlock& block)
@@ -1093,7 +1267,9 @@ namespace mango::filesystem::hbs
                 {
                     filesystem::File file = openSource(source);
                     ConstMemory memory = getSource(file, source);
-                    write(memory.address, memory.size);
+                    // Deferred raw parts are reread. The user may accept a changed
+                    // source, so the first read's checksum is no longer authoritative.
+                    copySourceWithChecksum(block, source, memory);
                 }
             }
 
@@ -1109,6 +1285,7 @@ namespace mango::filesystem::hbs
                     const u64 bytes = std::min(write_chunk_size, u64(memory.size) - offset);
                     crc = checksum(crc, memory.address + offset, bytes);
                     write(memory.address + offset, bytes);
+                    accountWrite(bytes, bytes);
                 }
 
                 setChecksum(block, source, crc);
@@ -1119,11 +1296,29 @@ namespace mango::filesystem::hbs
             void commitData(size_t index, ConstMemory data, u32 method)
             {
                 const u64 bytes = m_layout.blocks[index].bytes;
+                const u32 crc = method == Compressor::NONE ? rawChecksum(m_layout.blocks[index])
+                                                           : checksum(0, data.address, data.size);
 
                 {
                     std::lock_guard<std::mutex> lock(m_write_mutex);
                     beginBlock(index, bytes, data.size, method);
-                    write(data.address, data.size);
+                    if (method == Compressor::NONE && data.size > write_chunk_size)
+                    {
+                        for (size_t offset = 0; offset < data.size; offset += write_chunk_size)
+                        {
+                            if (stopped())
+                                return;
+                            const size_t size = std::min<size_t>(write_chunk_size, data.size - offset);
+                            write(data.address + offset, size);
+                            accountWrite(size, size);
+                        }
+                    }
+                    else
+                    {
+                        write(data.address, data.size);
+                        accountWrite(bytes, data.size);
+                    }
+                    finishBlock(index, crc);
                 }
 
                 m_observer.onBlock(index, bytes, data.size, method == Compressor::NONE ?
@@ -1159,49 +1354,91 @@ namespace mango::filesystem::hbs
                         filesystem::File file = openSource(source);
                         copySourceWithChecksum(block, source, getSource(file, source));
                     }
+                    finishBlock(index, rawChecksum(block));
                 }
 
                 m_observer.onBlock(index, block.bytes, block.bytes, WriteObserver::Result::Stored);
             }
 
-            // Parts which did not compress are held back until it is known if the whole file can be
-            // stored as one block. The caller owns split.mutex.
-            void storePendingParts(SplitFile& split)
+            // Reserve only the encoded bytes, never the compressor's worst-case
+            // allocation. All speculative files share the same bounded budget.
+            bool reservePending(size_t bytes)
             {
-                for (size_t i = 0; i < split.parts.size(); ++i)
+                size_t used = m_pending_bytes.load();
+                while (bytes <= pending_limit - used)
                 {
-                    if (!split.parts[i].pending)
-                        continue;
+                    if (m_pending_bytes.compare_exchange_weak(used, used + bytes))
+                        return true;
+                }
+                return false;
+            }
 
-                    const size_t index = split.first_block + i;
-                    const u64 bytes = m_layout.blocks[index].bytes;
-
-                    {
-                        std::lock_guard<std::mutex> lock(m_write_mutex);
-                        beginBlock(index, bytes, bytes, Compressor::NONE);
-                        copySources(m_layout.blocks[index]);
-                    }
-
-                    split.parts[i].pending = false;
-                    m_observer.onBlock(index, bytes, bytes, WriteObserver::Result::Stored);
+            void releasePending(SplitFile::Part& part)
+            {
+                if (part.compressed)
+                {
+                    const size_t size = part.compressed->size();
+                    part.compressed.reset();
+                    m_pending_bytes -= size;
                 }
             }
 
-            // None of the parts compressed: store the file as one block that can be memory mapped.
+            // The caller holds split.mutex. Once the file has saved enough bytes,
+            // later raw blocks cannot undo those savings. Budget pressure also
+            // commits the split layout rather than blocking any worker.
+            void storePendingParts(SplitFile& split)
+            {
+                split.committed = true;
+                for (size_t i = 0; i < split.parts.size(); ++i)
+                {
+                    auto& part = split.parts[i];
+                    if (!part.pending)
+                        continue;
+                    if (stopped())
+                        return;
+
+                    const size_t index = split.first_block + i;
+                    const u64 bytes = m_layout.blocks[index].bytes;
+                    if (part.compressed)
+                    {
+                        commitData(index, *part.compressed, m_compressor.method);
+                        releasePending(part);
+                    }
+                    else
+                    {
+                        {
+                            std::lock_guard<std::mutex> lock(m_write_mutex);
+                            beginBlock(index, bytes, bytes, Compressor::NONE);
+                            copySources(m_layout.blocks[index]);
+                            finishBlock(index, part.checksum);
+                        }
+                        m_observer.onBlock(index, bytes, bytes, WriteObserver::Result::Stored);
+                    }
+                }
+            }
+
             void fuseParts(SplitFile& split, size_t file)
             {
                 const u64 size = m_files[file].size;
+                for (auto& part : split.parts)
+                    releasePending(part);
 
                 {
                     std::lock_guard<std::mutex> lock(m_write_mutex);
                     beginBlock(split.first_block, size, size, Compressor::NONE);
-
+                    u32 crc = 0;
                     for (size_t i = 0; i < split.parts.size(); ++i)
-                        copySources(m_layout.blocks[split.first_block + i]);
+                    {
+                        if (stopped())
+                            return;
+                        const auto& block = m_layout.blocks[split.first_block + i];
+                        copySources(block);
+                        crc = crc32c_combine(crc, split.parts[i].checksum, size_t(block.bytes));
+                    }
+                    finishBlock(split.first_block, crc);
                 }
 
                 m_files[file].segments = { { u32(split.first_block), 0, size } };
-
                 m_observer.onBlock(split.first_block, m_layout.blocks[split.first_block].bytes, size, WriteObserver::Result::Stored);
                 for (size_t i = 1; i < split.parts.size(); ++i)
                 {
@@ -1255,22 +1492,33 @@ namespace mango::filesystem::hbs
                 {
                     std::lock_guard<std::mutex> lock(split.mutex);
 
-                    if (!store)
+                    if (!split.committed)
                     {
-                        if (!split.any_compressed)
-                        {
-                            split.any_compressed = true;
+                        const u64 size = m_files[file].size;
+                        const u64 required = size - size * m_store_threshold / 100;
+                        if (!store)
+                            split.saved += block.bytes - compressed.size;
+
+                        const bool last = split.pending_count + 1 == split.parts.size();
+                        if (!store && split.saved >= required)
                             storePendingParts(split);
-                        }
-                    }
-                    else if (!split.any_compressed)
-                    {
-                        split.parts[block.part_index].pending = true;
-                        if (++split.pending_count == split.parts.size())
+                        else if (last)
+                        {
                             fuseParts(split, file);
+                            return;
+                        }
+                        else if (!store && !reservePending(compressed.size))
+                            storePendingParts(split);
                         else
+                        {
+                            auto& part = split.parts[block.part_index];
+                            part.pending = true;
+                            ++split.pending_count;
+                            if (!store)
+                                part.compressed = std::make_unique<Buffer>(compressed);
                             m_observer.onStage(index, WriteObserver::Stage::Wait);
-                        return;
+                            return;
+                        }
                     }
                 }
 
@@ -1368,7 +1616,8 @@ namespace mango::filesystem::hbs
 
                 const u64 file_offset = m_offset + temp.size();
                 hbs::writeFileArray(stream, m_files);
-                hbs::writeIndex(stream, block_offset, file_offset);
+                hbs::writeIndex(stream, block_offset, file_offset, temp, m_crc);
+                m_crc = crc32c(m_crc, temp);
 
                 write(temp.data(), temp.size());
             }
@@ -1378,7 +1627,7 @@ namespace mango::filesystem::hbs
                 : m_layout(layout)
                 , m_compressor(getCompressor(options.method))
                 , m_level(std::clamp(options.level, 0, 10))
-                , m_store_threshold(options.store_threshold)
+                , m_store_threshold(std::min<size_t>(100, options.store_threshold))
                 , m_observer(observer)
                 , m_output(archive)
                 , m_blocks(layout.blocks.size())
@@ -1418,6 +1667,7 @@ namespace mango::filesystem::hbs
                 LittleEndianPointer p = magic;
                 p.write32(HBS_MAGIC0);
                 write(magic, sizeof(magic));
+                m_crc = crc32c(0, ConstMemory(magic, sizeof(magic)));
             }
 
             void run(WriteResult& result, const ChangeReview& review)
@@ -1453,6 +1703,7 @@ namespace mango::filesystem::hbs
                 result.blocks = m_blocks.size();
                 result.bytes_in = m_layout.bytes;
                 result.bytes_out = m_offset;
+                result.archive_crc = m_crc;
                 result.write_ms = Time::ms() - time0 - review_ms;
             }
         };
@@ -1659,6 +1910,33 @@ namespace mango::filesystem::hbs
             {
                 Writer writer(partial, layout, options, observer ? *observer : default_observer);
                 writer.run(result, review);
+            }
+
+            if (options.verifyWrite)
+            {
+                // Close the writer first. Compare against what we intended to write,
+                // never against a checksum read from the same potentially bad file.
+                const u64 total = result.bytes_out;
+                auto update = [&](u64 done)
+                {
+                    if (!options.verifyWrite(done, total) || (observer && observer->isCancelled()))
+                        MANGO_EXCEPTION("Cancelled.");
+                };
+                update(0);
+                filesystem::File file(partial);
+                if (file.size() != total)
+                    MANGO_EXCEPTION("[hbs] Readback size mismatch.");
+
+                u32 crc = 0;
+                for (u64 done = 0; done < total; )
+                {
+                    const size_t bytes = size_t(std::min<u64>(total - done, 16 << 20));
+                    crc = crc32c(crc, ConstMemory(file.data() + done, bytes));
+                    done += bytes;
+                    update(done);
+                }
+                if (crc != result.archive_crc)
+                    MANGO_EXCEPTION("[hbs] Readback checksum mismatch.");
             }
 
             fs::rename(partial_path, archive_path, error);

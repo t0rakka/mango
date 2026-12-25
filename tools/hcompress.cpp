@@ -404,7 +404,7 @@ public:
                 for (const auto& change : changes)
                 {
                     const bool removed = change.kind == hbs::SourceChange::Kind::Removed;
-                    fmt::print(stderr, "  {}: {}\n", removed ? "Removed" : "Modified", change.filename);
+                    fmt::print(stderr, "  {}: {} ({})\n", removed ? "Removed" : "Modified", change.filename, change.reason);
                 }
                 return true;
             };
