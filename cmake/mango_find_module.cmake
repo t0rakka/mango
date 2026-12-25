@@ -731,15 +731,7 @@ function (mango_link_libraries)
         find_module(mango-core LZ4 ${INTERFACE} OPTIONAL liblz4 lz4 lz4::lz4 0)
     endif ()
 
-    if (LIBRARY_ISAL)
-        find_module(mango-core ISAL ${INTERFACE} OPTIONAL libisal unofficial-isal unofficial::isal::isal 0)
-    endif ()
-
     message("[Optional Libraries: image]")
-
-    if (LIBRARY_ISAL)
-        find_module(mango-image ISAL ${INTERFACE} OPTIONAL libisal unofficial-isal unofficial::isal::isal 0)
-    endif ()
 
     if (IMAGE_FORMAT_JXR)
         find_module(mango-image JXR ${INTERFACE} OPTIONAL libjxr JXR "" 0)

@@ -17,7 +17,6 @@
                 "zlib",
                 "libdeflate",
                 "zstd",
-                "isal",
                 "lz4",
                 "bzip2"
             ]

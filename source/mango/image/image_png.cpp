@@ -11,33 +11,6 @@
     #include <zlib.h>
 #endif
 
-#ifdef MANGO_ENABLE_ISAL
-
-    #if !defined(MANGO_CPU_ARM)
-        #define USE_ISAL_ENCODE /* ISAL encoder is corrupted on ARM */
-        #define USE_ISAL_DECODE /* ISAL decoder is slower than ZLIB on ARM */
-    #endif
-
-    #if defined(USE_ISAL_ENCODE) || defined(USE_ISAL_DECODE)
-        // Why you have to be like that.. on Windows we assume VCPKG packaging for others BREW/APT
-        #if defined(MANGO_PLATFORM_WINDOWS)
-            #include <isal/igzip_lib.h>
-        #else
-            #include <isa-l/igzip_lib.h>
-        #endif
-    #endif
-
-#endif
-
-// Incremental inflate (progressive decode) and segmented deflate (parallel encode)
-// need ISA-L or zlib; without them PNG uses the whole-buffer libdeflate/inflatelib path.
-#if defined(USE_ISAL_DECODE) || defined(MANGO_ENABLE_ZLIB)
-    #define PNG_STREAM_DECODE
-#endif
-#if defined(USE_ISAL_ENCODE) || defined(MANGO_ENABLE_ZLIB)
-    #define PNG_STREAM_ENCODE
-#endif
-
 // https://www.w3.org/TR/2003/REC-PNG-20031110/
 // https://www.w3.org/TR/png-3/
 // https://wiki.mozilla.org/APNG_Specification
@@ -3464,11 +3437,7 @@ namespace
         // skip zlib header
         size_t first = 2;
 
-#ifdef USE_ISAL_DECODE
-        auto decompress = getCompressor(Compressor::ISAL).decompress;
-#else
         auto decompress = getCompressor(Compressor::DEFLATE).decompress;
-#endif
 
         for (ConstMemory memory : m_parallel_segments)
         {
@@ -3647,120 +3616,9 @@ namespace
 
         // ----------------------------------------------------------------------
 
-#if defined(PNG_STREAM_DECODE)
+#if defined(MANGO_ENABLE_ZLIB)
         if (m_interface->callback)
         {
-#if defined(USE_ISAL_DECODE)
-
-            inflate_state state;
-            isal_inflate_init(&state);
-
-            // skip zlib header
-            size_t first = 2;
-
-            Buffer compressed;
-
-            const size_t lastIndex = m_idat.size() - 1;
-            const size_t packetSize = 0x20000;
-
-            int y0 = 0;
-
-            for (size_t i = 0; i < m_idat.size(); ++i)
-            {
-                compressed.append(m_idat[i]);
-
-                // decompress only when enough data or last IDAT
-                if (compressed.size() < packetSize && i < lastIndex)
-                {
-                    continue;
-                }
-
-                state.next_in = const_cast<u8*>(compressed.data() + first);
-                state.avail_in = u32(compressed.size() - first);
-                first = 0;
-
-                if (m_interface->cancelled)
-                {
-                    return false;
-                }
-
-                state.next_out = buffer.address + state.total_out;
-                state.avail_out = u32(buffer.size - state.total_out);
-
-                int s = isal_inflate(&state);
-
-                const char* error = nullptr;
-                switch (s)
-                {
-                    case ISAL_DECOMP_OK:
-                        break;
-                    case ISAL_END_INPUT:
-                        error = "ISAL_END_INPUT.";
-                        break;
-                    case ISAL_NEED_DICT:
-                        error = "ISAL_NEED_DICT.";
-                        break;
-                    case ISAL_OUT_OVERFLOW:
-                        error = "ISAL_OUT_OVERFLOW.";
-                        break;
-                    case ISAL_INVALID_BLOCK:
-                        error = "ISAL_INVALID_BLOCK.";
-                        break;
-                    case ISAL_INVALID_SYMBOL:
-                        error = "ISAL_INVALID_SYMBOL.";
-                        break;
-                    case ISAL_INVALID_LOOKBACK:
-                        error = "ISAL_INVALID_LOOKBACK.";
-                        break;
-                    case ISAL_INVALID_WRAPPER:
-                        error = "ISAL_INVALID_WRAPPER.";
-                        break;
-                    case ISAL_UNSUPPORTED_METHOD:
-                        error = "ISAL_UNSUPPORTED_METHOD.";
-                        break;
-                    case ISAL_INCORRECT_CHECKSUM:
-                        error = "ISAL_INCORRECT_CHECKSUM.";
-                        break;
-                    default:
-                        error = "UNDEFINED.";
-                        break;
-                }
-
-                if (error)
-                {
-                    status.setError(error);
-                    return false;
-                }
-
-                if (!m_interlace)
-                {
-                    int y1 = int(state.total_out / bytes_per_line);
-                    process_range(target, buffer.address + bytes_per_line * y0, y0, y1);
-                    y0 = y1;
-                }
-
-                compressed.resize(0);
-            }
-
-
-            printLine(Print::Debug, "  output bytes: {}", state.total_out);
-
-            if (m_interface->cancelled)
-            {
-                return false;
-            }
-
-            trace1.stop();
-            Trace trace2("decode", "process");
-
-            // process image
-            if (m_interlace)
-            {
-                process_image(target, buffer);
-            }
-
-#else
-
             z_stream stream;
 
             stream.zalloc = Z_NULL;
@@ -3849,10 +3707,9 @@ namespace
             {
                 process_image(target, buffer);
             }
-#endif
         }
         else
-#endif // defined(PNG_STREAM_DECODE)
+#endif // defined(MANGO_ENABLE_ZLIB)
         {
             Buffer compressed;
 
@@ -4495,14 +4352,14 @@ namespace
         Buffer buffer(bytes_per_scan * surface.height);
 
         const int N = div_ceil(surface.height, segment_height);
-#if defined(PNG_STREAM_ENCODE)
+#if defined(MANGO_ENABLE_ZLIB)
         const int level = math::clamp(options.compression, 0, 9);
 #else
         MANGO_UNREFERENCED(options);
 #endif
 
         // fpng: 4-byte symbols → 32-bit pixels (factor 1) or 64-bit as two symbols (factor 2)
-        // Luminance I/IA at 8/16 bpp fall through to the zlib/isal path below.
+        // Luminance I/IA at 8/16 bpp fall through to the zlib path below.
         int fpng_factor = 0;
         switch (surface.format.bits)
         {
@@ -4589,110 +4446,7 @@ namespace
                 }
                 else
                 {
-#if defined(USE_ISAL_ENCODE)
-
-                constexpr size_t TEMP_SIZE = 128 * 1024;
-                Buffer temp(TEMP_SIZE);
-
-                isal_zstream zstream;
-                isal_deflate_init(&zstream);
-
-                zstream.next_in = source.address;
-                zstream.avail_in = u32(source.size);
-                zstream.next_out = temp;
-                zstream.avail_out = u32(TEMP_SIZE);
-
-                // defaults
-                size_t level_buffer_size = 0;
-                zstream.level = 0;
-
-                switch (level)
-                {
-                    case 0:
-                    case 1:
-                    case 2:
-                        zstream.level = 0;
-                        level_buffer_size = ISAL_DEF_LVL0_DEFAULT;
-                        break;
-
-                    case 3:
-                    case 4:
-                    case 5:
-                        zstream.level = 1;
-                        level_buffer_size = ISAL_DEF_LVL1_DEFAULT;
-                        break;
-
-                    case 6:
-                    case 7:
-                    case 8:
-                        zstream.level = 2;
-                        level_buffer_size = ISAL_DEF_LVL2_DEFAULT;
-                        break;
-
-                    case 9:
-                    case 10:
-                        zstream.level = 3;
-                        level_buffer_size = ISAL_DEF_LVL3_DEFAULT;
-                        break;
-                }
-
-                Buffer level_buffer(level_buffer_size);
-
-                zstream.level_buf_size = static_cast<uint32_t>(level_buffer.size());
-                zstream.level_buf = level_buffer.data();
-
-                zstream.end_of_stream = 0;
-                zstream.flush = NO_FLUSH;
-
-                zstream.gzip_flag = IGZIP_ZLIB;
-                zstream.hist_bits = 15; // log2 compression window size
-
-                Buffer compressed;
-
-                while (zstream.avail_in != 0)
-                {
-                    int res = isal_deflate(&zstream);
-                    if (res != COMP_OK)
-                    {
-                        encoding_failure = true;
-                        return;
-                    }
-
-                    if (zstream.avail_out == 0)
-                    {
-                        compressed.append(temp, TEMP_SIZE);
-                        zstream.next_out = temp;
-                        zstream.avail_out = u32(TEMP_SIZE);
-                    }
-                }
-
-                compressed.append(temp, TEMP_SIZE - zstream.avail_out);
-                zstream.next_out = temp;
-                zstream.avail_out = u32(TEMP_SIZE);
-
-                if (is_last)
-                {
-                    zstream.end_of_stream = 1;
-                    zstream.flush = FULL_FLUSH;
-                }
-                else
-                {
-                    zstream.flush = FULL_FLUSH;
-                }
-
-                int res = isal_deflate(&zstream);
-                if (res != ZSTATE_END && res != COMP_OK)
-                {
-                    encoding_failure = true;
-                    return;
-                }
-
-                compressed.append(temp, TEMP_SIZE - zstream.avail_out);
-
-                segment_memory = compressed.acquire();
-                segment_adler = adler32(1, source);
-
-#elif defined(MANGO_ENABLE_ZLIB)
+#if defined(MANGO_ENABLE_ZLIB)
 
                 constexpr size_t TEMP_SIZE = 128 * 1024;
                 Buffer temp(TEMP_SIZE);
@@ -4748,7 +4502,7 @@ namespace
 
 #else
 
-                // not reached: write_png() selects the serial encoder (no PNG_STREAM_ENCODE)
+                // not reached: write_png() selects the serial encoder (no MANGO_ENABLE_ZLIB)
                 encoding_failure = true;
                 return;
 
@@ -4788,9 +4542,7 @@ namespace
 
         if (encoding_failure)
         {
-#if defined(USE_ISAL_ENCODE)
-            status.setError(fpng_factor ? "fpng encoding failure." : "ISAL encoding failure.");
-#elif defined(MANGO_ENABLE_ZLIB)
+#if defined(MANGO_ENABLE_ZLIB)
             status.setError(fpng_factor ? "fpng encoding failure." : "ZLib encoding failure.");
 #else
             status.setError("fpng encoding failure.");
@@ -4850,10 +4602,10 @@ namespace
             segment_height = 0; // parallel encoder only supports 24 and 32 bit color
         }
 
-#if !defined(PNG_STREAM_ENCODE)
+#if !defined(MANGO_ENABLE_ZLIB)
         if (surface.format.bits != 32 && surface.format.bits != 64)
         {
-            segment_height = 0; // only the fpng formats encode in segments without zlib / ISA-L
+            segment_height = 0; // only the fpng formats encode in segments without zlib
         }
 #endif
 

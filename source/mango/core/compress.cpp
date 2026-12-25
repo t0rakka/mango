@@ -54,15 +54,6 @@
     #include <bzlib.h>
 #endif
 
-#if defined(MANGO_ENABLE_ISAL)
-    // Why you have to be like that.. on Windows we assume VCPKG packaging for others BREW/APT
-    #if defined(MANGO_PLATFORM_WINDOWS)
-        #include <isal/igzip_lib.h>
-    #else
-        #include <isa-l/igzip_lib.h>
-    #endif
-#endif
-
 namespace mango
 {
 
@@ -1579,173 +1570,6 @@ namespace lzav
 
 } // namespace lzav
 
-// ----------------------------------------------------------------------------
-// isal
-// ----------------------------------------------------------------------------
-
-namespace isal
-{
-
-#if defined(MANGO_ENABLE_ISAL)
-
-    size_t bound(size_t size)
-    {
-        // ISAL has no bound API; stateless docs say max expansion is input + stored
-        // block header(s). Raw DEFLATE worst-case bound matches libdeflate.
-        const size_t safety_margin = 2048;
-        return deflate::bound(size) + safety_margin;
-    }
-
-    CompressionStatus compress(Memory dest, ConstMemory source, int level)
-    {
-        isal_zstream stream;
-        isal_deflate_stateless_init(&stream);
-
-        stream.next_in = const_cast<u8*>(source.address);
-        stream.avail_in = u32(source.size);
-        stream.next_out = dest.address;
-        stream.avail_out = u32(dest.size);
-
-        size_t level_buffer_size = 0;
-        stream.level = 0;
-
-        switch (level)
-        {
-            case 0:
-            case 1:
-            case 2:
-                stream.level = 0;
-                level_buffer_size = ISAL_DEF_LVL0_DEFAULT;
-                break;
-
-            case 3:
-            case 4:
-            case 5:
-                stream.level = 1;
-                level_buffer_size = ISAL_DEF_LVL1_DEFAULT;
-                break;
-
-            case 6:
-            case 7:
-            case 8:
-                stream.level = 2;
-                level_buffer_size = ISAL_DEF_LVL2_DEFAULT;
-                break;
-
-            case 9:
-            case 10:
-                stream.level = 3;
-                level_buffer_size = ISAL_DEF_LVL3_DEFAULT;
-                break;
-        }
-
-        Buffer temp(level_buffer_size);
-
-        stream.level_buf_size = static_cast<uint32_t>(temp.size());
-        stream.level_buf = temp.data();
-
-        CompressionStatus status;
-
-        int s = isal_deflate_stateless(&stream);
-
-        const char* error = nullptr;
-        switch (s)
-        {
-            case COMP_OK:
-                status.size = stream.total_out;
-                break;
-
-            case INVALID_FLUSH:
-                error = "INVALID_FLUSH.";
-                break;
-            case ISAL_INVALID_LEVEL:
-                error = "ISAL_INVALID_LEVEL.";
-                break;
-            case ISAL_INVALID_LEVEL_BUF:
-                error = "ISAL_INVALID_LEVEL_BUF.";
-                break;
-            case STATELESS_OVERFLOW:
-                error = "STATELESS_OVERFLOW.";
-                break;
-            default:
-                error = "UNDEFINED.";
-                break;
-        }
-
-        if (error)
-        {
-            status.setError(error);
-        }
-
-        return status;
-    }
-
-    CompressionStatus decompress(Memory dest, ConstMemory source)
-    {
-        inflate_state state;
-
-        isal_inflate_init(&state);
-
-        state.next_out = dest.address;
-        state.avail_out = u32(dest.size);
-        state.next_in = const_cast<u8*>(source.address);
-        state.avail_in = u32(source.size);
-
-        CompressionStatus status;
-
-        int s = isal_inflate_stateless(&state);
-
-        const char* error = nullptr;
-        switch (s)
-        {
-            case ISAL_DECOMP_OK:
-                status.size = state.total_out;
-                break;
-
-            case ISAL_END_INPUT:
-                error = "ISAL_END_INPUT.";
-                break;
-            case ISAL_NEED_DICT:
-                error = "ISAL_NEED_DICT.";
-                break;
-            case ISAL_OUT_OVERFLOW:
-                error = "ISAL_OUT_OVERFLOW.";
-                break;
-            case ISAL_INVALID_BLOCK:
-                error = "ISAL_INVALID_BLOCK.";
-                break;
-            case ISAL_INVALID_SYMBOL:
-                error = "ISAL_INVALID_SYMBOL.";
-                break;
-            case ISAL_INVALID_LOOKBACK:
-                error = "ISAL_INVALID_LOOKBACK.";
-                break;
-            case ISAL_INVALID_WRAPPER:
-                error = "ISAL_INVALID_WRAPPER.";
-                break;
-            case ISAL_UNSUPPORTED_METHOD:
-                error = "ISAL_UNSUPPORTED_METHOD.";
-                break;
-            case ISAL_INCORRECT_CHECKSUM:
-                error = "ISAL_INCORRECT_CHECKSUM.";
-                break;
-            default:
-                error = "UNDEFINED.";
-                break;
-        }
-
-        if (error)
-        {
-            status.setError(error);
-        }
-
-        return status;
-    }
-
-#endif
-
-} // namespace isal
-
     const std::vector<Compressor> g_compressors =
     {
         { Compressor::NONE,         "none",         nocompress::bound,   nocompress::compress,   nocompress::decompress },
@@ -1774,9 +1598,6 @@ namespace isal
         { Compressor::LZMA,         "lzma",         lzma::bound,         lzma::compress,         lzma::decompress },
         { Compressor::LZMA2,        "lzma2",        lzma2::bound,        lzma2::compress,        lzma2::decompress },
         { Compressor::PPMD8,        "ppmd8",        ppmd8::bound,        ppmd8::compress,        ppmd8::decompress },
-#endif
-#if defined(MANGO_ENABLE_ISAL)
-        { Compressor::ISAL,          "isal",        isal::bound,         isal::compress,         isal::decompress },
 #endif
     };
 

@@ -10,7 +10,7 @@ Raspberry Pi OS and other apt-based distros use the same packages.
 
 ### Dependencies
 
-    sudo apt-get install cmake ninja-build pkg-config g++ libfmt-dev zlib1g-dev libdeflate-dev libzstd-dev liblcms2-dev libjxl-dev libopenjp2-7-dev libwebp-dev libavif-dev libheif-dev libraw-dev libisal-dev liblz4-dev libbz2-dev mesa-common-dev libgl1-mesa-dev libegl-dev glslang-dev libfreetype-dev libharfbuzz-dev libjpeg-dev libpng-dev libx11-dev libxext-dev libxrandr-dev libx11-xcb-dev libxcb1-dev libxcb-xkb-dev libxcb-keysyms1-dev libxcb-icccm4-dev libxcb-randr0-dev libxcb-sync-dev libxcb-glx0-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libwayland-bin wayland-protocols libdecor-0-dev libvulkan-dev
+    sudo apt-get install cmake ninja-build pkg-config g++ libfmt-dev zlib1g-dev libdeflate-dev libzstd-dev liblcms2-dev libjxl-dev libopenjp2-7-dev libwebp-dev libavif-dev libheif-dev libraw-dev liblz4-dev libbz2-dev mesa-common-dev libgl1-mesa-dev libegl-dev glslang-dev libfreetype-dev libharfbuzz-dev libjpeg-dev libpng-dev libx11-dev libxext-dev libxrandr-dev libx11-xcb-dev libxcb1-dev libxcb-xkb-dev libxcb-keysyms1-dev libxcb-icccm4-dev libxcb-randr0-dev libxcb-sync-dev libxcb-glx0-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libwayland-bin wayland-protocols libdecor-0-dev libvulkan-dev
 
 **Ubuntu 24.04 (noble):** distro `libjxl-dev` may be too old — see [JPEG XL on the hub page](setup.md#jpeg-xl-libjxl).
 
@@ -22,7 +22,7 @@ Manjaro, EndeavourOS, and other pacman-based distros use the same packages.
 
 ### Dependencies
 
-    sudo pacman -S cmake ninja pkgconf gcc fmt zlib libdeflate zstd lcms2 libjxl openjpeg2 libwebp libavif libheif libraw isa-l lz4 bzip2 jxrlib mesa glu glslang freetype2 harfbuzz libjpeg-turbo libpng vulkan-headers vulkan-icd-loader libx11 libxext libxrandr libxcb xcb-util-keysyms xcb-util-wm libxkbcommon libxkbcommon-x11 wayland wayland-protocols libdecor
+    sudo pacman -S cmake ninja pkgconf gcc fmt zlib libdeflate zstd lcms2 libjxl openjpeg2 libwebp libavif libheif libraw lz4 bzip2 jxrlib mesa glu glslang freetype2 harfbuzz libjpeg-turbo libpng vulkan-headers vulkan-icd-loader libx11 libxext libxrandr libxcb xcb-util-keysyms xcb-util-wm libxkbcommon libxkbcommon-x11 wayland wayland-protocols libdecor
 
 ## Building
 

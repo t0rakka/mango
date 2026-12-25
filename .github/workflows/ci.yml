@@ -174,7 +174,7 @@ jobs:
             libwayland-dev wayland-protocols \
             libfmt-dev zlib1g-dev libdeflate-dev libzstd-dev liblcms2-dev \
             libopenjp2-7-dev libwebp-dev libavif-dev libheif-dev \
-            libraw-dev libisal-dev liblz4-dev libbz2-dev libjxr-dev \
+            libraw-dev liblz4-dev libbz2-dev libjxr-dev \
             mesa-common-dev libgl1-mesa-dev libvulkan-dev \
             libfreetype-dev libharfbuzz-dev \
             libjpeg-dev libpng-dev
@@ -229,7 +229,7 @@ jobs:
       - name: Install dependencies
         run: |
           brew install cmake ninja fmt zlib libdeflate zstd lcms2 jpeg-xl openjpeg webp \
-            libavif libheif libraw isa-l lz4 bzip2 freetype harfbuzz \
+            libavif libheif libraw lz4 bzip2 freetype harfbuzz \
             libjpeg-turbo libpng glslang molten-vk vulkan-headers \
             vulkan-loader
 

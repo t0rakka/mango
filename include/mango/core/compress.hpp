@@ -214,7 +214,6 @@ namespace mango
             LZMA,
             LZMA2,
             PPMD8,
-            ISAL,
         } method = NONE;
         std::string name;
 
