@@ -194,6 +194,32 @@ function (locate_module Prefix ModuleName PackageName ImportedTarget Version Out
         return ()
     endif ()
 
+    # Debian/Ubuntu OpenJPEGConfig.cmake imports JPIP libraries and CLI tools that
+    # libopenjp2-7-dev does not install. CMake then prints missing-file STATUS
+    # lines for targets mango never uses. pkg-config libopenjp2 describes only
+    # the codec library. Fall through to find_package when no .pc file exists.
+    if (${Prefix} STREQUAL "JP2" AND PkgConfig_FOUND AND NOT ModuleName STREQUAL "")
+        if (Version STREQUAL "0")
+            pkg_check_modules(${Prefix} QUIET ${ModuleName})
+        else ()
+            pkg_check_modules(${Prefix} QUIET ${ModuleName}>=${Version})
+        endif ()
+        if (${Prefix}_FOUND)
+            set(${OutFound} TRUE PARENT_SCOPE)
+            set(${Prefix}_FOUND TRUE PARENT_SCOPE)
+            set(${Prefix}_LOCATE_METHOD "pkgconfig" PARENT_SCOPE)
+            set_property(GLOBAL PROPERTY MANGO_LOCATED_${Prefix} TRUE)
+            mango_resolve_located_version(${Prefix} "${PackageName}" "${ModuleName}" pkgconfig _module_version)
+            set(${Prefix}_MODULE_VERSION ${_module_version} PARENT_SCOPE)
+            foreach (_suffix IN ITEMS INCLUDE_DIRS LIBRARY_DIRS LIBRARIES)
+                if (DEFINED ${Prefix}_${_suffix})
+                    set(${Prefix}_${_suffix} ${${Prefix}_${_suffix}} PARENT_SCOPE)
+                endif ()
+            endforeach ()
+            return ()
+        endif ()
+    endif ()
+
     if (NOT PackageName STREQUAL "")
         if (Version STREQUAL "0")
             find_package(${PackageName} QUIET)
