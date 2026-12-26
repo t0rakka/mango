@@ -526,6 +526,35 @@ namespace
         return true;
     }
 
+    bool test_write_cancel()
+    {
+        Workspace workspace;
+        writeFile(g_source + "stored.jpg", makeData(2 << 20, 3));
+        writeFile(g_source + "packed.bin", makeData(2 << 20, 5));
+
+        struct CancelOnRead : hbs::WriteObserver
+        {
+            mutable std::atomic<bool> cancel { false };
+
+            void onStage(size_t, Stage stage) override
+            {
+                if (stage == Stage::Read)
+                    cancel = true;
+            }
+
+            bool isCancelled() const override
+            {
+                return cancel.load();
+            }
+        } observer;
+
+        const auto error = getError([&] { hbs::writeArchive(g_archive, { g_source }, {}, &observer); });
+        CHECK(contains(error, "Cancelled"));
+        CHECK(!exists(g_archive));
+        CHECK(!exists(g_archive + ".partial"));
+        return true;
+    }
+
     bool test_input_progress()
     {
         const auto codecs = getCompressors();
@@ -665,6 +694,7 @@ namespace
         { "legacy 1.0",                  test_legacy },
         { "stored CRCs and index",       test_integrity },
         { "readback rollback",           test_readback_failure },
+        { "write cancel",                test_write_cancel },
         { "input before commit",         test_input_progress },
         { "opportunistic fusion",        test_fusion },
         { "change review",               test_change_review },
