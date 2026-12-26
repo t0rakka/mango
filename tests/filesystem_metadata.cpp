@@ -299,7 +299,17 @@ int main()
     checkArchive("deflate64.zip", "test.png", 0);
     checkArchive("bzip2_crypto.zip", "test.png", 0);
     checkArchive("aes256.zip", "test.png", 0);
-    checkArchive("lzma.7z", "test.png", 0);
+    // The single-file 7z stream has known sizes, but its LZMA properties
+    // live in the archive header, outside the packed data.
+    if (isMapperRegistered(".7z"))
+    {
+        Path path("data/ziptest/lzma.7z/");
+        FileMetadata metadata;
+        check(path.getMetadata(metadata, "test.png"), "lzma.7z/test.png: metadata");
+        check(metadata.method == Compressor::LZMA, "lzma.7z/test.png: method");
+        check(metadata.compressed == 804 && metadata.uncompressed == 990, "lzma.7z/test.png: sizes");
+        check(!metadata.isDirectStorage() && metadata.physical.size == 0, "lzma.7z/test.png: no physical range");
+    }
     checkArchive("normal.rar", "lorem-1.txt", -1);
     checkArchive("solid.rar", "lorem-2.txt", -1);
     checkArchive("test.hbs", "lorem-1.txt", -1);
