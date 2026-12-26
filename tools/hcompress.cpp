@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <optional>
 #include <mango/mango.hpp>
 
 using namespace mango;
@@ -20,41 +21,6 @@ namespace
     static constexpr int status_line_width = 60;
 
 } // namespace
-
-/*
-
-~/data/code/ 9981 files (4927.9 MB)
-
-------------------------------------------------------------------------------------------
-
-zip:    deflate-9
-        942 MB  
-
-real    7m52.331s
-user    7m50.543s
-sys     0m1.208s
-
-------------------------------------------------------------------------------------------
-
-7z:     -m0=lzma2 -mx9 -ms=on
-        568 MB
-
-real    3m6.777s
-user    47m19.115s
-sys     0m12.374s
-
-------------------------------------------------------------------------
-method:  lzma2-10   bzip2-10     zstd-5    miniz-6    lzfse-5     zstd-1
-------------------------------------------------------------------------
-size:      667 MB     830 MB     827 MB     944 MB     943 MB     918 MB
-speed:    56 MB/s   260 MB/s   562 MB/s   624 MB/s   979 MB/s  4038 MB/s
-
-real:      87.8 s     18.9 s      8.8 s      7.9 s     5.0 s       1.2 s
-user:    1682.3 s    367.2 s    169.8 s    154.7 s     90.1 s     18.5 s
-sys:       18.7 s      4.9 s      2.3 s      1.7 s      3.6 s      3.7 s
--------------------------------------------------------------------------
-
-*/
 
 template <typename... T>
 static void replaceLine(fmt::format_string<T...> fmt, T&&... args)
@@ -341,7 +307,7 @@ public:
         std::vector<std::string> inputs;
         std::string output = "result.hbs";
         std::string method = "zstd";
-        int level = 6;
+        std::optional<int> level;
         size_t store_threshold = 95;
         bool developer = false;
         bool verbose = false;
@@ -351,10 +317,13 @@ public:
     {
         hbs::WriteOptions options;
         options.method = args.method;
-        options.level = args.level;
         options.store_threshold = args.store_threshold;
 
         const Compressor compressor = getCompressor(options.method);
+        const auto levels = compressor.levels();
+        options.level = args.level.value_or(levels.balanced);
+        if (levels.clamp(options.level) != options.level)
+            MANGO_EXCEPTION("{} level must be in [{}, {}]", compressor.name, levels.minimum, levels.maximum);
 
         print("Scanning files to compress...");
         std::fflush(stdout);
@@ -426,7 +395,7 @@ public:
             result.bytes_out * 100.0 / std::max(u64(1), result.bytes_in),
             result.write_ms / 1000.0,
             compressor.name,
-            args.level,
+            options.level,
             result.bytes_in / (std::max(u64(1), result.write_ms) * 1024));
     }
 
@@ -441,14 +410,14 @@ public:
     void printCompressors()
     {
         printLine("Compression methods:");
-        print("  ");
-        const char* separator = "";
-        for (const Compressor& compressor : getCompressors())
+        for (const Compressor& codec : getCompressors())
         {
-            print("{}{}", separator, compressor.name);
-            separator = " ";
+            const auto levels = codec.levels();
+            if (levels.minimum == levels.maximum)
+                printLine("  {} [{}]", codec.name, levels.minimum);
+            else
+                printLine("  {} [{}, {}]  balanced {}", codec.name, levels.minimum, levels.maximum, levels.balanced);
         }
-        printLine("");
         printLine("");
     }
 
@@ -468,13 +437,13 @@ public:
                 args.method = value;
             });
 
-        commands.optionInt("--level", "compression level 0..10 (default: 6)",
+        commands.optionInt("--level", "native level (default: balanced for method, zstd 0 stores raw)",
             [&](int value)
             {
                 args.level = value;
             });
 
-        commands.flag("--store", "store incompressible data uncompressed",
+        commands.flag("--store", "store all input files without compression",
             [&]()
             {
                 args.store_threshold = 0;
@@ -509,7 +478,7 @@ int main(int argc, const char* argv[])
     CommandLine commands(argc, argv);
     configureParser(commands, args);
 
-    if (argc < 2)
+    if (argc < 2 || (argc == 2 && std::string_view(argv[1]) == "--help"))
     {
         printBanner();
         commands.printHelp();

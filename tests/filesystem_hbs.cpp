@@ -582,8 +582,7 @@ namespace
         if (std::none_of(codecs.begin(), codecs.end(), [](const auto& c) { return c.name == "lzma2"; }))
             return true;
         Workspace workspace;
-        // A single highly compressible subblock must expose input progress
-        // before any payload is committed, independent of thread timing.
+        // HBS compresses once per block, even with an input observer.
         constexpr u64 size = 1 << 20;
         writeFile(g_source + "zeros.bin", std::string(size, '0'));
         struct Observer : hbs::InputObserver
@@ -603,7 +602,17 @@ namespace
         hbs::WriteOptions options;
         options.method = "lzma2";
         hbs::writeArchive(g_archive, { g_source }, options, &observer);
-        CHECK(observer.intermediate && observer.consumed == size && observer.committed == size);
+        CHECK(!observer.intermediate && observer.consumed == size && observer.committed == size);
+
+        for (const char* name : {"none", "zstd"})
+        {
+            if (std::none_of(codecs.begin(), codecs.end(), [=](const auto& c) { return c.name == name; }))
+                continue;
+            options.method = name;
+            options.level = 0;
+            auto layout = hbs::planLayout(hbs::gatherInputs({ g_source }), options);
+            CHECK(layout.blocks.size() == 1 && layout.blocks.front().kind == hbs::LayoutBlock::Kind::Stored);
+        }
         return true;
     }
 

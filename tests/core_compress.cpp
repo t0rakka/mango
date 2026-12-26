@@ -559,11 +559,11 @@ namespace
 
 #if defined(MANGO_ENABLE_ZSTD)
         CHECK(roundtrip_block(zstd::bound, zstd::compress, zstd::decompress, source, 0));
-        CHECK(roundtrip_block(zstd::bound, zstd::compress, zstd::decompress, source, 10));
+        CHECK(roundtrip_block(zstd::bound, zstd::compress, zstd::decompress, source, getCompressor(Compressor::ZSTD).levels().maximum));
 #endif
 #if defined(TEST_ZLIB_ENCODE)
         CHECK(roundtrip_block(zlib::bound, zlib::compress, zlib::decompress, source, 0));
-        CHECK(roundtrip_block(zlib::bound, zlib::compress, zlib::decompress, source, 10));
+        CHECK(roundtrip_block(zlib::bound, zlib::compress, zlib::decompress, source, getCompressor(Compressor::ZLIB).levels().maximum));
 #endif
 
         return true;
@@ -693,6 +693,25 @@ namespace
         return true;
     }
 
+    bool test_native_levels()
+    {
+        for (const auto& codec : getCompressors())
+        {
+#if !defined(MANGO_ENABLE_LIBDEFLATE)
+            if (codec.method == Compressor::DEFLATE)
+                continue;
+#endif
+#if !defined(TEST_ZLIB_ENCODE)
+            if (codec.method == Compressor::ZLIB)
+                continue;
+#endif
+            const auto levels = codec.levels();
+            for (int level : {levels.minimum, levels.maximum})
+                CHECK(roundtrip_buffer(codec.bound, codec.compress, codec.decompress, 8192, level));
+        }
+        return true;
+    }
+
     bool test_compress_chunks()
     {
         Buffer source(1024 * 1024 + 17);
@@ -704,6 +723,17 @@ namespace
         }
         for (auto& codec : getCompressors())
         {
+            const auto levels = codec.levels();
+            CHECK(levels.minimum <= levels.maximum);
+            CHECK(levels.clamp(levels.fast) == levels.fast);
+            CHECK(levels.clamp(levels.balanced) == levels.balanced);
+            CHECK(levels.clamp(levels.fastDecode) == levels.fastDecode);
+            if (codec.method == Compressor::ZSTD)
+                CHECK(levels.maximum >= 20 && levels.balanced == 2);
+#if defined(MANGO_ENABLE_LIBDEFLATE)
+            if (codec.method == Compressor::DEFLATE)
+                CHECK(levels.maximum == 12);
+#endif
             Buffer expected(codec.bound(source.size()));
             auto whole = codec.compress(expected, source, 3);
             // A decoder-only build can still register the method.
@@ -758,7 +788,7 @@ namespace
                 size_t previous = 0;
                 auto observe = [&](ConstMemory, size_t processed)
                 {
-                    if (processed < previous || processed - previous > 65536)
+                    if (processed < previous || processed - previous > 131072)
                         return false;
                     previous = processed;
                     return true;
@@ -786,6 +816,7 @@ namespace
 #if defined(MANGO_ENABLE_LIBDEFLATE)
         { "deflate roundtrip", test_deflate_roundtrip },
 #endif
+        { "native level endpoints", test_native_levels },
         { "chunked compression", test_compress_chunks },
         { "threaded lzma streams", test_lzma_threads },
         { "lzma and lzma2 levels", test_lzma_levels },

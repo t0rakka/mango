@@ -2280,6 +2280,45 @@ namespace mango::filesystem
             return 0;
         }
 
+        bool getMetadata(FileMetadata& metadata, const std::string& filename) const override
+        {
+            const FileHeader* file = m_index.m_folders.getHeader(filename);
+            if (!file || file->is_folder || file->encrypted || file->folder_index < 0)
+                return false;
+
+            // Solid folders share a packed stream. Only attribute a stream
+            // to a file when the file is the sole member of its folder.
+            const auto& archive = m_index.m_header;
+            const size_t index = size_t(file->folder_index);
+            if (!archive.has_pack_info || index >= archive.folders.size() ||
+                (archive.has_substreams && (index >= archive.substreams.num_unpack_streams.size() ||
+                 archive.substreams.num_unpack_streams[index] != 1)))
+                return false;
+
+            const Folder& folder = archive.folders[index];
+            const u64 pack = m_index.m_folder_pack_start[index];
+            if (folder.coders.size() != 1 || folder.packed_indices.size() != 1 ||
+                pack >= archive.pack_info.sizes.size())
+                return false;
+
+            switch (folder.coders.front().codec_id)
+            {
+                case CODEC_COPY: metadata.method = Compressor::NONE; break;
+                case CODEC_LZMA: metadata.method = Compressor::LZMA; break;
+                case CODEC_LZMA2: metadata.method = Compressor::LZMA2; break;
+                case CODEC_DEFLATE: metadata.method = Compressor::DEFLATE; break;
+                case CODEC_BZIP2: metadata.method = Compressor::BZIP2; break;
+                case CODEC_ZSTD: metadata.method = Compressor::ZSTD; break;
+                case CODEC_LZ4: metadata.method = Compressor::LZ4; break;
+                default: return false;
+            }
+            metadata.compressed = archive.pack_info.sizes[size_t(pack)];
+            metadata.uncompressed = file->size;
+            // Decoding may also require properties stored in the 7z header.
+            metadata.physical = {};
+            return true;
+        }
+
         bool isFile(const std::string& filename) const override
         {
             const FileHeader* header = m_index.m_folders.getHeader(filename);

@@ -56,7 +56,7 @@ static void print_help(const char* program)
     printLine("help");
     printLine("Usage: {} <folder> [level]", program);
     printLine("  folder  Directory whose files are loaded and compressed (recursive).");
-    printLine("  level   Compression level (default: 4).");
+    printLine("  level   Native level (default: balanced for each codec).");
 }
 
 void test_compression(ConstMemory input, int level)
@@ -90,7 +90,9 @@ void test_compression(ConstMemory input, int level)
 
         u64 time0 = Time::us();
 
-        size_t bytes = compressor.compress(compressed, input, level);
+        const auto levels = compressor.levels();
+        const int selected = level < 0 ? levels.balanced : levels.clamp(level);
+        size_t bytes = compressor.compress(compressed, input, selected);
 
         u64 time1 = Time::us();
 
@@ -105,7 +107,7 @@ void test_compression(ConstMemory input, int level)
         float rate0 = size / float(time1 - time0);
         float rate1 = size / float(time2 - time1);
 
-        printLine("{:<9} {:>6.1f}% {:>10.1f} MB/s {:>11.1f} MB/s    {}", compressor.name, ratio, rate0, rate1, status);
+        printLine("{:<9} {:>6.1f}% {:>10.1f} MB/s {:>11.1f} MB/s    {}", fmt::format("{}-{}", compressor.name, selected), ratio, rate0, rate1, status);
     }
 }
 
@@ -118,7 +120,7 @@ int main(int argc, const char* argv[])
     }
 
     const std::string folder = argv[1];
-    int level = 4;
+    int level = -1;
 
     if (argc >= 3)
     {

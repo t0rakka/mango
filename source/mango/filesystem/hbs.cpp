@@ -140,7 +140,7 @@ namespace mango::filesystem::hbs
         size_t bound = zstd::bound(temp.size());
         Buffer compressed(bound);
 
-        CompressionStatus status = zstd::compress(compressed, temp, 4);
+        CompressionStatus status = zstd::compress(compressed, temp, 8);
         if (!status)
         {
             MANGO_EXCEPTION("[hbs] {}", status.info);
@@ -1530,11 +1530,20 @@ namespace mango::filesystem::hbs
             {
                 const LayoutBlock& block = m_layout.blocks[index];
 
-                // Stream stored bytes once. A separate checksum pass used to warm
-                // the OS cache, but doubled source traffic on slow, cold drives.
+                // Read and checksum bounded blocks concurrently. Large raw files
+                // remain contiguous and stream through a single I/O buffer.
                 m_observer.onStage(index, WriteObserver::Stage::Read);
                 if (stopped())
                     return;
+                if (block.bytes && block.bytes <= split_block_size)
+                {
+                    Buffer source(size_t(block.bytes));
+                    if (!readBlock(source, block) || stopped())
+                        return;
+                    m_observer.onStage(index, WriteObserver::Stage::Write);
+                    commitData(index, source, Compressor::NONE);
+                    return;
+                }
 
                 m_observer.onStage(index, WriteObserver::Stage::Write);
 
@@ -1651,36 +1660,13 @@ namespace mango::filesystem::hbs
                 Buffer dest;
                 ConstMemory compressed;
                 bool store = true;
-                size_t consumed = 0;
 
                 if (m_store_threshold > 0)
                 {
                     m_observer.onStage(index, WriteObserver::Stage::Compress);
 
                     dest.reset(m_compressor.bound(source.size()));
-                    CompressionStatus status;
-                    if (m_input && (m_compressor.method == Compressor::LZMA2 ||
-                                    m_compressor.method == Compressor::LZMA))
-                    {
-                        size_t written = 0;
-                        auto commit = [&](ConstMemory bytes, size_t processed)
-                        {
-                            if (stopped() || bytes.size > dest.size() - written)
-                                return false;
-                            if (bytes.size)
-                                std::memcpy(dest.data() + written, bytes.address, bytes.size);
-                            written += bytes.size;
-                            if (processed > consumed)
-                                m_input->onInput(processed - consumed);
-                            consumed = processed;
-                            return true;
-                        };
-                        status = m_compressor.compressChunks(source, commit, m_level);
-                    }
-                    else
-                    {
-                        status = m_compressor.compress(dest, source, m_level);
-                    }
+                    const auto status = m_compressor.compress(dest, source, m_level);
 
                     // a block which fails to compress can always be stored
                     store = !status.success || status.size > source.size() * m_store_threshold / 100;
@@ -1692,8 +1678,8 @@ namespace mango::filesystem::hbs
 
                 m_observer.onStage(index, WriteObserver::Stage::Write);
 
-                if (m_input && consumed < source.size())
-                    m_input->onInput(source.size() - consumed);
+                if (m_input && source.size())
+                    m_input->onInput(source.size());
 
                 if (block.kind != LayoutBlock::Kind::Split)
                 {
@@ -1844,8 +1830,9 @@ namespace mango::filesystem::hbs
             Writer(const std::string& archive, const Layout& layout, const WriteOptions& options, WriteObserver& observer)
                 : m_layout(layout)
                 , m_compressor(getCompressor(options.method))
-                , m_level(std::clamp(options.level, 0, 10))
-                , m_store_threshold(std::min<size_t>(100, options.store_threshold))
+                , m_level(options.level == -1 ? m_compressor.levels().balanced : m_compressor.levels().clamp(options.level))
+                , m_store_threshold(m_compressor.method == Compressor::NONE ||
+                    (m_compressor.method == Compressor::ZSTD && !m_level) ? 0 : std::min<size_t>(100, options.store_threshold))
                 , m_observer(observer)
                 , m_input(dynamic_cast<InputObserver*>(&observer))
                 , m_output(archive)
@@ -1997,7 +1984,11 @@ namespace mango::filesystem::hbs
     {
         using Kind = LayoutBlock::Kind;
 
-        const bool single_block = getCompressor(options.method).singleBlock;
+        const Compressor codec = getCompressor(options.method);
+        const bool single_block = codec.singleBlock;
+        // A raw file never needs a split-file savings decision or a second read.
+        const bool store_all = codec.method == Compressor::NONE || !options.store_threshold ||
+            (codec.method == Compressor::ZSTD && options.level == 0);
 
         Layout layout;
         layout.files = std::move(inputs.files);
@@ -2035,14 +2026,22 @@ namespace mango::filesystem::hbs
         {
             const InputFile& file = layout.files[i];
             const bool is_small = file.size <= small_file_size;
-            const bool is_stored = file.size > max_compressed_file_size ||
+            const bool is_stored = store_all || file.size > max_compressed_file_size ||
                 (options.isStored && options.isStored(file.name, file.size));
 
             if (is_stored)
             {
                 // larger files are in a block of their own, which can be memory mapped
                 if (is_small && !single_block)
+                {
+                    if (merged_stored.bytes + file.size > merge_block_size)
+                    {
+                        layout.blocks.push_back(std::move(merged_stored));
+                        merged_stored = LayoutBlock();
+                        merged_stored.kind = Kind::Stored;
+                    }
                     merge(merged_stored, i, file.size);
+                }
                 else
                     append(Kind::Stored, i, file.size);
             }

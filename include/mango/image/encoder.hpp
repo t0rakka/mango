@@ -36,7 +36,10 @@ namespace mango::image
         ConstMemory icc;          // jpg, png, jp2, jxl
 
         float quality = 0.90f;    // jpg, jp2, wp2, heif, jxl: [0.0, 1.0]
-        int compression = 5;      // png, wp2, jxl: [0, 10]
+        // PNG 0 stores, 1..9 use fixed fpng on 32/64-bit pixels or native
+        // zlib/libdeflate otherwise. 10..12 request serial libdeflate.
+        // JPEG XL effort 1..10, WebP2 effort 0..6. Independent of quality.
+        int compression = 5;
         bool parallel = true;     // png
         bool dithering = true;    // gif
         bool lossless = false;    // webp, wp2, jp2, heif, jxl

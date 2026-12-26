@@ -286,7 +286,7 @@ namespace mango::filesystem::hbs
     struct WriteOptions
     {
         std::string method = "zstd";
-        int level = 6;
+        int level = -1; // Compressor::levels().balanced. Zstd 0 and none store raw bytes.
 
         // A block is stored when it compresses to more than this percentage of
         // the original size. Zero stores everything. For split files the same

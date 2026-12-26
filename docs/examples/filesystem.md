@@ -77,7 +77,24 @@ File file(path, "test/flower.jpg");
   - Small files are combined into macroblocks for efficiency
   - LRU caching prevents redundant decompression of macroblocks
 
-### Performance Benchmarks
+### Compression levels
+
+Run `mango-compress` without arguments to list installed codecs, inclusive ranges
+and balanced defaults. For example, `mango-compress --method zstd --level 2 silesia/`
+uses native Zstd level 2. Level 0 with Zstd selects raw HBS storage. Use
+`--method none` for direct storage regardless of the previous codec.
+The CLI rejects out-of-range values. In C++, use `getCompressor(name).levels()`
+for `minimum`, `maximum`, `fast`, `balanced` and `fastDecode`. See
+`mango/core/compress.hpp` for codec-specific memory and effort settings.
+
+HBS encodes independent blocks with whole-buffer calls. Stored files stay
+contiguous and avoid the split-file trial pass. For incremental output use
+`compressChunks` and check `supportsIncrementalOutput()` before relying on
+bounded output buffering. The default callback span limit is 128 KiB.
+
+### Historical performance benchmarks
+
+These measurements predate native levels and use the former scale.
 
 #### Silesia Test Suite (202.1 MB)
 
@@ -89,7 +106,7 @@ File file(path, "test/flower.jpg");
 
 **Mango hbs:**
 ```bash
-> mango-compress silesia/ deflate.zlib 4
+> mango-compress --method zlib --level 4 silesia/
 Compressed: 202.1 MB --> 66.3 MB (32.8%) in 0.12 seconds (deflate.zlib-4, 1710 MB/s)
 ```
 

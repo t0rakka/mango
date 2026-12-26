@@ -936,7 +936,7 @@ namespace
                 g_option_multithread = false;
             });
 
-        commands.optionInt("--compression", "zlib compression level (0-9)",
+        commands.optionInt("--compression", "Mango PNG level (libdeflate 0..12, zlib 0..9, fpng fixed)",
             [](int value)
             {
                 g_option_compression = value;

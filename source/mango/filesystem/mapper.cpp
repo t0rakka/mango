@@ -466,7 +466,7 @@ namespace mango::filesystem
         if (!metadata.isDirectStorage())
         {
             // physical.offset is relative to the container memory
-            if (m_location_filename.empty())
+            if (m_location_filename.empty() || metadata.physical.size != metadata.compressed)
             {
                 metadata.physical = FileRange();
             }

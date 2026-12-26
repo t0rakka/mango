@@ -122,6 +122,7 @@ namespace mango::image
         // block-compressed levels (BC/ASTC/UASTC, etc.) without expanding to RGBA/float.
         // For Basis ETC1S, NONE is not valid — pick a target from ImageHeader::supercompression.
         // Other values select a Basis transcode target (BC7, ETC2, …) supported by the mask.
+        // GPU transcode target. Encoder effort levels belong to ImageEncodeOptions.
         u32 compression = TextureCompression::NONE;
     };
 

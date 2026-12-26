@@ -60,6 +60,27 @@ namespace
         0x44, 0xa1, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
     };
 
+    bool test_png_levels()
+    {
+        Bitmap pixels(128, 128, Format(32, Format::UNORM, Format::RGBA, 8, 8, 8, 8));
+        pixels.clear(0xff112233);
+        for (int level : {0, 1, 9, 10, 12})
+        {
+            MemoryStream stream;
+            ImageEncodeOptions options;
+            options.compression = level;
+            CHECK(pixels.save(stream, ".png", options).success);
+            if (level == 0 && getCompressor(Compressor::ZLIB).levels().maximum)
+                CHECK(stream.size() > 128 * 128 * 4);
+            ImageDecoder decoder(ConstMemory(stream), ".png");
+            Bitmap copy(128, 128, pixels.format);
+            CHECK(decoder.decode(copy).success);
+            for (int y = 0; y < 128; ++y)
+                CHECK(std::memcmp(copy.address(0, y), pixels.address(0, y), 128 * 4) == 0);
+        }
+        return true;
+    }
+
     bool test_frames()
     {
         CHECK(isImageDecoder("animation.apng"));
@@ -104,6 +125,7 @@ namespace
 int main(int argc, char* argv[])
 {
     static const Case cases[] = {
+        { "PNG native levels", test_png_levels },
         { "frames", test_frames },
         { "default_image", test_default_image },
     };

@@ -219,20 +219,13 @@ namespace lz4
 
         CompressionStatus status;
 
-        level = math::clamp(level, 0, 10);
-
-        if (level > 6)
-        {
-            const int compression_level = 1 + (level - 7) * 5;
-            status.size = LZ4_compress_HC(source.cast<const char>(), dest.cast<char>(), source_size, dest_size, compression_level);
-        }
+        if (level <= 1)
+            status.size = LZ4_compress_fast(source.cast<const char>(), dest.cast<char>(), source_size, dest_size, 1);
         else
-        {
-            const int acceleration = 19 - level * 3;
-            status.size = LZ4_compress_fast(source.cast<const char>(), dest.cast<char>(), source_size, dest_size, acceleration);
-        }
+            status.size = LZ4_compress_HC(source.cast<const char>(), dest.cast<char>(), source_size, dest_size,
+                                          std::min(level, LZ4HC_CLEVEL_MAX));
 
-	    if (status.size > dest.size)
+        if (!status.size || status.size > dest.size)
         {
             status.setError("[lz4] compression failed.");
         }
@@ -401,6 +394,11 @@ namespace zstd
         return ZSTD_compressBound(size) + turbo;
     }
 
+    static int compressionLevel(int level)
+    {
+        return math::clamp(level, 0, ZSTD_maxCLevel());
+    }
+
     static void encode(Output& out, ConstMemory source, int level)
     {
         if (!source.size)
@@ -411,14 +409,14 @@ namespace zstd
             out.status.setError("[zstd] memory allocation failed");
             return;
         }
-        size_t result = ZSTD_CCtx_setParameter(ctx.get(), ZSTD_c_compressionLevel, std::max(1, math::clamp(level, 0, 10) * 2));
+        size_t result = ZSTD_CCtx_setParameter(ctx.get(), ZSTD_c_compressionLevel, compressionLevel(level));
         if (!ZSTD_isError(result))
             result = ZSTD_CCtx_setPledgedSrcSize(ctx.get(), source.size);
-        Buffer scratch(out.commit ? ZSTD_CStreamOutSize() : 0);
+        Buffer scratch(2 * ZSTD_CStreamOutSize());
         ZSTD_inBuffer input {source.address, 0, 0};
         while (!ZSTD_isError(result))
         {
-            input.size += std::min(source.size - input.size, ZSTD_CStreamInSize());
+            input.size += std::min(source.size - input.size, 2 * ZSTD_CStreamInSize());
             auto window = out.window(scratch);
             ZSTD_outBuffer output {window.address, window.size, 0};
             const bool last = input.size == source.size;
@@ -433,7 +431,19 @@ namespace zstd
 
     CompressionStatus compress(Memory dest, ConstMemory source, int level)
     {
-        return toBuffer(encode, dest, source, level);
+        // Whole blocks (including HBS) already have contiguous input and output.
+        // Keep the streaming work buffers and incremental commits in compressChunks.
+        CompressionStatus status;
+        if (source.size)
+        {
+            const size_t result = ZSTD_compress(dest.address, dest.size, source.address, source.size,
+                                                compressionLevel(level));
+            if (ZSTD_isError(result))
+                status.setError("[zstd] {}", ZSTD_getErrorName(result));
+            else
+                status.size = result;
+        }
+        return status;
     }
 
     CompressionStatus decompress(Memory dest, ConstMemory source)
@@ -465,7 +475,7 @@ namespace zstd
     public:
         StreamEncoderZSTD(int level)
         {
-            level = math::clamp(level * 2, 1, 20);
+            level = compressionLevel(level);
             z = ZSTD_createCStream();
             ZSTD_initCStream(z, level);
         }
@@ -616,7 +626,7 @@ namespace bzip2
 
     static void encode(Output& out, ConstMemory source, int level)
     {
-        Buffer scratch(out.commit ? 64 * 1024 : 0);
+        Buffer scratch(out.commit ? 128 * 1024 : 0);
         bz_stream stream {};
         if (BZ2_bzCompressInit(&stream, math::clamp(level, 1, 9), 0, 30) != BZ_OK)
         {
@@ -626,7 +636,7 @@ namespace bzip2
         size_t pos = 0;
         for (;;)
         {
-            const size_t n = std::min<size_t>(source.size - pos, 128 * 1024);
+            const size_t n = std::min<size_t>(source.size - pos, 256 * 1024);
             stream.next_in = n ? reinterpret_cast<char*>(const_cast<u8*>(source.address + pos)) : nullptr;
             stream.avail_in = unsigned(n);
             auto window = out.window(scratch);
@@ -739,7 +749,7 @@ namespace zlib
 
     static void encode(Output& out, ConstMemory source, int level)
     {
-        Buffer scratch(out.commit ? 64 * 1024 : 0);
+        Buffer scratch(out.commit ? 128 * 1024 : 0);
         z_stream stream {};
         if (deflateInit(&stream, math::clamp(level, 0, 9)) != Z_OK)
         {
@@ -749,7 +759,7 @@ namespace zlib
         size_t pos = 0;
         for (;;)
         {
-            const size_t n = std::min<size_t>(source.size - pos, 128 * 1024);
+            const size_t n = std::min<size_t>(source.size - pos, 256 * 1024);
             stream.next_in = n ? reinterpret_cast<Bytef*>(const_cast<u8*>(source.address + pos)) : nullptr;
             stream.avail_in = unsigned(n);
             auto window = out.window(scratch);
@@ -898,13 +908,10 @@ namespace lzma
 
     static void configure(CLzmaEncProps& props, int level, size_t size)
     {
-        level = math::clamp(level, 0, 10);
-        // Mango level 6 maps to SDK default 5. Use a predictable memory
-        // ladder instead of the SDK's large dictionaries per concurrent job.
-        props.level = level ? level - 1 : 0;
-        props.dictSize = UInt32(1) << (16 + level);
+        props.level = math::clamp(level, 0, 9);
         props.reduceSize = size;
-        props.fb = 16 + level * 8;
+        LzmaEncProps_Normalize(&props);
+        props.dictSize = std::min<UInt32>(props.dictSize, 64u << 20);
         props.numThreads = 1;
     }
 
@@ -941,6 +948,9 @@ namespace lzma
             {
                 auto& streams = *static_cast<const Streams*>(p);
                 std::lock_guard lock(streams.sink);
+                // Keep output flowing immediately, coalesce progress-only calls.
+                if (input >= streams.out.consumed && input - streams.out.consumed < 64 * 1024)
+                    return SZ_OK;
                 return streams.out.emit({}, size_t(input)) ? SZ_OK : SZ_ERROR_PROGRESS;
             };
         }
@@ -1118,7 +1128,7 @@ namespace ppmd8
     struct OutputStreamPPMD8 : IByteOut
     {
         Output& out;
-        Buffer buffer {64 * 1024};
+        Buffer buffer {128 * 1024};
         size_t offset = 0;
         size_t pos = 0;
 
@@ -1171,9 +1181,8 @@ namespace ppmd8
 
     static void encode(Output& out, ConstMemory source, int level)
     {
-        level = math::clamp(level, 0, 10);
-        const u16 order = level + 2;
-        const u16 memory = 8 + level * 12;
+        const u16 order = u16(math::clamp(level, 2, 16));
+        const u16 memory = (order - 1) * 8;
         const u16 header = ((memory - 1) << 4) | (order - 1);
         const u8 bytes[] = {u8(header), u8(header >> 8)};
         if (!out.emit({bytes, 2}, 0))
@@ -1193,7 +1202,7 @@ namespace ppmd8
         while (stream.pos < source.size && out.status.success)
         {
             Ppmd8_EncodeSymbol(&ppmd, source.address[stream.pos++]);
-            if (stream.pos % 65536 == 0)
+            if (stream.pos % 131072 == 0)
                 stream.flush();
         }
         if (out.status.success)
@@ -1373,8 +1382,7 @@ namespace deflate
 
     CompressionStatus compress(Memory dest, ConstMemory source, int level)
     {
-        level = math::clamp(level, 1, 10);
-        if (level >= 8) level = (level * 12) / 10;
+        level = math::clamp(level, 0, 12);
 
         libdeflate_compressor* compressor = libdeflate_alloc_compressor(level);
         size_t bytes_out = libdeflate_deflate_compress(compressor, source, source.size, dest, dest.size);
@@ -1454,8 +1462,7 @@ namespace deflate_zlib
 
     CompressionStatus compress(Memory dest, ConstMemory source, int level)
     {
-        level = math::clamp(level, 1, 10);
-        if (level >= 8) level = (level * 12) / 10;
+        level = math::clamp(level, 0, 12);
 
         libdeflate_compressor* compressor = libdeflate_alloc_compressor(level);
         size_t bytes_out = libdeflate_zlib_compress(compressor, source, source.size, dest, dest.size);
@@ -1611,8 +1618,7 @@ namespace deflate_gzip
 
     CompressionStatus compress(Memory dest, ConstMemory source, int level)
     {
-        level = math::clamp(level, 1, 10);
-        if (level >= 8) level = (level * 12) / 10;
+        level = math::clamp(level, 0, 12);
 
         libdeflate_compressor* compressor = libdeflate_alloc_compressor(level);
         size_t bytes_out = libdeflate_gzip_compress(compressor, source, source.size, dest, dest.size);
@@ -1760,6 +1766,39 @@ namespace lzav
         }
     }
 
+    CompressionLevels Compressor::levels() const
+    {
+        // Inclusive minimum, maximum, fast encode, balanced, fast decode.
+        switch (method)
+        {
+#if defined(MANGO_ENABLE_ZSTD)
+            case ZSTD: return {0, ZSTD_maxCLevel(), 1, 2, 2};
+#endif
+            case LZ4: return {1, 12, 1, 1, 1};
+            case ZLIB:
+#if defined(MANGO_ENABLE_ZLIB)
+                return {0, 9, 1, 6, 3};
+#elif defined(MANGO_ENABLE_LIBDEFLATE)
+                return {0, 12, 1, 6, 3};
+#else
+                return {0, 0, 0, 0, 0};
+#endif
+            case DEFLATE:
+            case DEFLATE_ZLIB:
+            case DEFLATE_GZIP:
+#if defined(MANGO_ENABLE_LIBDEFLATE)
+                return {0, 12, 1, 6, 3};
+#else
+                return {0, 0, 0, 0, 0};
+#endif
+            case BZIP2: return {1, 9, 1, 6, 1};
+            case LZMA:
+            case LZMA2: return {0, 9, 0, 5, 1};
+            case PPMD8: return {2, 16, 2, 6, 2};
+            default: return {0, 0, 0, 0, 0};
+        }
+    }
+
     bool Compressor::supportsIncrementalOutput() const
     {
         return compress && incrementalEncoder(method);
@@ -1774,6 +1813,8 @@ namespace lzav
     CompressionStatus Compressor::compressChunks(ConstMemory source, const CompressionCallback& commit,
                                                  int level, size_t maxChunkSize, unsigned threads) const
     {
+        if (level == -1)
+            level = levels().balanced;
         Output out {commit, maxChunkSize};
         out.threads = std::clamp(threads, 1u, 32u);
         if (!commit || !maxChunkSize || !compress || !bound)

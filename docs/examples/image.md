@@ -336,3 +336,11 @@ toojpeg:          N/A          64.2        618
 wuffs:           29.4           N/A          0
 mango:            3.2           4.3        699
 ```
+
+
+### Encoder effort
+
+`ImageEncodeOptions::compression` and `mango-image-encoder --compression`
+use PNG libdeflate levels 0–12, PNG zlib levels 0–9, JPEG XL effort 1–10
+or WebP2 effort 0–6. Values clamp to the selected backend. PNG 0 requests stored blocks. For levels 1–9, 32/64-bit pixels
+use fixed-speed fpng. Levels 10–12 select serial libdeflate when available. Decoder compression selects GPU texture formats.

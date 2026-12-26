@@ -275,7 +275,7 @@ namespace
             }
 
             WP2::EncoderConfig config;
-            config.effort = std::clamp(options.compression * 3 / 4, 0, 6);
+            config.effort = std::clamp(options.compression, 0, 6);
             config.quality = std::clamp(options.quality, 0.0f, 1.0f) * 100.0f;
             config.thread_level = options.multithread ? std::thread::hardware_concurrency() : 0;
             config.transfer_function = WP2::WP2_TF_LINEAR;
@@ -312,7 +312,7 @@ namespace
         WP2::EncoderConfig config;
 
         // NOTE: effort is between 0 and 9, but anything higher than 6 gets stuck on version 0.1.0
-        config.effort = std::clamp(options.compression * 3 / 4, 0, 6);
+        config.effort = std::clamp(options.compression, 0, 6);
         config.quality = std::clamp(options.quality, 0.0f, 1.0f) * 100.0f;
         config.thread_level = options.multithread ? std::thread::hardware_concurrency() : 0;
 

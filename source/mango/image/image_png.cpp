@@ -4186,7 +4186,9 @@ namespace
                 break;
         }
 
-        if (factor)
+        // Level 0 requests stored blocks. Levels 10..12 require libdeflate.
+        if (factor && ((options.compression > 0 && options.compression <= 9) ||
+                       !getCompressor(Compressor::ZLIB).levels().maximum))
         {
             // use fpng for compression; it is always best choice for serial writes which are small
             // because it has very low intertia (and is also very high performance). The performance
@@ -4260,6 +4262,7 @@ namespace
 
         const int N = div_ceil(surface.height, segment_height);
 #if defined(MANGO_ENABLE_ZLIB)
+        // Parallel non-fpng segments use zlib, even in libdeflate builds.
         const int level = math::clamp(options.compression, 0, 9);
 #else
         MANGO_UNREFERENCED(options);
@@ -4462,7 +4465,7 @@ namespace
     {
         int height = 0;
 
-        if (options.parallel)
+        if (options.parallel && options.compression > 0 && options.compression <= 9)
         {
             size_t scan_bytes = surface.width * surface.format.bytes();
             size_t image_bytes = surface.height * scan_bytes;

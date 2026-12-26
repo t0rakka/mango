@@ -178,7 +178,7 @@ namespace
                 args.output_filename = value;
             });
 
-        commands.optionInt("--compression", "compression level (0..10)",
+        commands.optionInt("--compression", "PNG libdeflate 0..12, zlib 0..9, fpng fixed; JXL 1..10, WP2 0..6",
             [&](int value)
             {
                 args.options.compression = value;
