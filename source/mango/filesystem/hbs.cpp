@@ -1016,11 +1016,6 @@ namespace mango::filesystem::hbs
     namespace
     {
 
-        // Stored files up to this size are checksummed before taking the write lock.
-        // This reads the file into the OS cache in parallel with the other blocks. Larger
-        // files are checksummed while writing, so that they are not read from disk twice.
-        constexpr u64 max_prefetch_size = u64(256) << 20;
-
         // Calls func(begin, end) in parallel; func must not throw
         template <typename Func>
         void parallelRanges(size_t count, Func func)
@@ -1332,7 +1327,8 @@ namespace mango::filesystem::hbs
                     return false;
 
                 InputFileStream file = openStream(source);
-                file.seek(s64(source.offset), Stream::SeekMode::Begin);
+                if (source.offset && file.seek(s64(source.offset), Stream::SeekMode::Begin) != source.offset)
+                    throwReadError(source.file);
 
                 u64 done = 0;
                 while (done < source.size)
@@ -1352,37 +1348,6 @@ namespace mango::filesystem::hbs
                 return true;
             }
 
-            bool checksumSource(const LayoutBlock::Source& source, u32& crc)
-            {
-                crc = 0;
-                if (!source.size)
-                    return true;
-                if (stopped())
-                    return false;
-
-                InputFileStream file = openStream(source);
-                file.seek(s64(source.offset), Stream::SeekMode::Begin);
-
-                Buffer buffer(size_t(std::min(cancel_io_chunk_size, source.size)));
-                u64 done = 0;
-                while (done < source.size)
-                {
-                    if (stopped())
-                        return false;
-
-                    const u64 bytes = std::min(u64(buffer.size()), source.size - done);
-                    IoScope io(*this);
-                    if (!io)
-                        return false;
-                    if (file.read(buffer.data(), bytes) != bytes)
-                        throwReadError(source.file);
-                    crc = checksum(crc, buffer.data(), bytes);
-                    done += bytes;
-                }
-
-                return true;
-            }
-
             void setChecksum(const LayoutBlock& block, const LayoutBlock::Source& source, u32 crc)
             {
                 if (block.kind == LayoutBlock::Kind::Split)
@@ -1396,7 +1361,7 @@ namespace mango::filesystem::hbs
                 u8* dest = buffer.data();
 
                 // Reading is much faster than copying from a memory mapped file when the file is not
-                // in the OS cache: one large request, instead of a page fault for every page.
+                // in the OS cache: bounded sequential reads avoid per-page mapping faults.
                 for (const auto& source : block.sources)
                 {
                     if (!source.size)
@@ -1492,7 +1457,8 @@ namespace mango::filesystem::hbs
                         return false;
 
                     InputFileStream file = openStream(source);
-                    file.seek(s64(source.offset), Stream::SeekMode::Begin);
+                    if (source.offset && file.seek(s64(source.offset), Stream::SeekMode::Begin) != source.offset)
+                        throwReadError(source.file);
 
                     Buffer buffer(size_t(std::min(cancel_io_chunk_size, source.size)));
                     u64 done = 0;
@@ -1564,17 +1530,9 @@ namespace mango::filesystem::hbs
             {
                 const LayoutBlock& block = m_layout.blocks[index];
 
-                if (block.sources.size() == 1 && block.bytes <= max_prefetch_size)
-                {
-                    const auto& source = block.sources[0];
-                    m_observer.onStage(index, WriteObserver::Stage::Read);
-
-                    u32 crc = 0;
-                    if (!checksumSource(source, crc))
-                        return;
-                    setChecksum(block, source, crc);
-                }
-
+                // Stream stored bytes once. A separate checksum pass used to warm
+                // the OS cache, but doubled source traffic on slow, cold drives.
+                m_observer.onStage(index, WriteObserver::Stage::Read);
                 if (stopped())
                     return;
 
@@ -2193,7 +2151,6 @@ namespace mango::filesystem::hbs
                 u32 crc = 0;
                 for (u64 done = 0; done < total; )
                 {
-                    update(done);
                     const size_t bytes = size_t(std::min<u64>(total - done, buffer.size()));
                     if (file.read(buffer.data(), bytes) != bytes)
                         MANGO_EXCEPTION("[hbs] Readback of \"{}\" failed.", partial);
@@ -2205,6 +2162,10 @@ namespace mango::filesystem::hbs
                     MANGO_EXCEPTION("[hbs] Readback checksum mismatch.");
             }
 
+            // Cancellation can arrive while serializing the index, even when
+            // readback is disabled. Publish only after the final check.
+            if (observer && observer->isCancelled())
+                MANGO_EXCEPTION("Cancelled.");
             fs::rename(partial_path, archive_path, error);
             if (error)
                 MANGO_EXCEPTION("[hbs] Writing \"{}\" failed: {}", archive, getErrorMessage(error));

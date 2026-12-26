@@ -555,6 +555,27 @@ namespace
         return true;
     }
 
+    bool test_index_cancel()
+    {
+        Workspace workspace;
+        writeFile(g_source + "input.txt", "payload");
+        writeFile(g_archive, "original");
+
+        struct CancelOnIndex : hbs::WriteObserver
+        {
+            bool cancel = false;
+            void onPhase(Phase phase) override { cancel = phase == Phase::Index; }
+            bool isCancelled() const override { return cancel; }
+        } observer;
+
+        const auto error = getError([&] { hbs::writeArchive(g_archive, { g_source }, {}, &observer); });
+        CHECK(contains(error, "Cancelled"));
+        CHECK(!exists(g_archive + ".partial"));
+        filesystem::File old(g_archive);
+        CHECK(old.size() == 8 && !std::memcmp(old.data(), "original", 8));
+        return true;
+    }
+
     bool test_input_progress()
     {
         const auto codecs = getCompressors();
@@ -622,7 +643,15 @@ namespace
         {
             hbs::WriteOptions options;
             options.store_threshold = threshold;
-            options.verifyWrite = [](u64, u64) { return true; };
+            u64 last = 0;
+            bool started = false;
+            options.verifyWrite = [&](u64 done, u64 total)
+            {
+                const bool valid = (started ? done > last : done == 0) && done <= total;
+                started = true;
+                last = done;
+                return valid;
+            };
             ProgressObserver observer;
             if (!threshold)
                 options.isStored = [](const std::string&, u64) { return true; };
@@ -632,6 +661,7 @@ namespace
             u64 payload = 0;
             for (const auto& block : archive.blocks)
                 payload += block.compressed;
+            CHECK(started && last == file.size());
             CHECK(observer.intermediate && observer.monotonic);
             CHECK(observer.inputBytes == data.size());
             CHECK(hbs::verifyStoredArchive(archive).passed());
@@ -694,6 +724,7 @@ namespace
         { "legacy 1.0",                  test_legacy },
         { "stored CRCs and index",       test_integrity },
         { "readback rollback",           test_readback_failure },
+        { "index cancel",                test_index_cancel },
         { "write cancel",                test_write_cancel },
         { "input before commit",         test_input_progress },
         { "opportunistic fusion",        test_fusion },
