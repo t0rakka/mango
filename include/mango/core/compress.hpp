@@ -4,6 +4,7 @@
 */
 #pragma once
 
+#include <functional>
 #include <string>
 #include <vector>
 #include <memory>
@@ -198,6 +199,12 @@ namespace mango
     // Optional API to give compressors a name; the compression functions
     // can be used as-is but this allows to enumerate them or ask them by name.
 
+    // A single encoded stream delivered in order on the calling thread.
+    // Append each transient span before returning. Bytes consumed is cumulative,
+    // and a progress-only notification has an empty span. False cancels encoding.
+    // Discard all output on failure. Chunk boundaries are not decode boundaries.
+    using CompressionCallback = std::function<bool(ConstMemory bytes, size_t consumed)>;
+
     struct Compressor
     {
         enum Method
@@ -223,6 +230,18 @@ namespace mango
         size_t (*bound)(size_t size) = nullptr;
         CompressionStatus (*compress)(Memory dest, ConstMemory source, int level) = nullptr;
         CompressionStatus (*decompress)(Memory dest, ConstMemory source) = nullptr;
+
+        // Native incremental output avoids a full compressed temporary. Other
+        // encoders finish into a temporary first, then deliver bounded slices.
+        bool supportsIncrementalOutput() const;
+        CompressionStatus compressChunks(ConstMemory source, const CompressionCallback& commit,
+                                         int level = 6, size_t maxChunkSize = 64 * 1024) const;
+
+        // Opt in to SDK threads (LZMA: match finder, LZMA2: independent
+        // blocks). Other codecs ignore the hint. Calls to commit are serialized
+        // but may originate on SDK workers. Block boundaries can affect ratio.
+        CompressionStatus compressChunks(ConstMemory source, const CompressionCallback& commit,
+                                         int level, size_t maxChunkSize, unsigned threads) const;
 
         // HBS (Hierarchical Block Storage) layout
         u32 alignment = 1; // alignment is the alignment of the blocks in the file.

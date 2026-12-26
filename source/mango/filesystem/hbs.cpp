@@ -1084,6 +1084,7 @@ namespace mango::filesystem::hbs
             const int m_level;
             const size_t m_store_threshold;
             WriteObserver& m_observer;
+            InputObserver* const m_input;
 
             // The write lock covers the output, its offset, block descriptions and written flags.
             std::mutex m_write_mutex;
@@ -1380,6 +1381,9 @@ namespace mango::filesystem::hbs
                     crc = checksum(crc, memory.address + offset, bytes);
                     write(memory.address + offset, bytes);
                     accountWrite(bytes, bytes);
+                    // Deferred raw split parts already ran through compressBlock.
+                    if (m_input && block.kind == LayoutBlock::Kind::Stored)
+                        m_input->onInput(bytes);
                 }
 
                 setChecksum(block, source, crc);
@@ -1405,12 +1409,16 @@ namespace mango::filesystem::hbs
                             const size_t size = std::min<size_t>(write_chunk_size, data.size - offset);
                             write(data.address + offset, size);
                             accountWrite(size, size);
+                            if (m_input && m_layout.blocks[index].kind == LayoutBlock::Kind::Stored)
+                                m_input->onInput(size);
                         }
                     }
                     else
                     {
                         write(data.address, data.size);
                         accountWrite(bytes, data.size);
+                        if (m_input && bytes && m_layout.blocks[index].kind == LayoutBlock::Kind::Stored)
+                            m_input->onInput(bytes);
                     }
                     finishBlock(index, crc);
                 }
@@ -1553,13 +1561,36 @@ namespace mango::filesystem::hbs
                 Buffer dest;
                 ConstMemory compressed;
                 bool store = true;
+                size_t consumed = 0;
 
                 if (m_store_threshold > 0)
                 {
                     m_observer.onStage(index, WriteObserver::Stage::Compress);
 
                     dest.reset(m_compressor.bound(source.size()));
-                    const CompressionStatus status = m_compressor.compress(dest, source, m_level);
+                    CompressionStatus status;
+                    if (m_input && (m_compressor.method == Compressor::LZMA2 ||
+                                    m_compressor.method == Compressor::LZMA))
+                    {
+                        size_t written = 0;
+                        auto commit = [&](ConstMemory bytes, size_t processed)
+                        {
+                            if (stopped() || bytes.size > dest.size() - written)
+                                return false;
+                            if (bytes.size)
+                                std::memcpy(dest.data() + written, bytes.address, bytes.size);
+                            written += bytes.size;
+                            if (processed > consumed)
+                                m_input->onInput(processed - consumed);
+                            consumed = processed;
+                            return true;
+                        };
+                        status = m_compressor.compressChunks(source, commit, m_level);
+                    }
+                    else
+                    {
+                        status = m_compressor.compress(dest, source, m_level);
+                    }
 
                     // a block which fails to compress can always be stored
                     store = !status.success || status.size > source.size() * m_store_threshold / 100;
@@ -1570,6 +1601,9 @@ namespace mango::filesystem::hbs
                     return;
 
                 m_observer.onStage(index, WriteObserver::Stage::Write);
+
+                if (m_input && consumed < source.size())
+                    m_input->onInput(source.size() - consumed);
 
                 if (block.kind != LayoutBlock::Kind::Split)
                 {
@@ -1723,6 +1757,7 @@ namespace mango::filesystem::hbs
                 , m_level(std::clamp(options.level, 0, 10))
                 , m_store_threshold(std::min<size_t>(100, options.store_threshold))
                 , m_observer(observer)
+                , m_input(dynamic_cast<InputObserver*>(&observer))
                 , m_output(archive)
                 , m_blocks(layout.blocks.size())
                 , m_written(layout.blocks.size(), 0)

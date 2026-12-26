@@ -27,7 +27,8 @@ SRes LzmaEnc_PrepareForLzma2(CLzmaEncHandle p, ISeqInStreamPtr inStream, UInt32 
 SRes LzmaEnc_MemPrepare(CLzmaEncHandle p, const Byte *src, SizeT srcLen,
     UInt32 keepWindowSize, ISzAllocPtr alloc, ISzAllocPtr allocBig);
 SRes LzmaEnc_CodeOneMemBlock(CLzmaEncHandle p, BoolInt reInit,
-    Byte *dest, size_t *destLen, UInt32 desiredPackSize, UInt32 *unpackSize);
+    Byte *dest, size_t *destLen, UInt32 desiredPackSize, UInt32 *unpackSize,
+    ICompressProgressPtr progress, UInt64 inputBase, UInt64 outputBase);
 const Byte *LzmaEnc_GetCurBuf(CLzmaEncHandle p);
 void LzmaEnc_Finish(CLzmaEncHandle p);
 void LzmaEnc_SaveState(CLzmaEncHandle p);
@@ -2390,8 +2391,10 @@ void LzmaEnc_Destroy(CLzmaEncHandle p, ISzAllocPtr alloc, ISzAllocPtr allocBig)
 
 
 Z7_NO_INLINE
-static SRes LzmaEnc_CodeOneBlock(CLzmaEnc *p, UInt32 maxPackSize, UInt32 maxUnpackSize)
+static SRes LzmaEnc_CodeOneBlock(CLzmaEnc *p, UInt32 maxPackSize, UInt32 maxUnpackSize,
+    ICompressProgressPtr progress, UInt64 inputBase, UInt64 outputBase)
 {
+  UInt32 nextProgress = 1 << 15;
   UInt32 nowPos32, startPos32;
   if (p->needInit)
   {
@@ -2673,6 +2676,15 @@ static SRes LzmaEnc_CodeOneBlock(CLzmaEnc *p, UInt32 maxPackSize, UInt32 maxUnpa
       
       if (maxPackSize)
       {
+        /* Mango: report input inside a potentially 2 MiB LZMA2 subblock.
+           Output is tentative until the caller chooses compressed or raw.
+           Never flush the range coder just to update progress. */
+        if (progress && processed >= nextProgress)
+        {
+          if (ICompressProgress_Progress(progress, inputBase + processed, outputBase) != SZ_OK)
+            return SZ_ERROR_PROGRESS;
+          nextProgress = processed + (1 << 15);
+        }
         if (processed + kNumOpts + 300 >= maxUnpackSize
             || RangeEnc_GetProcessed_sizet(&p->rc) + kPackReserve >= maxPackSize)
           break;
@@ -2962,7 +2974,8 @@ const Byte *LzmaEnc_GetCurBuf(CLzmaEncHandle p)
 
 // (desiredPackSize == 0) is not allowed
 SRes LzmaEnc_CodeOneMemBlock(CLzmaEncHandle p, BoolInt reInit,
-    Byte *dest, size_t *destLen, UInt32 desiredPackSize, UInt32 *unpackSize)
+    Byte *dest, size_t *destLen, UInt32 desiredPackSize, UInt32 *unpackSize,
+    ICompressProgressPtr progress, UInt64 inputBase, UInt64 outputBase)
 {
   // GET_CLzmaEnc_p
   UInt64 nowPos64;
@@ -2985,7 +2998,7 @@ SRes LzmaEnc_CodeOneMemBlock(CLzmaEncHandle p, BoolInt reInit,
   p->rc.outStream = &outStream.vt;
   nowPos64 = p->nowPos64;
   
-  res = LzmaEnc_CodeOneBlock(p, desiredPackSize, *unpackSize);
+  res = LzmaEnc_CodeOneBlock(p, desiredPackSize, *unpackSize, progress, inputBase, outputBase);
   
   *unpackSize = (UInt32)(p->nowPos64 - nowPos64);
   *destLen -= outStream.rem;
@@ -3009,7 +3022,7 @@ static SRes LzmaEnc_Encode2(CLzmaEnc *p, ICompressProgressPtr progress)
 
   for (;;)
   {
-    res = LzmaEnc_CodeOneBlock(p, 0, 0);
+    res = LzmaEnc_CodeOneBlock(p, 0, 0, NULL, 0, 0);
     if (res != SZ_OK || p->finished)
       break;
     if (progress)

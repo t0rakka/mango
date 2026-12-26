@@ -624,6 +624,37 @@ namespace
 
 #endif
 
+    bool test_lzma_threads()
+    {
+        for (const auto& codec : getCompressors())
+        {
+            if (codec.method != Compressor::LZMA && codec.method != Compressor::LZMA2)
+                continue;
+            Buffer source((5 << 20) + 71);
+            for (size_t i = 0; i < source.size(); ++i)
+                source.data()[i] = u8((i >> 12) ^ i);
+            Buffer packed(codec.bound(source.size()));
+            size_t pos = 0, consumed = 0;
+            auto receive = [&](ConstMemory bytes, size_t input)
+            {
+                if (input < consumed || input > source.size() || bytes.size > packed.size() - pos)
+                    return false;
+                if (bytes.size)
+                    std::memcpy(packed.data() + pos, bytes.address, bytes.size);
+                pos += bytes.size;
+                consumed = input;
+                return true;
+            };
+            auto result = codec.compressChunks(source, receive, 6, 4096, 3);
+            CHECK(result.success && consumed == source.size() && pos == result.size);
+            Buffer decoded(source.size());
+            CHECK(codec.decompress(decoded, {packed.data(), pos}));
+            CHECK(mem_equal(source, decoded));
+            CHECK(!codec.compressChunks(source, [](ConstMemory, size_t n) { return n < 65536; }, 6, 4096, 3));
+        }
+        return true;
+    }
+
     bool test_lzma_levels()
     {
         // A repeat outside the fastest dictionary must be reachable at level 6.
@@ -662,6 +693,84 @@ namespace
         return true;
     }
 
+    bool test_compress_chunks()
+    {
+        Buffer source(1024 * 1024 + 17);
+        u32 seed = 7;
+        for (size_t i = 0; i < source.size(); ++i)
+        {
+            seed = seed * 1664525u + 1013904223u;
+            source.data()[i] = u8(seed >> 24);
+        }
+        for (auto& codec : getCompressors())
+        {
+            Buffer expected(codec.bound(source.size()));
+            auto whole = codec.compress(expected, source, 3);
+            // A decoder-only build can still register the method.
+            if (!whole.success && codec.method == Compressor::DEFLATE)
+                continue;
+            CHECK(whole.success);
+            size_t pos = 0, consumed = 0;
+            bool incremental = false;
+            auto receive = [&](ConstMemory bytes, size_t input)
+            {
+                if (input < consumed || input > source.size() || bytes.size > 997 ||
+                    bytes.size > whole.size - pos)
+                    return false;
+                if (bytes.size && std::memcmp(expected.data() + pos, bytes.address, bytes.size))
+                    return false;
+                incremental |= input > 0 && input < source.size();
+                pos += bytes.size;
+                consumed = input;
+                return true;
+            };
+            auto result = codec.compressChunks(source, receive, 3, 997);
+            CHECK(result.success);
+            CHECK(consumed == source.size() && pos == whole.size && result.size == pos);
+            if (codec.supportsIncrementalOutput())
+            {
+                CHECK(incremental);
+                Buffer exact(whole.size);
+                auto fitted = codec.compress(exact, source, 3);
+                CHECK(fitted.success && fitted.size == whole.size);
+                CHECK(std::memcmp(exact.data(), expected.data(), whole.size) == 0);
+                auto empty = codec.compressChunks({}, [](ConstMemory, size_t n) { return n == 0; });
+                CHECK(empty.success);
+                CHECK(!codec.compress(Memory(expected.data(), 1), source, 3).success);
+                int calls = 0;
+                auto cancel = [&](ConstMemory, size_t) { return ++calls < 2; };
+                CHECK(!codec.compressChunks(source, cancel, 3, 997).success);
+                CHECK(calls == 2);
+                bool caught = false;
+                try
+                {
+                    codec.compressChunks(source, [](ConstMemory, size_t) -> bool { throw 42; }, 3);
+                }
+                catch (int value)
+                {
+                    caught = value == 42;
+                }
+                CHECK(caught);
+            }
+            if (codec.method == Compressor::LZMA2)
+            {
+                std::vector<u8> zeros(1 << 20);
+                size_t previous = 0;
+                auto observe = [&](ConstMemory, size_t processed)
+                {
+                    if (processed < previous || processed - previous > 65536)
+                        return false;
+                    previous = processed;
+                    return true;
+                };
+                CHECK(codec.compressChunks({zeros.data(), zeros.size()}, observe, 3).success);
+                CHECK(previous == zeros.size());
+            }
+            CHECK(!codec.compressChunks(source, receive, 3, 0).success);
+        }
+        return true;
+    }
+
     const Case g_cases [] =
     {
         { "nocompress roundtrip", test_nocompress_roundtrip },
@@ -677,6 +786,8 @@ namespace
 #if defined(MANGO_ENABLE_LIBDEFLATE)
         { "deflate roundtrip", test_deflate_roundtrip },
 #endif
+        { "chunked compression", test_compress_chunks },
+        { "threaded lzma streams", test_lzma_threads },
         { "lzma and lzma2 levels", test_lzma_levels },
         { "lzav roundtrip", test_lzav_roundtrip },
 #if defined(MANGO_ENABLE_ZSTD)

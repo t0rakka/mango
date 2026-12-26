@@ -526,6 +526,37 @@ namespace
         return true;
     }
 
+    bool test_input_progress()
+    {
+        const auto codecs = getCompressors();
+        if (std::none_of(codecs.begin(), codecs.end(), [](const auto& c) { return c.name == "lzma2"; }))
+            return true;
+        Workspace workspace;
+        // A single highly compressible subblock must expose input progress
+        // before any payload is committed, independent of thread timing.
+        constexpr u64 size = 1 << 20;
+        writeFile(g_source + "zeros.bin", std::string(size, '0'));
+        struct Observer : hbs::InputObserver
+        {
+            u64 consumed = 0;
+            u64 committed = 0;
+            bool intermediate = false;
+
+            void onInput(u64 bytes) override
+            {
+                consumed += bytes;
+                intermediate |= !committed && consumed > 0 && consumed < (1 << 20);
+            }
+
+            void onWriteProgress(u64 input, u64) override { committed = input; }
+        } observer;
+        hbs::WriteOptions options;
+        options.method = "lzma2";
+        hbs::writeArchive(g_archive, { g_source }, options, &observer);
+        CHECK(observer.intermediate && observer.consumed == size && observer.committed == size);
+        return true;
+    }
+
     bool test_fusion()
     {
         Workspace workspace;
@@ -541,8 +572,10 @@ namespace
         // One block saves 10%, but the entire file saves less than 5%.
         data.replace(0, 400000, 400000, 'X');
         writeFile(g_source + "mixed.bin", data);
-        struct ProgressObserver : hbs::WriteObserver
+        struct ProgressObserver : hbs::InputObserver
         {
+            std::atomic<u64> inputBytes { 0 };
+            void onInput(u64 bytes) override { inputBytes += bytes; }
             u64 processed = 0;
             u64 written = 0;
             bool monotonic = true;
@@ -571,6 +604,7 @@ namespace
             for (const auto& block : archive.blocks)
                 payload += block.compressed;
             CHECK(observer.intermediate && observer.monotonic);
+            CHECK(observer.inputBytes == data.size());
             CHECK(hbs::verifyStoredArchive(archive).passed());
             CHECK(observer.processed == data.size() && observer.written == payload);
             const bool fused = threshold != 98;
@@ -631,6 +665,7 @@ namespace
         { "legacy 1.0",                  test_legacy },
         { "stored CRCs and index",       test_integrity },
         { "readback rollback",           test_readback_failure },
+        { "input before commit",         test_input_progress },
         { "opportunistic fusion",        test_fusion },
         { "change review",               test_change_review },
         { "changes are detected",        test_changes_are_detected },

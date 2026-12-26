@@ -396,6 +396,14 @@ namespace mango::filesystem::hbs
         virtual void onWriteProgress(u64 input, u64 payload) { (void) input; (void) payload; }
     };
 
+    // Optional live throughput, separate from committed bytes. Workers report
+    // deltas concurrently, once per input byte even if a split file is fused.
+    class InputObserver : public WriteObserver
+    {
+    public:
+        virtual void onInput(u64 bytes) = 0;
+    };
+
     // write
 
     struct WriteResult

@@ -3,6 +3,9 @@
     Copyright (C) 2012-2025 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
 
+#include <algorithm>
+#include <exception>
+#include <mutex>
 #include <vector>
 
 #include <mango/core/compress.hpp>
@@ -56,6 +59,104 @@
 
 namespace mango
 {
+namespace
+{
+    // Do not unwind through a C codec. Finish releasing its state before
+    // propagating an exception from the caller's sink.
+    struct Output
+    {
+        const CompressionCallback* commit = nullptr;
+        size_t limit = size_t(-1);
+        unsigned threads = 1;
+        Memory dest;
+        u8 overflow = 0;
+        size_t consumed = 0;
+        CompressionStatus status;
+        std::exception_ptr exception;
+
+        explicit Output(Memory memory) : dest(memory) {}
+        Output(const CompressionCallback& callback, size_t maxSize) : commit(&callback), limit(maxSize) {}
+
+        // For pull-style codecs the caller's buffer is the output window.
+        // One spare byte lets codecs finish a precisely full destination
+        // without writing past it. emit() rejects any actual overflow.
+        Memory window(Buffer& scratch)
+        {
+            if (commit)
+                return {scratch.data(), scratch.size()};
+            return dest.size ? dest : Memory(&overflow, 1);
+        }
+
+        bool emit(ConstMemory bytes, size_t input) noexcept
+        {
+            if (!status.success)
+                return false;
+            if (!bytes.size && input == consumed)
+                return true;
+            consumed = input;
+            if (!commit)
+            {
+                if (bytes.size > dest.size)
+                {
+                    status.setError("Insufficient compression output buffer.");
+                    return false;
+                }
+                if (bytes.size)
+                {
+                    if (bytes.address != dest.address)
+                        std::memcpy(dest.address, bytes.address, bytes.size);
+                    dest.address += bytes.size;
+                    dest.size -= bytes.size;
+                    status.size += bytes.size;
+                }
+                return true;
+            }
+            do
+            {
+                const size_t n = std::min(bytes.size, limit);
+                try
+                {
+                    if (!(*commit)({bytes.address, n}, consumed))
+                    {
+                        status.setError("Compression cancelled.");
+                        return false;
+                    }
+                }
+                catch (...)
+                {
+                    exception = std::current_exception();
+                    status.success = false;
+                    return false;
+                }
+                status.size += n;
+                if (n == bytes.size)
+                    break;
+                bytes.address += n;
+                bytes.size -= n;
+            } while (true);
+            return true;
+        }
+
+        CompressionStatus finish(size_t size)
+        {
+            if (status.success)
+                emit({}, size);
+            if (exception)
+                std::rethrow_exception(exception);
+            return status;
+        }
+    };
+
+    using Encoder = void (*)(Output&, ConstMemory, int);
+
+    CompressionStatus toBuffer(Encoder encode, Memory dest, ConstMemory source, int level)
+    {
+        Output out(dest);
+        encode(out, source, level);
+        return out.finish(source.size);
+    }
+}
+
 
 // ----------------------------------------------------------------------------
 // nocompress
@@ -69,15 +170,20 @@ namespace nocompress
         return size;
     }
 
+    static void encode(Output& out, ConstMemory source, int)
+    {
+        for (size_t pos = 0; pos < source.size;)
+        {
+            size_t n = std::min(source.size - pos, out.limit);
+            if (!out.emit({source.address + pos, n}, pos + n))
+                return;
+            pos += n;
+        }
+    }
+
     CompressionStatus compress(Memory dest, ConstMemory source, int level)
     {
-        MANGO_UNREFERENCED(level);
-
-        std::memcpy(dest.address, source.address, source.size);
-
-        CompressionStatus status;
-        status.size = source.size;
-        return status;
+        return toBuffer(encode, dest, source, level);
     }
 
     CompressionStatus decompress(Memory dest, ConstMemory source)
@@ -295,27 +401,39 @@ namespace zstd
         return ZSTD_compressBound(size) + turbo;
     }
 
+    static void encode(Output& out, ConstMemory source, int level)
+    {
+        if (!source.size)
+            return;
+        std::unique_ptr<ZSTD_CCtx, decltype(&ZSTD_freeCCtx)> ctx(ZSTD_createCCtx(), ZSTD_freeCCtx);
+        if (!ctx)
+        {
+            out.status.setError("[zstd] memory allocation failed");
+            return;
+        }
+        size_t result = ZSTD_CCtx_setParameter(ctx.get(), ZSTD_c_compressionLevel, std::max(1, math::clamp(level, 0, 10) * 2));
+        if (!ZSTD_isError(result))
+            result = ZSTD_CCtx_setPledgedSrcSize(ctx.get(), source.size);
+        Buffer scratch(out.commit ? ZSTD_CStreamOutSize() : 0);
+        ZSTD_inBuffer input {source.address, 0, 0};
+        while (!ZSTD_isError(result))
+        {
+            input.size += std::min(source.size - input.size, ZSTD_CStreamInSize());
+            auto window = out.window(scratch);
+            ZSTD_outBuffer output {window.address, window.size, 0};
+            const bool last = input.size == source.size;
+            result = ZSTD_compressStream2(ctx.get(), &output, &input, last ? ZSTD_e_end : ZSTD_e_continue);
+            if (ZSTD_isError(result))
+                break;
+            if (!out.emit({window.address, output.pos}, input.pos) || (last && !result))
+                return;
+        }
+        out.status.setError("[zstd] {}", ZSTD_getErrorName(result));
+    }
+
     CompressionStatus compress(Memory dest, ConstMemory source, int level)
     {
-        CompressionStatus status;
-
-        // zstd compress does not support encoding of empty source
-        if (source.size)
-        {
-            level = math::clamp(level * 2, 1, 20);
-
-            const size_t x = ZSTD_compress(dest.address, dest.size,
-                                        source.address, source.size, level);
-
-            if (ZSTD_isError(x))
-            {
-                status.setError("[zstd] {}", ZSTD_getErrorName(x));
-            }
-
-            status.size = x;
-        }
-
-        return status;
+        return toBuffer(encode, dest, source, level);
     }
 
     CompressionStatus decompress(Memory dest, ConstMemory source)
@@ -496,51 +614,42 @@ namespace bzip2
         return size + (size / 100) + 600;
     }
 
-    CompressionStatus compress(Memory dest, ConstMemory source, int level)
+    static void encode(Output& out, ConstMemory source, int level)
     {
-        if (source.size > UINT32_MAX || dest.size > UINT32_MAX)
+        Buffer scratch(out.commit ? 64 * 1024 : 0);
+        bz_stream stream {};
+        if (BZ2_bzCompressInit(&stream, math::clamp(level, 1, 9), 0, 30) != BZ_OK)
         {
-            CompressionStatus status;
-            status.setError("[bzip2] Input or output exceeds 32-bit limit required by bzip2.");
-            return status;
+            out.status.setError("[bzip2] encoder initialization failed");
+            return;
         }
-
-        const int blockSize100k = math::clamp(level, 1, 9);
-
-        bz_stream strm {};
-        strm.bzalloc = nullptr;
-        strm.bzfree = nullptr;
-        strm.opaque = nullptr;
-
-        CompressionStatus status;
-
-        int x = BZ2_bzCompressInit(&strm, blockSize100k, 0, 30);
-        if (x != BZ_OK)
-        {
-            status.setError("[bzip2] BZ2_bzCompressInit() failed.");
-            return status;
-        }
-
-        strm.next_in = const_cast<char*>(source.cast<const char>());
-        strm.avail_in = static_cast<unsigned int>(source.size);
-        strm.next_out = dest.cast<char>();
-        strm.avail_out = static_cast<unsigned int>(dest.size);
-
+        size_t pos = 0;
         for (;;)
         {
-            x = BZ2_bzCompress(&strm, BZ_FINISH);
-            if (x == BZ_STREAM_END)
+            const size_t n = std::min<size_t>(source.size - pos, 128 * 1024);
+            stream.next_in = n ? reinterpret_cast<char*>(const_cast<u8*>(source.address + pos)) : nullptr;
+            stream.avail_in = unsigned(n);
+            auto window = out.window(scratch);
+            const unsigned capacity = unsigned(std::min<size_t>(window.size, UINT32_MAX));
+            stream.next_out = reinterpret_cast<char*>(window.address);
+            stream.avail_out = capacity;
+            const bool last = pos + n == source.size;
+            const int result = BZ2_bzCompress(&stream, last ? BZ_FINISH : BZ_RUN);
+            if (result != BZ_STREAM_END && result != BZ_RUN_OK && result != BZ_FINISH_OK)
+            {
+                out.status.setError("[bzip2] compression failed ({})", result);
                 break;
-            if (x == BZ_FINISH_OK)
-                continue;
-            BZ2_bzCompressEnd(&strm);
-            status.setError("[bzip2] compression failed.");
-            return status;
+            }
+            pos += n - stream.avail_in;
+            if (!out.emit({window.address, capacity - stream.avail_out}, pos) || result == BZ_STREAM_END)
+                break;
         }
+        BZ2_bzCompressEnd(&stream);
+    }
 
-        BZ2_bzCompressEnd(&strm);
-        status.size = dest.size - strm.avail_out;
-        return status;
+    CompressionStatus compress(Memory dest, ConstMemory source, int level)
+    {
+        return toBuffer(encode, dest, source, level);
     }
 
     CompressionStatus decompress(Memory dest, ConstMemory source)
@@ -628,27 +737,42 @@ namespace zlib
         return uLong(::compressBound(uLong(size)));
     }
 
+    static void encode(Output& out, ConstMemory source, int level)
+    {
+        Buffer scratch(out.commit ? 64 * 1024 : 0);
+        z_stream stream {};
+        if (deflateInit(&stream, math::clamp(level, 0, 9)) != Z_OK)
+        {
+            out.status.setError("[zlib] encoder initialization failed");
+            return;
+        }
+        size_t pos = 0;
+        for (;;)
+        {
+            const size_t n = std::min<size_t>(source.size - pos, 128 * 1024);
+            stream.next_in = n ? reinterpret_cast<Bytef*>(const_cast<u8*>(source.address + pos)) : nullptr;
+            stream.avail_in = unsigned(n);
+            auto window = out.window(scratch);
+            const unsigned capacity = unsigned(std::min<size_t>(window.size, UINT32_MAX));
+            stream.next_out = reinterpret_cast<Bytef*>(window.address);
+            stream.avail_out = capacity;
+            const bool last = pos + n == source.size;
+            const int result = ::deflate(&stream, last ? Z_FINISH : Z_NO_FLUSH);
+            if (result != Z_STREAM_END && result != Z_OK)
+            {
+                out.status.setError("[zlib] compression failed ({})", result);
+                break;
+            }
+            pos += n - stream.avail_in;
+            if (!out.emit({window.address, capacity - stream.avail_out}, pos) || result == Z_STREAM_END)
+                break;
+        }
+        deflateEnd(&stream);
+    }
+
     CompressionStatus compress(Memory dest, ConstMemory source, int level)
     {
-        level = math::clamp(level, 0, 9);
-
-        uLongf destLen = uLongf(dest.size);
-
-        int result = ::compress2(dest.address, &destLen, source.address, uLong(source.size), level);
-        const char* error = get_error_string(result);
-
-        CompressionStatus status;
-
-        if (error)
-        {
-            status.setError("[zlib] {}.", error);
-        }
-        else
-        {
-            status.size = size_t(destLen);
-        }
-
-        return status;
+        return toBuffer(encode, dest, source, level);
     }
 
     CompressionStatus decompress(Memory dest, ConstMemory source)
@@ -784,44 +908,76 @@ namespace lzma
         props.numThreads = 1;
     }
 
-    CompressionStatus compress(Memory dest, ConstMemory source, int level)
+    struct Streams : ISeqInStream, ISeqOutStream, ICompressProgress
+    {
+        Output& out;
+        mutable ConstMemory input;
+        // The SDK can write a completed block while another reports progress.
+        mutable std::mutex sink;
+
+        Streams(Output& output, ConstMemory source)
+            : out(output), input(source)
+        {
+            Read = [](ISeqInStreamPtr p, void* dest, size_t* size) -> SRes
+            {
+                auto& memory = static_cast<const Streams*>(p)->input;
+                *size = std::min(*size, memory.size);
+                if (*size)
+                {
+                    std::memcpy(dest, memory.address, *size);
+                    memory.address += *size;
+                    memory.size -= *size;
+                }
+                return SZ_OK;
+            };
+            Write = [](ISeqOutStreamPtr p, const void* src, size_t size) -> size_t
+            {
+                auto& streams = *static_cast<const Streams*>(p);
+                std::lock_guard lock(streams.sink);
+                auto& output = streams.out;
+                return output.emit({static_cast<const u8*>(src), size}, output.consumed) ? size : 0;
+            };
+            Progress = [](ICompressProgressPtr p, UInt64 input, UInt64) -> SRes
+            {
+                auto& streams = *static_cast<const Streams*>(p);
+                std::lock_guard lock(streams.sink);
+                return streams.out.emit({}, size_t(input)) ? SZ_OK : SZ_ERROR_PROGRESS;
+            };
+        }
+    };
+
+    static void encode(Output& out, ConstMemory source, int level)
     {
         CLzmaEncProps props;
         LzmaEncProps_Init(&props);
-
         configure(props, level, source.size);
-
-        CompressionStatus status;
-        if (dest.size < LZMA_PROPS_SIZE)
+        props.numThreads = out.threads > 1 ? 2 : 1;
+        auto encoder = LzmaEnc_Create(&g_Alloc);
+        if (!encoder)
         {
-            status.setError("[lzma] insufficient output");
-            return status;
+            out.status.setError("[lzma] memory allocation failed");
+            return;
         }
 
-        u8* start = dest.address;
-
-        // write the 5 byte props header before compressed data
-        u8* props_output = dest.address;
-        SizeT props_output_size = LZMA_PROPS_SIZE;
-        dest.address += LZMA_PROPS_SIZE;
-        dest.size -= LZMA_PROPS_SIZE;
-
-        SizeT dest_length = dest.size;
-        SizeT source_length = source.size;
-
-        SRes result = LzmaEncode(
-            dest.address, &dest_length, source.address, source_length,
-            &props, props_output, &props_output_size, 0,
-            nullptr, &g_Alloc, &g_Alloc);
-
-        const char* error = get_error_string(result);
-        if (error)
+        Streams streams(out, source);
+        SRes result = LzmaEnc_SetProps(encoder, &props);
+        Byte header[LZMA_PROPS_SIZE];
+        size_t size = sizeof(header);
+        if (result == SZ_OK)
+            result = LzmaEnc_WriteProperties(encoder, header, &size);
+        if (result == SZ_OK && out.emit({header, size}, 0))
         {
-            status.setError("[lzma] {}", error);
+            LzmaEnc_SetDataSize(encoder, source.size);
+            result = LzmaEnc_Encode(encoder, &streams, &streams, &streams, &g_Alloc, &g_Alloc);
         }
+        LzmaEnc_Destroy(encoder, &g_Alloc, &g_Alloc);
+        if (result != SZ_OK && out.status.success)
+            out.status.setError("[lzma] {}", get_error_string(result));
+    }
 
-        status.size = dest.address + dest_length - start;
-        return status;
+    CompressionStatus compress(Memory dest, ConstMemory source, int level)
+    {
+        return toBuffer(encode, dest, source, level);
     }
 
     CompressionStatus decompress(Memory dest, ConstMemory source)
@@ -871,62 +1027,50 @@ namespace lzma2
         return lzma::bound(size);
     }
 
-    CompressionStatus compress(Memory dest, ConstMemory source, int level)
+    static void encode(Output& out, ConstMemory source, int level)
     {
         CLzma2EncProps props;
         Lzma2EncProps_Init(&props);
         lzma::configure(props.lzmaProps, level, source.size);
-        props.numTotalThreads = 1;
-
-        CompressionStatus status;
-        if (dest.size < 1)
+        props.numTotalThreads = int(out.threads);
+        if (out.threads > 1 && source.size > (1u << 20))
         {
-            status.setError("[lzma2] insufficient output");
-            return status;
+            // Balance blocks across the requested workers. Rounding each
+            // share to whole MiB leaves workers idle just above a multiple.
+            // Limit dictionary resets on small inputs with a 1 MiB floor.
+            constexpr size_t mib = 1u << 20;
+            const size_t share = (source.size - 1) / out.threads + 1;
+            props.blockSize = std::clamp(share, mib, 32 * mib);
+        }
+        else if (out.threads > 1)
+        {
+            props.lzmaProps.numThreads = 2;
+            props.numTotalThreads = 2;
         }
 
-        CLzma2EncHandle encoder = Lzma2Enc_Create(&g_Alloc, &g_Alloc);
+        auto encoder = Lzma2Enc_Create(&g_Alloc, &g_Alloc);
         if (!encoder)
         {
-            status.setError("[lzma2] memory allocation failed");
-            return status;
+            out.status.setError("[lzma2] memory allocation failed");
+            return;
         }
-        // SetProps normalizes the nested LZMA properties after level selection.
-        if (Lzma2Enc_SetProps(encoder, &props) != SZ_OK)
+        lzma::Streams streams(out, source);
+        SRes result = Lzma2Enc_SetProps(encoder, &props);
+        if (result == SZ_OK)
         {
-            Lzma2Enc_Destroy(encoder);
-            status.setError("[lzma2] unsupported properties");
-            return status;
+            Byte property = Lzma2Enc_WriteProperties(encoder);
+            if (out.emit({&property, 1}, 0))
+                result = Lzma2Enc_Encode2(encoder, &streams, nullptr, nullptr,
+                                          nullptr, source.size ? source.address : &property, source.size, &streams);
         }
-        Byte p = Lzma2Enc_WriteProperties(encoder);
-
-        u8* start = dest.address;
-
-        // write props header
-        dest.address[0] = p;
-        dest.address++;
-        dest.size--;
-
-        Byte *outBuf = dest.address;
-        size_t outBufSize = dest.size;
-
-        const Byte *inData = source.address;
-        size_t inDataSize = source.size;
-
-        SRes result = Lzma2Enc_Encode2(encoder,
-            nullptr, outBuf, &outBufSize,
-            nullptr, inData, inDataSize, nullptr);
-
         Lzma2Enc_Destroy(encoder);
+        if (result != SZ_OK && out.status.success)
+            out.status.setError("[lzma2] {}", lzma::get_error_string(result));
+    }
 
-        const char* error = lzma::get_error_string(result);
-        if (error)
-        {
-            status.setError("[lzma2] {}", error);
-        }
-
-        status.size = dest.address + outBufSize - start;
-        return status;
+    CompressionStatus compress(Memory dest, ConstMemory source, int level)
+    {
+        return toBuffer(encode, dest, source, level);
     }
 
     CompressionStatus decompress(Memory dest, ConstMemory source)
@@ -973,23 +1117,26 @@ namespace ppmd8
 
     struct OutputStreamPPMD8 : IByteOut
     {
-        Memory memory;
-        size_t offset;
+        Output& out;
+        Buffer buffer {64 * 1024};
+        size_t offset = 0;
+        size_t pos = 0;
 
-        OutputStreamPPMD8(Memory memory)
-            : memory(memory)
-            , offset(0)
+        explicit OutputStreamPPMD8(Output& output) : out(output)
         {
-            Write = write_byte;
+            Write = [](IByteOutPtr p, Byte b)
+            {
+                auto& stream = *const_cast<OutputStreamPPMD8*>(static_cast<const OutputStreamPPMD8*>(p));
+                stream.buffer.data()[stream.offset++] = b;
+                if (stream.offset == stream.buffer.size())
+                    stream.flush();
+            };
         }
 
-        static void write_byte(const IByteOut *p, Byte b)
+        void flush()
         {
-            OutputStreamPPMD8* stream = (OutputStreamPPMD8 *) p;
-            if (stream->offset < stream->memory.size)
-            {
-                stream->memory.address[stream->offset++] = b;
-            }
+            out.emit({buffer.data(), offset}, pos);
+            offset = 0;
         }
     };
 
@@ -1022,48 +1169,45 @@ namespace ppmd8
         return lzma::bound(size);
     }
 
-    CompressionStatus compress(Memory dest, ConstMemory source, int level)
+    static void encode(Output& out, ConstMemory source, int level)
     {
-        u8* start = dest.address;
-
         level = math::clamp(level, 0, 10);
-
-        // encoding parameters
-        u16 opt_order = level + 2; // 2..16
-        u16 opt_mem = 8 + level * 12; // 1..256 MB
-        u16 opt_restore = 0; // 0..2 (only restore mode 0 works reliably)
-
-        // compute header
-        u16 header = (opt_restore << 12) | ((opt_mem - 1) << 4) | (opt_order - 1);
-
-        // write header
-        LittleEndianPointer p = dest.address;
-        p.write16(header);
-        dest.address += 2;
-        dest.size -= 2;
+        const u16 order = level + 2;
+        const u16 memory = 8 + level * 12;
+        const u16 header = ((memory - 1) << 4) | (order - 1);
+        const u8 bytes[] = {u8(header), u8(header >> 8)};
+        if (!out.emit({bytes, 2}, 0))
+            return;
 
         CPpmd8 ppmd;
-
-        OutputStreamPPMD8 stream(dest);
+        OutputStreamPPMD8 stream(out);
         ppmd.Stream.Out = &stream;
-
         Ppmd8_Construct(&ppmd);
-        Ppmd8_Alloc(&ppmd, opt_mem << 20, &g_Alloc);
-        Ppmd8_Init_RangeEnc(&ppmd);
-        Ppmd8_Init(&ppmd, opt_order, 0);
-
-        for (size_t i = 0; i < source.size; ++i)
+        if (!Ppmd8_Alloc(&ppmd, memory << 20, &g_Alloc))
         {
-            Ppmd8_EncodeSymbol(&ppmd, source.address[i]);
+            out.status.setError("[PPMd] allocation failed");
+            return;
         }
-
-        Ppmd8_EncodeSymbol(&ppmd, -1); // EndMark
-        Ppmd8_Flush_RangeEnc(&ppmd);
+        Ppmd8_Init_RangeEnc(&ppmd);
+        Ppmd8_Init(&ppmd, order, 0);
+        while (stream.pos < source.size && out.status.success)
+        {
+            Ppmd8_EncodeSymbol(&ppmd, source.address[stream.pos++]);
+            if (stream.pos % 65536 == 0)
+                stream.flush();
+        }
+        if (out.status.success)
+        {
+            Ppmd8_EncodeSymbol(&ppmd, -1);
+            Ppmd8_Flush_RangeEnc(&ppmd);
+            stream.flush();
+        }
         Ppmd8_Free(&ppmd, &g_Alloc);
+    }
 
-        CompressionStatus status;
-        status.size = stream.memory.address + stream.offset - start;
-        return status;
+    CompressionStatus compress(Memory dest, ConstMemory source, int level)
+    {
+        return toBuffer(encode, dest, source, level);
     }
 
     CompressionStatus decompress(Memory dest, ConstMemory source)
@@ -1592,6 +1736,63 @@ namespace lzav
     }
 
 } // namespace lzav
+
+    static Encoder incrementalEncoder(Compressor::Method method)
+    {
+        switch (method)
+        {
+            case Compressor::NONE: return nocompress::encode;
+#if defined(MANGO_ENABLE_ZSTD)
+            case Compressor::ZSTD: return zstd::encode;
+#endif
+#if defined(MANGO_ENABLE_ZLIB)
+            case Compressor::ZLIB: return zlib::encode;
+#endif
+#if defined(MANGO_ENABLE_BZIP2)
+            case Compressor::BZIP2: return bzip2::encode;
+#endif
+#if defined(MANGO_ENABLE_LZMA)
+            case Compressor::LZMA: return lzma::encode;
+            case Compressor::LZMA2: return lzma2::encode;
+            case Compressor::PPMD8: return ppmd8::encode;
+#endif
+            default: return nullptr;
+        }
+    }
+
+    bool Compressor::supportsIncrementalOutput() const
+    {
+        return compress && incrementalEncoder(method);
+    }
+
+    CompressionStatus Compressor::compressChunks(ConstMemory source, const CompressionCallback& commit,
+                                                 int level, size_t maxChunkSize) const
+    {
+        return compressChunks(source, commit, level, maxChunkSize, 1);
+    }
+
+    CompressionStatus Compressor::compressChunks(ConstMemory source, const CompressionCallback& commit,
+                                                 int level, size_t maxChunkSize, unsigned threads) const
+    {
+        Output out {commit, maxChunkSize};
+        out.threads = std::clamp(threads, 1u, 32u);
+        if (!commit || !maxChunkSize || !compress || !bound)
+            out.status.setError("Invalid compressor or output callback.");
+        else if (auto encode = incrementalEncoder(method))
+            encode(out, source, level);
+        else
+        {
+            Buffer buffer(bound(source.size));
+            auto result = compress(buffer, source, level);
+            if (!result.success)
+                return result;
+            if (result.size > buffer.size())
+                out.status.setError("Invalid compressed size.");
+            else
+                out.emit({buffer.data(), result.size}, source.size);
+        }
+        return out.finish(source.size);
+    }
 
     const std::vector<Compressor> g_compressors =
     {

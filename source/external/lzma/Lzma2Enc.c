@@ -116,7 +116,8 @@ SRes LzmaEnc_PrepareForLzma2(CLzmaEncHandle p, ISeqInStreamPtr inStream, UInt32 
 SRes LzmaEnc_MemPrepare(CLzmaEncHandle p, const Byte *src, SizeT srcLen,
     UInt32 keepWindowSize, ISzAllocPtr alloc, ISzAllocPtr allocBig);
 SRes LzmaEnc_CodeOneMemBlock(CLzmaEncHandle p, BoolInt reInit,
-    Byte *dest, size_t *destLen, UInt32 desiredPackSize, UInt32 *unpackSize);
+    Byte *dest, size_t *destLen, UInt32 desiredPackSize, UInt32 *unpackSize,
+    ICompressProgressPtr progress, UInt64 inputBase, UInt64 outputBase);
 const Byte *LzmaEnc_GetCurBuf(CLzmaEncHandle p);
 void LzmaEnc_Finish(CLzmaEncHandle p);
 void LzmaEnc_SaveState(CLzmaEncHandle p);
@@ -127,7 +128,8 @@ UInt32 LzmaEnc_GetNumAvailableBytes(CLzmaEncHandle p);
 */
 
 static SRes Lzma2EncInt_EncodeSubblock(CLzma2EncInt *p, Byte *outBuf,
-    size_t *packSizeRes, ISeqOutStreamPtr outStream)
+    size_t *packSizeRes, ISeqOutStreamPtr outStream,
+    ICompressProgressPtr progress, UInt64 inputBase, UInt64 outputBase)
 {
   const size_t packSizeLimit = *packSizeRes;
   size_t packSize = packSizeLimit;
@@ -142,7 +144,8 @@ static SRes Lzma2EncInt_EncodeSubblock(CLzma2EncInt *p, Byte *outBuf,
   
   LzmaEnc_SaveState(p->enc);
   res = LzmaEnc_CodeOneMemBlock(p->enc, p->needInitState,
-      outBuf + lzHeaderSize, &packSize, LZMA2_PACK_SIZE_MAX, &unpackSize);
+      outBuf + lzHeaderSize, &packSize, LZMA2_PACK_SIZE_MAX, &unpackSize,
+      progress, inputBase, outputBase);
   
   PRF(printf("\npackSize = %7d unpackSize = %7d  ", packSize, unpackSize));
 
@@ -588,7 +591,7 @@ static SRes Lzma2Enc_EncodeMt1(
       
       res = Lzma2EncInt_EncodeSubblock(p,
           outBuf ? outBuf + (size_t)packTotal : me->tempBufLzma, &packSize,
-          outBuf ? NULL : outStream);
+          outBuf ? NULL : outStream, progress, unpackTotal + p->srcPos, packTotal);
       
       if (res != SZ_OK)
         break;

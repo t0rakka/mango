@@ -89,6 +89,40 @@ One **unified compression interface** across deflate, zstd, lz4, and the other c
 
 ---
 
+### Chunked compression output
+
+`Compressor::compressChunks` encodes one in-memory input. Concatenate the
+callback spans in order to get a single stream for the regular decoder.
+The default maximum span is 64 KiB. Changing it leaves codec framing and
+dictionary history intact.
+
+```cpp
+auto codec = mango::getCompressor("lzma2");
+auto status = codec.compressChunks(source,
+    [&](mango::ConstMemory bytes, size_t consumed)
+    {
+        if (bytes.size)
+            output.write(bytes.address, bytes.size);
+        reportProgress(consumed, source.size);
+        return !cancelled();
+    }, 6, 64 * 1024);
+```
+
+An optional fifth argument sets the SDK thread budget (default 1, maximum
+32). LZMA can use two threads. LZMA2 can encode multiple blocks in order
+with independent dictionaries and a 1 MiB minimum target block size,
+trading memory and potentially compression
+ratio for speed. Other codecs ignore this hint. The call waits for completion.
+Callbacks are serialized and may run on SDK threads. The bytes are borrowed
+for that call.
+Consumed input is cumulative and may advance on an empty span. Returning
+false cancels encoding. Discard partial output on error or cancellation.
+`supportsIncrementalOutput()` reports whether the codec emits during encoding.
+Other codecs use a temporary whole-output buffer before passing slices to the
+callback. Use `StreamEncoder` for a sequence of stateful network messages.
+
+---
+
 ### Vulkan — glyph rendering *(optional module)*
 
 ![Vulkan font rendering — ligatures and scaled text](docs/vulkan-font-2.png)
