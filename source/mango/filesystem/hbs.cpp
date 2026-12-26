@@ -1113,6 +1113,8 @@ namespace mango::filesystem::hbs
             std::atomic<size_t> m_pending_bytes { 0 };
             std::vector<Block> m_blocks;
             std::vector<u8> m_written;
+            std::vector<std::pair<u64, size_t>> m_streams; // deferred raw writes by size and block index
+            std::optional<u64> m_next_update; // only set on the calling thread after workers finish
 
             std::vector<File> m_files;
             std::vector<std::filesystem::file_time_type> m_times; // of the source files, before reading them
@@ -1477,6 +1479,11 @@ namespace mango::filesystem::hbs
                         crc = checksum(crc, buffer.data(), bytes);
                         write(buffer.data(), bytes);
                         accountWrite(bytes, bytes);
+                        if (m_next_update && Time::ms() >= *m_next_update)
+                        {
+                            m_observer.onUpdate();
+                            m_next_update = Time::ms() + 40;
+                        }
                         // Deferred raw split parts already ran through compressBlock.
                         if (m_input && block.kind == LayoutBlock::Kind::Stored)
                             m_input->onInput(bytes);
@@ -1535,7 +1542,7 @@ namespace mango::filesystem::hbs
                 m_observer.onStage(index, WriteObserver::Stage::Read);
                 if (stopped())
                     return;
-                if (block.bytes && block.bytes <= split_block_size)
+                if (block.kind == LayoutBlock::Kind::Stored && block.bytes && block.bytes <= split_block_size)
                 {
                     Buffer source(size_t(block.bytes));
                     if (!readBlock(source, block) || stopped())
@@ -1584,7 +1591,7 @@ namespace mango::filesystem::hbs
             // The caller holds split.mutex. Once the file has saved enough bytes,
             // later raw blocks cannot undo those savings. Budget pressure also
             // commits the split layout rather than blocking any worker.
-            void storePendingParts(SplitFile& split)
+            void commitSplit(SplitFile& split)
             {
                 split.committed = true;
                 for (size_t i = 0; i < split.parts.size(); ++i)
@@ -1596,7 +1603,6 @@ namespace mango::filesystem::hbs
                         return;
 
                     const size_t index = split.first_block + i;
-                    const u64 bytes = m_layout.blocks[index].bytes;
                     if (part.compressed)
                     {
                         commitData(index, *part.compressed, m_compressor.method);
@@ -1604,14 +1610,10 @@ namespace mango::filesystem::hbs
                     }
                     else
                     {
-                        {
-                            std::lock_guard<std::mutex> lock(m_write_mutex);
-                            beginBlock(index, bytes, bytes, Compressor::NONE);
-                            if (!copySources(m_layout.blocks[index]))
-                                return;
-                            finishBlock(index, part.checksum);
-                        }
-                        m_observer.onBlock(index, bytes, bytes, WriteObserver::Result::Stored);
+                        // This part has already dropped its source buffer. Queue
+                        // the layout range instead of rereading under both locks.
+                        std::lock_guard<std::mutex> lock(m_write_mutex);
+                        m_streams.emplace_back(m_layout.blocks[index].bytes, index);
                     }
                 }
             }
@@ -1619,9 +1621,6 @@ namespace mango::filesystem::hbs
             void fuseParts(SplitFile& split, size_t file)
             {
                 const u64 size = m_files[file].size;
-                for (auto& part : split.parts)
-                    releasePending(part);
-
                 {
                     std::lock_guard<std::mutex> lock(m_write_mutex);
                     beginBlock(split.first_block, size, size, Compressor::NONE);
@@ -1705,14 +1704,20 @@ namespace mango::filesystem::hbs
 
                         const bool last = split.pending_count + 1 == split.parts.size();
                         if (!store && split.saved >= required)
-                            storePendingParts(split);
+                            commitSplit(split);
                         else if (last)
                         {
-                            fuseParts(split, file);
+                            // No further parts can arrive. Give the trial buffers
+                            // back immediately and defer only the raw copy.
+                            for (auto& part : split.parts)
+                                releasePending(part);
+                            m_observer.onStage(index, WriteObserver::Stage::Wait);
+                            std::lock_guard<std::mutex> write_lock(m_write_mutex);
+                            m_streams.emplace_back(size, split.first_block);
                             return;
                         }
                         else if (!store && !reservePending(compressed.size))
-                            storePendingParts(split);
+                            commitSplit(split);
                         else
                         {
                             auto& part = split.parts[block.part_index];
@@ -1726,6 +1731,8 @@ namespace mango::filesystem::hbs
                     }
                 }
 
+                // Once the split is permanent, both buffers are still live.
+                // Write the chosen representation now, including raw fallback.
                 if (store)
                     commitData(index, source, Compressor::NONE);
                 else
@@ -1883,15 +1890,56 @@ namespace mango::filesystem::hbs
 
                 recordTimes();
 
-                runTasks("hbs.write", m_layout.blocks.size(), m_stop, [this] (size_t i)
+                // A contiguous stream owns the output for its entire length.
+                // Merely enqueueing it last could still stall in-flight encoders.
+                std::vector<size_t> ready;
+                ready.reserve(m_layout.blocks.size());
+                for (size_t i = 0; i < m_layout.blocks.size(); ++i)
+                {
+                    const auto& block = m_layout.blocks[i];
+                    if (block.kind == LayoutBlock::Kind::Stored && block.bytes > split_block_size)
+                        m_streams.emplace_back(block.bytes, i);
+                    else
+                        ready.push_back(i);
+                }
+
+                runTasks("hbs.write", ready.size(), m_stop, [this, &ready] (size_t i)
                 {
                     if (!stopped())
-                        task(i);
+                        task(ready[i]);
                 },
                 [this]
                 {
                     m_observer.onUpdate();
                 });
+
+                if (m_observer.isCancelled())
+                    MANGO_EXCEPTION("Cancelled.");
+
+                // Pending raw parts come before large contiguous files. Equal
+                // sizes sort by layout index, keeping consecutive ranges together.
+                std::sort(m_streams.begin(), m_streams.end());
+                m_next_update = 0;
+                for (const auto& stream : m_streams)
+                {
+                    const size_t index = stream.second;
+                    if (stopped())
+                        break;
+                    const auto& block = m_layout.blocks[index];
+                    TaskScope scope(*this, index);
+                    if (block.kind == LayoutBlock::Kind::Split)
+                    {
+                        const size_t file = block.sources.front().file;
+                        auto& split = *m_split_files[file];
+                        if (!split.committed)
+                        {
+                            m_observer.onStage(index, WriteObserver::Stage::Write);
+                            fuseParts(split, file);
+                            continue;
+                        }
+                    }
+                    storeBlock(index);
+                }
 
                 if (m_observer.isCancelled())
                     MANGO_EXCEPTION("Cancelled.");

@@ -526,6 +526,56 @@ namespace
         return true;
     }
 
+    bool test_stream_order()
+    {
+        Workspace workspace;
+        writeFile(g_source + "large.jpg", std::string(12 << 20, 'a'));
+        writeFile(g_source + "small.jpg", std::string(1 << 20, 'b'));
+        writeFile(g_source + "packed.txt", std::string(2 << 20, 'c'));
+        // Incompressible split file becomes a single contiguous raw block.
+        std::string data(9 << 20, ' ');
+        u32 seed = 42;
+        for (char& byte : data)
+        {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            byte = char(seed);
+        }
+        writeFile(g_source + "fallback.bin", data);
+
+        struct Observer : hbs::InputObserver
+        {
+            std::atomic<u64> input { 0 };
+            void onInput(u64 bytes) override { input += bytes; }
+        } observer;
+        struct CancelStream : hbs::WriteObserver
+        {
+            std::atomic<bool> cancelled { false };
+            void onWriteProgress(u64 input, u64) override { cancelled = input > 0; }
+            bool isCancelled() const override { return cancelled; }
+        } cancel;
+        const auto error = getError([&] { hbs::writeArchive(g_archive, { g_source + "large.jpg" }, {}, &cancel); });
+        CHECK(contains(error, "Cancelled"));
+        CHECK(!exists(g_archive) && !exists(g_archive + ".partial"));
+
+        hbs::writeArchive(g_archive, { g_source }, {}, &observer);
+        CHECK(observer.input == (24 << 20));
+        filesystem::File file(g_archive);
+        const auto archive = hbs::readArchive(file);
+        CHECK(archive.blocks.size() == 4);
+        std::map<u64, u64> offsets;
+        for (const auto& block : archive.blocks)
+            offsets[block.uncompressed] = block.offset;
+        CHECK(offsets.size() == 4);
+        CHECK(offsets.at(1 << 20) < offsets.at(9 << 20));
+        CHECK(offsets.at(2 << 20) < offsets.at(9 << 20));
+        CHECK(offsets.at(9 << 20) < offsets.at(12 << 20));
+        CHECK(hbs::verifyStoredArchive(archive).passed());
+        CHECK(hbs::verifyArchive(archive).errors.empty());
+        return true;
+    }
+
     bool test_write_cancel()
     {
         Workspace workspace;
@@ -634,6 +684,16 @@ namespace
         struct ProgressObserver : hbs::InputObserver
         {
             std::atomic<u64> inputBytes { 0 };
+            std::atomic<unsigned> waits { 0 };
+            std::atomic<unsigned> rereads { 0 };
+            void onStage(size_t index, Stage stage) override
+            {
+                const unsigned bit = 1u << index;
+                if (stage == Stage::Wait)
+                    waits |= bit;
+                if (stage == Stage::Read && (waits & bit))
+                    rereads |= bit;
+            }
             void onInput(u64 bytes) override { inputBytes += bytes; }
             u64 processed = 0;
             u64 written = 0;
@@ -677,6 +737,19 @@ namespace
             CHECK(observer.processed == data.size() && observer.written == payload);
             const bool fused = threshold != 98;
             CHECK(archive.blocks.size() == (fused ? 1 : 3));
+            if (!fused)
+            {
+                // Part 0 alone clears the savings threshold. Only raw parts
+                // that finished before it should need a deferred read.
+                CHECK(archive.blocks[0].method != Compressor::NONE);
+                CHECK(observer.rereads == observer.waits.load());
+                for (size_t i : {1, 2})
+                {
+                    CHECK(archive.blocks[i].method == Compressor::NONE);
+                    if (observer.waits & (1u << i))
+                        CHECK(archive.blocks[i].offset > archive.blocks[0].offset);
+                }
+            }
             CHECK(hbs::verifyArchive(archive).errors.empty());
             filesystem::File mapped(file, ".hbs", "mixed.bin");
             CHECK(mapped.size() == data.size() && !std::memcmp(mapped.data(), data.data(), data.size()));
@@ -735,6 +808,7 @@ namespace
         { "readback rollback",           test_readback_failure },
         { "index cancel",                test_index_cancel },
         { "write cancel",                test_write_cancel },
+        { "contiguous streams last",     test_stream_order },
         { "input before commit",         test_input_progress },
         { "opportunistic fusion",        test_fusion },
         { "change review",               test_change_review },
