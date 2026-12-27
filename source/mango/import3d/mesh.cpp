@@ -3,6 +3,7 @@
     Copyright (C) 2012-2024 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
 #include <algorithm>
+#include <bit>
 #include <cctype>
 #include <cmath>
 #include <cstring>
@@ -103,26 +104,6 @@ namespace mango::import3d
 
     static
     constexpr float pi2 = float(math::pi * 2.0);
-
-    // --------------------------------------------------------------------
-    // std::unordered_map<Vertex, u32>
-    // --------------------------------------------------------------------
-
-    static inline
-    bool operator == (const Vertex& a, const Vertex& b)
-    {
-        return std::memcmp(&a, &b, sizeof(Vertex)) == 0;
-    }
-
-        struct VertexHash
-        {
-            std::size_t operator () (const Vertex& v) const
-            {
-                u32 temp[3];
-                std::memcpy(temp, v.position.data(), 12);
-                return (temp[0] ^ temp[1]) | (temp[2] << 16);
-            }
-        };
 
     // --------------------------------------------------------------------
     // texture
@@ -299,7 +280,10 @@ namespace mango::import3d
     void IndexedMesh::append(const Mesh& mesh, u32 material)
     {
         // NOTE: This starts a new primitive with it's own unique vertices!
-        std::unordered_map<Vertex, u32, VertexHash> unique;
+        // Store only output indices. Even if every corner is unique, at most
+        // three of every four slots are needed, so probing always terminates.
+        const size_t capacity = std::bit_ceil(mesh.triangles.size() * 4);
+        std::vector<u32> slots(capacity, ~0u);
 
         size_t startIndex = indices.size();
 
@@ -307,25 +291,19 @@ namespace mango::import3d
         {
             for (const Vertex& vertex : triangle.vertex)
             {
-                u32 index;
+                const u64 hash = xx3hash64(0, { reinterpret_cast<const u8*>(&vertex), sizeof(Vertex) });
+                size_t slot = hash & (capacity - 1);
+                while (slots[slot] != ~0u && std::memcmp(&vertices[slots[slot]], &vertex, sizeof(Vertex)) != 0)
+                    slot = (slot + 1) & (capacity - 1);
 
-                auto it = unique.find(vertex);
-                if (it != unique.end())
+                if (slots[slot] == ~0u)
                 {
-                    // vertex already exists; use it's index
-                    index = it->second;
-                }
-                else
-                {
-                    index = u32(vertices.size());
-                    unique[vertex] = index; // remember the index of this vertex
+                    slots[slot] = u32(vertices.size());
                     vertices.push_back(vertex);
-
-                    // update bounding box
                     boundingBox.extend(vertex.position);
                 }
 
-                indices.push_back(index);
+                indices.push_back(slots[slot]);
             }
         }
 

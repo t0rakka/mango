@@ -156,6 +156,10 @@ namespace mango::import3d
             u32 index = ~0u;
         };
 
+        // OBJ position indices are file-global, but welding is group-local.
+        // Allocate bindings only for the pages of positions used by this group.
+        static constexpr size_t pageSize = 256;
+        std::vector<size_t> pages;
         std::vector<Bind> primary;
         std::vector<Slot> slots;
         std::vector<u8> occupied;
@@ -164,6 +168,7 @@ namespace mango::import3d
 
         void clear()
         {
+            pages.clear();
             primary.clear();
             slots.clear();
             occupied.clear();
@@ -208,10 +213,18 @@ namespace mango::import3d
 
         u32 findOrInsert(u32 position, u32 texcoord, u32 normal, u32 smoothing, u32 newIndex, bool& created)
         {
-            if (position >= primary.size())
-                primary.resize(position + 1);
+            const size_t page = position / pageSize;
+            if (page >= pages.size())
+                pages.resize(page + 1, SIZE_MAX);
 
-            Bind& bind = primary[position];
+            size_t& base = pages[page];
+            if (base == SIZE_MAX)
+            {
+                base = primary.size();
+                primary.resize(base + pageSize);
+            }
+
+            Bind& bind = primary[base + position % pageSize];
             if (bind.index == ~0u)
             {
                 bind = { texcoord, normal, smoothing, newIndex };
@@ -1287,7 +1300,6 @@ namespace mango::import3d
                 // Fill any missing normals from CW face geometry (outward).
                 {
                     const size_t vertexCount = mesh.vertices.size();
-                    std::vector<float32x3> accumulated(vertexCount, float32x3(0.0f));
                     bool anyMissing = false;
 
                     for (const Vertex& vertex : mesh.vertices)
@@ -1301,6 +1313,7 @@ namespace mango::import3d
 
                     if (anyMissing)
                     {
+                        std::vector<float32x3> accumulated(vertexCount, float32x3(0.0f));
                         for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3)
                         {
                             const u32 i0 = mesh.indices[i + 0];
