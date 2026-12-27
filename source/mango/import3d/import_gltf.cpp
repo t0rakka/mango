@@ -154,7 +154,7 @@ ImportGLTF::ImportGLTF(const filesystem::Path& path, const std::string& filename
     fastgltf::Asset asset = std::move(expected_asset.get());
 
     // --------------------------------------------------------------------------
-    // buffers — zero-copy views; lifetime anchored via resources->files
+    // buffers — views into mapped files or fastgltf-owned storage
     // --------------------------------------------------------------------------
 
     std::vector<ConstMemory> buffers;
@@ -246,9 +246,21 @@ ImportGLTF::ImportGLTF(const filesystem::Path& path, const std::string& filename
         return mimeToExtension(fastgltf::internal::getMimeTypeString(mime));
     };
 
+    // fastgltf owns the GLB BIN chunk and decoded data URIs. Keep the
+    // allocations used by deferred images alive without copying their bytes.
+    struct GltfResources : SceneResources
+    {
+        std::vector<fastgltf::DataSource> embedded;
+    };
+    auto storage = std::make_shared<GltfResources>();
+    storage->path = path;
+    storage->files = std::move(resources->files);
+    resources = storage;
+
+    std::vector<bool> imageBuffers(asset.buffers.size());
     images.reserve(asset.images.size());
 
-    for (const auto& current : asset.images)
+    for (auto& current : asset.images)
     {
         printLine(Print::Verbose, "[Image]");
 
@@ -287,22 +299,24 @@ ImportGLTF::ImportGLTF(const filesystem::Path& path, const std::string& filename
             },
             [&] (const fastgltf::sources::BufferView& viewSrc)
             {
-                auto& bufferView = asset.bufferViews[viewSrc.bufferViewIndex];
+                if (viewSrc.bufferViewIndex >= asset.bufferViews.size())
+                    return;
+                const auto& bufferView = asset.bufferViews[viewSrc.bufferViewIndex];
 
                 ConstMemory memory;
                 if (bufferView.bufferIndex < buffers.size())
                 {
                     const ConstMemory& buf = buffers[bufferView.bufferIndex];
-                    if (buf.address && bufferView.byteOffset + bufferView.byteLength <= buf.size)
+                    if (buf.address && bufferView.byteOffset <= buf.size && bufferView.byteLength <= buf.size - bufferView.byteOffset)
                     {
                         memory.address = buf.address + bufferView.byteOffset;
                         memory.size = bufferView.byteLength;
                     }
                 }
 
-                // buffers[] views are file-backed for Scene lifetime
                 if (memory.address)
                 {
+                    imageBuffers[bufferView.bufferIndex] = true;
                     source = ImageSource::fromMemory(memory, extensionFromMime(viewSrc.mimeType), source.name);
                 }
 
@@ -315,7 +329,19 @@ ImportGLTF::ImportGLTF(const filesystem::Path& path, const std::string& filename
             },
         }, current.data);
 
+        if (source.isMemory() && !std::holds_alternative<fastgltf::sources::BufferView>(current.data))
+            storage->embedded.push_back(std::move(current.data));
         images.push_back(std::move(source));
+    }
+
+    // Several image views can share one buffer. Geometry reads through the
+    // same stable pointers in buffers[] after ownership is transferred.
+    for (size_t i = 0; i < imageBuffers.size(); ++i)
+    {
+        auto& data = asset.buffers[i].data;
+        if (imageBuffers[i] && (std::holds_alternative<fastgltf::sources::Array>(data) ||
+                                std::holds_alternative<fastgltf::sources::Vector>(data)))
+            storage->embedded.push_back(std::move(data));
     }
 
     // --------------------------------------------------------------------------

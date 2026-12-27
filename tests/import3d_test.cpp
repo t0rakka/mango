@@ -4,6 +4,8 @@
 */
 #include <cstddef>
 #include <cstring>
+#include <mango/image/surface.hpp>
+#include <mango/import3d/import_gltf.hpp>
 #include <mango/import3d/import_obj.hpp>
 #include <mango/import3d/import_usd.hpp>
 #include "core_test.hpp"
@@ -47,6 +49,29 @@ namespace
         filesystem::Path path("data/import3d/");
         CORE_CHECK(checkTriangle(ImportUSD(path, "triangle.usda")));
         CORE_CHECK(checkTriangle(ImportUSD(path, "layer.usda")));
+        return true;
+    }
+
+    bool deferredImages()
+    {
+        std::shared_ptr<SceneResources> resources;
+        std::vector<ImageSource> images;
+        {
+            ImportGLTF scene(filesystem::Path("data/import3d/"), "embedded.gltf");
+            resources = scene.resources;
+            images = scene.images;
+        }
+
+        // Two views share a buffer. The middle image has its own data URI.
+        CORE_CHECK(images.size() == 3);
+        CORE_CHECK(images[0].memory.address == images[2].memory.address);
+        for (const auto& source : images)
+        {
+            CORE_CHECK(source.isMemory());
+            CORE_CHECK(source.extension == ".png");
+            image::Bitmap bitmap(source.memory, source.extension);
+            CORE_CHECK(bitmap.width == 1 && bitmap.height == 1);
+        }
         return true;
     }
 
@@ -114,6 +139,7 @@ int main(int argc, char* argv[])
     {
         { "obj", obj },
         { "usd", usd },
+        { "deferred glTF images", deferredImages },
         { "weld skin", weldSkin },
         { "mirrored UV", mirroredUV },
     };

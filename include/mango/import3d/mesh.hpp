@@ -53,8 +53,8 @@ namespace mango::import3d
     //   Decode jobs may capture resources->path (refcounted Mapper).
     //
     // Embedded (GLB buffer view, FBX Video, …):
-    //   ConstMemory is a non-owning view into SceneResources::files.
-    //   Capture std::shared_ptr<SceneResources> (or individual File) on decode jobs.
+    //   ConstMemory borrows mapped file bytes or importer-owned storage.
+    //   Capture the shared SceneResources on decode jobs to keep both alive.
     //
     // Empty: filename.empty() && !memory.address (ConstMemory{nullptr,0}).
     // Format id is a mango extension (".jpg", ".png", …), not a MIME type.
