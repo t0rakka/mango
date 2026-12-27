@@ -7,9 +7,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
-#include <system_error>
 #include <mango/core/configure.hpp>
-#include <mango/core/external/fast_float/fast_float.h>
 
 namespace mango
 {
@@ -46,27 +44,10 @@ namespace mango
     std::vector<std::string_view> split(std::string_view s, std::string_view delimiter) noexcept;
     const u8* memchr(const u8* p, u8 value, size_t count) noexcept;
     size_t stringLength(const char* s, size_t maxlen) noexcept;
+    float parseFloat(std::string_view str) noexcept;
     int parseInt(std::string_view str) noexcept;
     bool tryParseInt(std::string_view str, int& value) noexcept;
+    bool tryParseFloat(std::string_view str, float& value) noexcept;
     bool parseSize2D(std::string_view str, int& width, int& height) noexcept;
-
-    // Accept a numeric prefix. Use tryParseFloat to require the entire token.
-    inline float parseFloat(std::string_view str) noexcept
-    {
-        float value = 0.0f;
-        fast_float::from_chars(str.data(), str.data() + str.size(), value);
-        return value;
-    }
-
-    inline bool tryParseFloat(std::string_view str, float& value) noexcept
-    {
-        if (str.empty())
-        {
-            return false;
-        }
-
-        const auto result = fast_float::from_chars(str.data(), str.data() + str.size(), value);
-        return result.ec == std::errc() && result.ptr == str.data() + str.size();
-    }
 
 } // namespace mango

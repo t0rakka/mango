@@ -1517,9 +1517,6 @@ if (MANGO_INSTALL)
         FILES_MATCHING PATTERN "*.h*"
     )
 
-    install(FILES ${MANGO_INCLUDE_DIR}/core/external/fast_float/LICENSE-MIT
-        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/mango/core/external/fast_float)
-
     install(FILES
         ${MANGO_INCLUDE_DIR}/core/external/gtl/LICENSE
         ${MANGO_INCLUDE_DIR}/core/external/gtl/LICENSE_1_0.txt

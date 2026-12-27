@@ -4,7 +4,7 @@ fast_float 9.0.0
 ------------------------------------------------------------------------------------
 
 https://github.com/fastfloat/fast_float
-MIT License. See include/mango/core/external/fast_float/LICENSE-MIT.
+MIT License. See source/external/fast_float/LICENSE-MIT.
 
 ------------------------------------------------------------------------------------
 Greg's Template Library (GTL)
