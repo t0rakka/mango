@@ -72,7 +72,7 @@ namespace mango::vulkan
         VkDescriptorSetLayout m_resolveDescriptorLayout = VK_NULL_HANDLE;
         VkDescriptorPool m_descriptorPool = VK_NULL_HANDLE;
         VkDescriptorPool m_resolveDescriptorPool = VK_NULL_HANDLE;
-        VkDescriptorSet m_descriptorSet = VK_NULL_HANDLE;
+        VkDescriptorSet m_descriptorSets[2] {};
         VkDescriptorSet m_resolveDescriptorSet = VK_NULL_HANDLE;
 
         VkBuffer m_vertexBuffer = VK_NULL_HANDLE;

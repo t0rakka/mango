@@ -1,6 +1,6 @@
 /*
     MANGO Multimedia Development Platform
-    Copyright (C) 2012-2024 Twilight Finland 3D Oy Ltd. All rights reserved.
+    Copyright (C) 2012-2026 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
 /*
     Original NeuQuant implementation (C) 1994 Anthony Becker
@@ -8,7 +8,13 @@
 */
 #include <mango/math/vector.hpp>
 #include <mango/image/quantize.hpp>
+#include <mango/core/thread.hpp>
+#include <mango/core/timer.hpp>
 #include <algorithm>
+#include <climits>
+#include <cmath>
+#include <cstring>
+#include <vector>
 
 namespace
 {
@@ -51,19 +57,24 @@ namespace
     // NeuQuant
     // ------------------------------------------------------------
 
+    int sampleFactor(float quality)
+    {
+        if (!std::isfinite(quality))
+            MANGO_EXCEPTION("[ColorQuantizer] Quality must be finite.");
+        return std::max(1, 30 - int(std::clamp(quality, 0.0f, 1.0f) * 29.0f + 1.0f));
+    }
+
     struct NeuQuant
     {
-        u8* m_image;
-        int m_length_count;
+        const image::Surface& m_source;
         int m_sample_factor; // 1..30
 
-        int network[NETSIZE][4];
+        int network[3][NETSIZE];
         int bias[NETSIZE];
         int freq[NETSIZE];
         int radpower[INITRAD];
 
-        NeuQuant(u8* image, int length, int sample_factor);
-        ~NeuQuant();
+        NeuQuant(const image::Surface& source, int sample_factor);
 
         int contest(int r, int g, int b);
         void alterSingle(int alpha, int i, int r, int g, int b);
@@ -72,16 +83,13 @@ namespace
         void unbias();
     };
 
-    NeuQuant::NeuQuant(u8* image, int length, int sample_factor)
+    NeuQuant::NeuQuant(const image::Surface& source, int sample_factor)
+        : m_source(source)
+        , m_sample_factor(sample_factor)
     {
-        m_image = image;
-        m_length_count = length;
-        m_sample_factor = sample_factor;
-
         for (int i = 0; i < NETSIZE; ++i)
         {
-            int* p = network[i];
-            p[0] = p[1] = p[2] = (i << (netbiasshift + 8)) / NETSIZE;
+            network[0][i] = network[1][i] = network[2][i] = (i << (netbiasshift + 8)) / NETSIZE;
             freq[i] = intbias / NETSIZE;
             bias[i] = 0;
         }
@@ -90,56 +98,48 @@ namespace
         unbias();
     }
 
-    NeuQuant::~NeuQuant()
-    {
-    }
-
     int NeuQuant::contest(int r, int g, int b)
     {
-        int	bestd = ~(((int)1) << 31);
-        int	bestbiasd = bestd;
-        int	bestpos = -1;
-        int	bestbiaspos = bestpos;
-        int* p = bias;
-        int* f = freq;
+        using math::int32x4;
 
-        for (int i = 0; i < NETSIZE; ++i)
+        // A sample updates all neurons before the next sample can be processed.
+        // Compare four neurons at a time, keeping the index in the low byte so
+        // equal distances always choose the earliest neuron in network order.
+        int32x4 best = INT_MAX;
+        int32x4 adjusted = INT_MAX;
+        int32x4 indices(0, 1, 2, 3);
+        for (int i = 0; i < NETSIZE; i += 4)
         {
-            const int* n = network[i];
-            int dist = std::abs(n[0] - r) +
-                       std::abs(n[1] - g) +
-                       std::abs(n[2] - b);
+            const int32x4 distance = abs(int32x4::uload(network[0] + i) - r) +
+                                     abs(int32x4::uload(network[1] + i) - g) +
+                                     abs(int32x4::uload(network[2] + i) - b);
+            const int32x4 f = int32x4::uload(freq + i);
+            const int32x4 p = int32x4::uload(bias + i);
+            const int32x4 score = distance - (p >> (intbiasshift - netbiasshift));
+            best = min(best, (distance << 8) + indices);
+            adjusted = min(adjusted, (score << 8) + indices);
+            indices += 4;
 
-            if (dist < bestd)
-            {
-                bestd = dist;
-                bestpos = i;
-            }
-
-            int biasdist = dist - ((*p) >> (intbiasshift - netbiasshift));
-            if (biasdist < bestbiasd)
-            {
-                bestbiasd = biasdist;
-                bestbiaspos = i;
-            }
-
-            int betafreq = (*f >> betashift);
-            *f++ -= betafreq;
-            *p++ +=(betafreq << gammashift);
+            const int32x4 decay = f >> betashift;
+            int32x4::ustore(freq + i, f - decay);
+            int32x4::ustore(bias + i, p + (decay << gammashift));
         }
 
-        freq[bestpos] += beta;
-        bias[bestpos] -= betagamma;
-
-        return bestbiaspos;
+        auto winner = [](int32x4 v)
+        {
+            return std::min({v[0], v[1], v[2], v[3]}) & 255;
+        };
+        const int index = winner(best);
+        freq[index] += beta;
+        bias[index] -= betagamma;
+        return winner(adjusted);
     }
 
     void NeuQuant::alterSingle(int alpha, int i, int r, int g, int b)
     {
-        int* n = network[i];
-        n[0] -= (alpha * (n[0] - r)) >> alphabiasshift;
-        n[1] -= (alpha * (n[1] - g)) >> alphabiasshift;
-        n[2] -= (alpha * (n[2] - b)) >> alphabiasshift;
+        network[0][i] -= (alpha * (network[0][i] - r)) >> alphabiasshift;
+        network[1][i] -= (alpha * (network[1][i] - g)) >> alphabiasshift;
+        network[2][i] -= (alpha * (network[2][i] - b)) >> alphabiasshift;
     }
 
     void NeuQuant::alterNeigh(int rad, int i, int r, int g, int b)
@@ -152,23 +152,17 @@ namespace
         const int* q = radpower;
         while ((j < hi) || (k > lo))
         {
-            int* p;
-            int	a = *(++q);
-
+            const int weight = *(++q);
+            auto update = [&](int index)
+            {
+                network[0][index] -= (weight * (network[0][index] - r)) >> (alphabiasshift + radbiasshift);
+                network[1][index] -= (weight * (network[1][index] - g)) >> (alphabiasshift + radbiasshift);
+                network[2][index] -= (weight * (network[2][index] - b)) >> (alphabiasshift + radbiasshift);
+            };
             if (j < hi)
-            {
-                p = network[j++];
-                p[0] -= (a * (p[0] - r)) >> (alphabiasshift + radbiasshift);
-                p[1] -= (a * (p[1] - g)) >> (alphabiasshift + radbiasshift);
-                p[2] -= (a * (p[2] - b)) >> (alphabiasshift + radbiasshift);
-            }
+                update(j++);
             if (k > lo)
-            {
-                p = network[k--];
-                p[0] -= (a * (p[0] - r)) >> (alphabiasshift + radbiasshift);
-                p[1] -= (a * (p[1] - g)) >> (alphabiasshift + radbiasshift);
-                p[2] -= (a * (p[2] - b)) >> (alphabiasshift + radbiasshift);
-            }
+                update(k--);
         }
     }
 
@@ -176,10 +170,12 @@ namespace
     {
         const int alphadec = 30 + ((m_sample_factor - 1) / 3);
 
-        u8*	p = m_image;
-        u8*	lim = m_image + m_length_count;
-        int samplepixels = m_length_count / (4 * m_sample_factor);
-        int delta = samplepixels / ncycles;
+        const size_t width = m_source.width;
+        const size_t pixels = width * m_source.height;
+        const size_t samplepixels = pixels / m_sample_factor;
+        if (!samplepixels)
+            return;
+        const size_t delta = samplepixels / ncycles;
         int alpha = int(1) << alphabiasshift;
         int radius = initradius;
 
@@ -202,51 +198,30 @@ namespace
             rad = 0;
         }
 
-        int	step;
-        if (m_length_count % prime1)
+        // Walk logical pixels so cropped, padded and flipped surfaces use
+        // exactly the same samples as their tightly packed equivalents.
+        const size_t step = (pixels % prime1 ? prime1 : pixels % prime2 ? prime2 :
+                             pixels % prime3 ? prime3 : prime4) % pixels;
+        const bool packed = m_source.stride == width * 4;
+        size_t pos = 0;
+        size_t phase = 0;
+        for (size_t i = 0; i < samplepixels; ++i)
         {
-            step = 4 * prime1;
-        }
-        else
-        {
-            if (m_length_count % prime2)
-            {
-                step = 4 * prime2;
-            }
-            else
-            {
-                if (m_length_count % prime3)
-                {
-                    step = 4 * prime3;
-                }
-                else
-                {
-                    step = 4 * prime4;
-                }
-            }
-        }
-
-        int j, r, g, b;
-        int i = 0;
-        int	phase = 0;
-        while (i++ < samplepixels)
-        {
-            r = p[0] << netbiasshift;
-            g = p[1] << netbiasshift;
-            b = p[2] << netbiasshift;
-            j = contest(r, g, b);
-
+            const u8* p = packed ? m_source.image + pos * 4
+                : m_source.address(int(pos % width), int(pos / width));
+            const int r = p[0] << netbiasshift;
+            const int g = p[1] << netbiasshift;
+            const int b = p[2] << netbiasshift;
+            const int j = contest(r, g, b);
             alterSingle(alpha, j, r, g, b);
             if (rad)
             {
                 alterNeigh(rad, j, r, g, b);
             }
 
-            p += step;
-            while (p >= lim)
-            {
-                p -= m_length_count;
-            }
+            pos += step;
+            if (pos >= pixels)
+                pos -= pixels;
 
             if (++phase == delta)
             {
@@ -284,10 +259,8 @@ namespace
             for (int j = 0; j < 3; ++j)
             {
                 constexpr int c_bias = 1 << (netbiasshift - 1);
-                network[i][j] = math::clamp((network[i][j] + c_bias) >> netbiasshift, 0, 255);
+                network[j][i] = math::clamp((network[j][i] + c_bias) >> netbiasshift, 0, 255);
             }
-
-            network[i][3] = i;
         }
     }
 
@@ -302,27 +275,22 @@ namespace mango::image
 
     ColorQuantizer::ColorQuantizer(const Surface& source, float quality)
     {
-        quality = math::clamp(quality, 0.0f, 1.0f);
-        int sample_factor = std::max(1, 30 - int(quality * 29.0f + 1.0f));
+        const int sample_factor = sampleFactor(quality);
 
         // convert to correct format when required
         TemporaryBitmap temp(source, Format(32, Format::UNORM, Format::RGBA, 8, 8, 8, 8));
 
-        NeuQuant nq(temp.image, temp.width * temp.height * 4, sample_factor);
+        m_samples = size_t(temp.width) * temp.height / sample_factor;
+        NeuQuant nq(temp, sample_factor);
 
         m_palette.size = NETSIZE;
 
         for (int i = 0; i < NETSIZE; ++i)
         {
-            int r = nq.network[i][0];
-            int g = nq.network[i][1];
-            int b = nq.network[i][2];
+            int r = nq.network[0][i];
+            int g = nq.network[1][i];
+            int b = nq.network[2][i];
             m_palette.color[i] = Color(r, g, b, 0xff);
-
-            m_network[i][0] = nq.network[i][0];
-            m_network[i][1] = nq.network[i][1];
-            m_network[i][2] = nq.network[i][2];
-            m_network[i][3] = nq.network[i][3];
         }
 
         buildIndex();
@@ -335,22 +303,21 @@ namespace mango::image
             MANGO_EXCEPTION("[ColorQuantizer] The palette size must be between 1 and 256.");
         }
 
-        m_palette.size = palette.size;
-
-        for (u32 i = 0; i < palette.size; ++i)
-        {
-            const Color& c = palette[i];
-            m_palette[i] = c;
-
-            m_network[i][0] = c.r;
-            m_network[i][1] = c.g;
-            m_network[i][2] = c.b;
-            m_network[i][3] = int(i);
-        }
-
-        if (palette.size >= NETSIZE)
+        m_palette = palette;
+        if (palette.size == NETSIZE)
         {
             buildIndex();
+        }
+        else
+        {
+            // Duplicate the last entry to fill a vector. Earlier ties win.
+            for (u32 i = 0; i < ((palette.size + 7) & ~7u); ++i)
+            {
+                const Color c = palette[std::min(i, palette.size - 1)];
+                m_channels[0][i] = c.r;
+                m_channels[1][i] = c.g;
+                m_channels[2][i] = c.b;
+            }
         }
     }
 
@@ -365,72 +332,147 @@ namespace mango::image
 
     void ColorQuantizer::quantize(const Surface& dest, const Surface& source, bool dithering)
     {
-        if (!dest.format.isIndexed())
+        const auto status = map(dest, source, dithering);
+        if (!status)
+            MANGO_EXCEPTION("[ColorQuantizer] {}", status.info);
+    }
+
+    static bool validateSurfaces(QuantizeStatus& status, const Surface& dest, const Surface& source)
+    {
+        if (!dest.format.isIndexed() || dest.format.bits != 8)
+            status.setError("Expected an 8-bit indexed destination.");
+        else if (!source.image || !dest.image || source.width <= 0 || source.height <= 0 ||
+                 dest.width != source.width || dest.height != source.height)
+            status.setError("Expected non-empty surfaces of identical dimensions.");
+        return status.success;
+    }
+
+    QuantizeStatus ColorQuantizer::map(const Surface& dest, const Surface& source,
+        bool dithering, bool multithread) const
+    {
+        QuantizeStatus status;
+        if (!validateSurfaces(status, dest, source))
+            return status;
+
+        const u64 start = Time::us();
+        TemporaryBitmap rgba(source, Format(32, Format::UNORM, Format::RGBA, 8, 8, 8, 8));
+        const int width = rgba.width;
+        const int height = rgba.height;
+
+        // A matching format can leave rgba pointing into the destination.
+        // Snapshot overlapping rows before writing indices, including y-flips.
+        auto bounds = [height](const Surface& surface)
         {
-            MANGO_EXCEPTION("[ColorQuantizer] The destination surface must have indexed format.");
-        }
+            const auto first = uintptr_t(surface.image);
+            const auto last = uintptr_t(surface.address(0, height - 1));
+            return std::pair(std::min(first, last), std::max(first, last) +
+                size_t(surface.width) * surface.format.bytes());
+        };
+        const auto src = bounds(rgba);
+        const auto dst = bounds(dest);
+        std::unique_ptr<Bitmap> copy;
+        if (src.first < dst.second && dst.first < src.second)
+            copy = std::make_unique<Bitmap>(static_cast<const Surface&>(rgba));
+        const Surface& temp = copy ? static_cast<const Surface&>(*copy) : static_cast<const Surface&>(rgba);
+        const u64 converted = Time::us();
+        status.dithered = dithering;
 
-        if (dest.width != source.width || dest.height != source.height)
+        // Private direct-mapped cache per task. Check the entire RGB key so
+        // collisions can only cost time. Zero denotes an empty slot.
+        auto lookup = [this](u32* cache, Color color)
         {
-            MANGO_EXCEPTION("[ColorQuantizer] The destination and source dimensions must be identical.");
-        }
+            const u32 key = u32(color) & 0xffffff;
+            u32& slot = cache[(key * 2654435761u) >> 20];
+            if (!slot || (slot >> 8) != key)
+                slot = (key << 8) | getIndex(color.r, color.g, color.b);
+            return u8(slot);
+        };
 
-        // convert to correct format when required
-        Bitmap temp(source, Format(32, Format::UNORM, Format::RGBA, 8, 8, 8, 8));
-
-        const int width = temp.width;
-        const int height = temp.height;
-
-        for (int y = 0; y < height; ++y)
+        if (dithering)
         {
-            Color* s = temp.address<Color>(0, y + 0);
-            Color* n = temp.address<Color>(0, y + 1); // clipped in the loop
-            u8* d = dest.address<u8>(0, y);
-
-            for (int x = 0; x < width; ++x)
+            // Only the current and next scanlines receive error. Preserve the
+            // original clipping, integer rounding and right-edge behaviour.
+            u32 cache[4096] {};
+            std::vector<Color> rows(size_t(width) * 2);
+            Color* s = rows.data();
+            Color* n = s + width;
+            const size_t bytes = size_t(width) * sizeof(Color);
+            std::memcpy(s, temp.address(0, 0), bytes);
+            for (int y = 0; y < height; ++y)
             {
-                int r = s[x].r;
-                int g = s[x].g;
-                int b = s[x].b;
-                int index = getIndex(r, g, b);
-                d[x] = u8(index);
-
-                if (dithering)
+                if (y + 1 < height)
+                    std::memcpy(n, temp.address(0, y + 1), bytes);
+                u8* d = dest.address(0, y);
+                for (int x = 0; x < width; ++x)
                 {
-                    // quantization error
-                    r -= m_palette[index].r;
-                    g -= m_palette[index].g;
-                    b -= m_palette[index].b;
+                    const u8 index = lookup(cache, s[x]);
+                    d[x] = index;
+                    if (x + 1 == width)
+                        break;
 
-                    const auto distribute = [] (Color& color, int r, int g, int b, int scale)
+                    const int r = s[x].r - m_palette[index].r;
+                    const int g = s[x].g - m_palette[index].g;
+                    const int b = s[x].b - m_palette[index].b;
+                    auto distribute = [&](Color& color, int scale)
                     {
-                        r = math::clamp(color.r + (r * scale / 16), 0, 255);
-                        g = math::clamp(color.g + (g * scale / 16), 0, 255);
-                        b = math::clamp(color.b + (b * scale / 16), 0, 255);
-                        color = Color(r, g, b, color.a);
+                        color.r = u8(math::clamp(color.r + r * scale / 16, 0, 255));
+                        color.g = u8(math::clamp(color.g + g * scale / 16, 0, 255));
+                        color.b = u8(math::clamp(color.b + b * scale / 16, 0, 255));
                     };
-
-                    // distribute the error to neighbouring pixels with Floyd-Steinberg weights
-                    if (x < width - 1)
+                    distribute(s[x + 1], 7);
+                    if (y + 1 < height)
                     {
-                        distribute(s[x + 1], r, g, b, 7);
-
-                        // clipping
-                        if (y < height - 1)
-                        {
-                            // clipping
-                            if (x > 0)
-                            {
-                                distribute(n[x - 1], r, g, b, 3);
-                            }
-
-                            distribute(n[x + 0], r, g, b, 5);
-                            distribute(n[x + 1], r, g, b, 1);
-                        }
+                        if (x > 0)
+                            distribute(n[x - 1], 3);
+                        distribute(n[x], 5);
+                        distribute(n[x + 1], 1);
                     }
                 }
+                std::swap(s, n);
             }
         }
+        else
+        {
+            auto mapRows = [&](int begin, int end)
+            {
+                u32 cache[4096] {};
+                for (int y = begin; y < end; ++y)
+                {
+                    const Color* s = temp.address<Color>(0, y);
+                    u8* d = dest.address(0, y);
+                    for (int x = 0; x < width; ++x)
+                    {
+                        d[x] = lookup(cache, s[x]);
+                    }
+                }
+            };
+            const int rows = std::max(1, 65536 / width);
+            if (multithread && height > rows && size_t(width) * height >= 131072 &&
+                ThreadPool::getHardwareConcurrency() > 1)
+            {
+                status.parallel = true;
+                ConcurrentQueue queue;
+                for (int y = 0; y < height; y += rows)
+                {
+                    const int end = std::min(y + rows, height);
+                    queue.enqueue([&, y, end] { mapRows(y, end); });
+                }
+                queue.wait();
+            }
+            else
+            {
+                mapRows(0, height);
+            }
+        }
+
+        status.palette = m_palette;
+        if (dest.palette)
+            *dest.palette = m_palette;
+        const u64 finish = Time::us();
+        status.conversion_ms = (converted - start) / 1000.0;
+        status.mapping_ms = (finish - converted) / 1000.0;
+        status.total_ms = (finish - start) / 1000.0;
+        return status;
     }
 
     void ColorQuantizer::buildIndex()
@@ -439,30 +481,23 @@ namespace mango::image
         int startpos = 0;
 
         for (int i = 0; i < NETSIZE; ++i)
-        {
-            int* p = m_network[i];
-            int smallpos = i;
-            int smallval = p[1];
+            m_indices[i] = u8(i);
 
-            int* q;
+        // Preserve the original selection sort order for equal greens.
+        for (int i = 0; i < NETSIZE; ++i)
+        {
+            int smallpos = i;
+            int smallval = m_palette[m_indices[i]].g;
             for (int j = i + 1; j < NETSIZE; ++j)
             {
-                q = m_network[j];
-                if (q[1] < smallval)
+                const int green = m_palette[m_indices[j]].g;
+                if (green < smallval)
                 {
                     smallpos = j;
-                    smallval = q[1];
+                    smallval = green;
                 }
             }
-            q = m_network[smallpos];
-
-            if (i != smallpos)
-            {
-                std::swap(q[0], p[0]);
-                std::swap(q[1], p[1]);
-                std::swap(q[2], p[2]);
-                std::swap(q[3], p[3]);
-            }
+            std::swap(m_indices[i], m_indices[smallpos]);
 
             if (smallval != previouscol)
             {
@@ -481,93 +516,76 @@ namespace mango::image
         {
             m_netindex[j] = NETSIZE - 1;
         }
+
+        for (int i = 0; i < NETSIZE + 16; ++i)
+        {
+            const Color c = m_palette[m_indices[std::clamp(i - 8, 0, NETSIZE - 1)]];
+            m_channels[0][i] = c.r;
+            m_channels[1][i] = c.g;
+            m_channels[2][i] = c.b;
+        }
     }
 
     int ColorQuantizer::getIndex(int r, int g, int b) const
     {
+        using math::int16x8;
+        auto distances = [&](int i)
+        {
+            return abs(int16x8::uload(m_channels[0] + i) - s16(r)) +
+                   abs(int16x8::uload(m_channels[1] + i) - s16(g)) +
+                   abs(int16x8::uload(m_channels[2] + i) - s16(b));
+        };
+        auto minimum = [](const int16x8& v)
+        {
+            return *std::min_element(v.data(), v.data() + 8);
+        };
+
         const int lookup = int(m_palette.size);
-
-        if (lookup > 0 && lookup < NETSIZE)
+        if (lookup < NETSIZE)
         {
-            int bestd = 1000;
-            int best = 0;
-
-            for (int i = 0; i < lookup; ++i)
+            // 10 bits for Manhattan distance, 5 for the group of eight.
+            // Break remaining ties by picking the first lane in that group.
+            int16x8 codes = 32767;
+            for (int i = 0; i < lookup; i += 8)
             {
-                const int* p = m_network[i];
-                const int dist = std::abs(p[0] - r) +
-                                 std::abs(p[1] - g) +
-                                 std::abs(p[2] - b);
-
-                if (dist < bestd)
-                {
-                    bestd = dist;
-                    best = i;
-                }
+                codes = min(codes, (distances(i) << 5) + s16(i >> 3));
             }
-
-            return best;
+            const s16 best = minimum(codes);
+            const int16x8 lanes(0, 1, 2, 3, 4, 5, 6, 7);
+            return (best & 31) * 8 + minimum(select(codes == int16x8(best), lanes, int16x8(8)));
         }
 
-        int	bestd = 1000;
-        int	best = -1;
-        int	i = m_netindex[g];
-        int	j = i - 1;
-
-        while ((i < NETSIZE) || (j >= 0))
+        // Search outwards from the green index. The old scalar traversal
+        // alternates right, left, right, left. Encode that order in the low
+        // four bits so a tied distance picks exactly the same palette entry.
+        const int split = m_netindex[g];
+        const int16x8 right(0, 2, 4, 6, 8, 10, 12, 14);
+        const int16x8 left(15, 13, 11, 9, 7, 5, 3, 1);
+        int best = 766;
+        int index = 0;
+        for (int offset = 0; ; offset += 8)
         {
-            if (i < NETSIZE)
-            {
-                const int* p = m_network[i];
-                int dist = p[1] - g;
-                if (dist >= bestd)
-                {
-                    i = NETSIZE;
-                }
-                else
-                {
-                    ++i;
-                    if (dist < 0) dist = -dist;
-                    dist += std::abs(p[0] - r);
-                    if (dist < bestd)
-                    {
-                        dist += std::abs(p[2] - b);
-                        if (dist < bestd)
-                        {
-                            bestd = dist;
-                            best = p[3];
-                        }
-                    }
-                }
-            }
+            const int hi = split + offset;
+            const int lo = split - offset;
+            const bool above = hi < NETSIZE && m_channels[1][hi + 8] - g < best;
+            const bool below = lo > 0 && g - m_channels[1][lo + 7] < best;
+            if (!above && !below)
+                break;
 
-            if (j >= 0)
+            int16x8 codes = 32767;
+            if (above)
+                codes = (distances(hi + 8) << 4) + right;
+            if (below)
+                codes = min(codes, (distances(lo) << 4) + left);
+            const int code = minimum(codes);
+            if ((code >> 4) < best)
             {
-                const int* p = m_network[j];
-                int dist = g - p[1];
-                if (dist >= bestd)
-                {
-                    j = -1;
-                }
-                else
-                {
-                    --j;
-                    if (dist < 0) dist = -dist;
-                    dist += std::abs(p[0] - r);
-                    if (dist < bestd)
-                    {
-                        dist += std::abs(p[2] - b);
-                        if (dist < bestd)
-                        {
-                            bestd = dist;
-                            best = p[3];
-                        }
-                    }
-                }
+                best = code >> 4;
+                const int lane = (code & 15) >> 1;
+                index = (code & 1) ? lo - 1 - lane : hi + lane;
             }
         }
-
-        return best;
+        return m_indices[index];
     }
 
     // ----------------------------------------------------------------------------
@@ -582,8 +600,6 @@ namespace mango::image
 
         ColorQuantizer qt(temp, quality);
         qt.quantize(*this, temp, dithering);
-
-        *this->palette = qt.getPalette();
     }
 
     QuantizedBitmap::QuantizedBitmap(const Surface& source, const Palette& palette, bool dithering)
@@ -591,8 +607,6 @@ namespace mango::image
     {
         ColorQuantizer qt(palette);
         qt.quantize(*this, source, dithering);
-
-        *this->palette = palette;
     }
 
     QuantizedBitmap::~QuantizedBitmap()
@@ -680,7 +694,8 @@ namespace mango::image
             return selected;
         }
 
-        bool used[NETSIZE] {};
+        int nearest[NETSIZE];
+        std::fill_n(nearest, NETSIZE, 766);
 
         int first = 0;
         int first_score = -1;
@@ -702,7 +717,7 @@ namespace mango::image
         }
 
         selected[0] = learned[first];
-        used[first] = true;
+        nearest[first] = -1;
 
         for (int k = 1; k < color_count; ++k)
         {
@@ -711,18 +726,9 @@ namespace mango::image
 
             for (int i = 0; i < NETSIZE; ++i)
             {
-                if (used[i])
-                {
-                    continue;
-                }
-
-                int min_dist = colorDistance(learned[i], selected[0]);
-
-                for (int j = 1; j < k; ++j)
-                {
-                    min_dist = std::min(min_dist, colorDistance(learned[i], selected[j]));
-                }
-
+                // Only the newest color can reduce the previous minimum.
+                const int min_dist = std::min(nearest[i], colorDistance(learned[i], selected[k - 1]));
+                nearest[i] = min_dist;
                 if (min_dist > pick_dist)
                 {
                     pick_dist = min_dist;
@@ -730,13 +736,8 @@ namespace mango::image
                 }
             }
 
-            if (pick < 0)
-            {
-                pick = k;
-            }
-
             selected[k] = learned[pick];
-            used[pick] = true;
+            nearest[pick] = -1;
         }
 
         return selected;
@@ -798,6 +799,55 @@ namespace mango::image
         return target;
     }
 
+    QuantizeStatus ColorQuantizer::mapReduced(const Surface& dest, const Surface& source,
+        int colors, bool dithering, bool multithread) const
+    {
+        QuantizeStatus status;
+        if (!validateSurfaces(status, dest, source))
+            return status;
+        if (m_palette.size != NETSIZE || colors < 1 || colors > NETSIZE)
+        {
+            status.setError("Expected a full 256-color network and 1..256 output colors.");
+            return status;
+        }
+
+        const u64 start = Time::us();
+        TemporaryBitmap rgba(source, Format(32, Format::UNORM, Format::RGBA, 8, 8, 8, 8));
+        const u64 converted = Time::us();
+        ColorQuantizer quantizer(selectRepresentativeColors(rgba, m_palette, colors));
+        const u64 selected = Time::us();
+        status = quantizer.map(dest, rgba, dithering, multithread);
+        status.conversion_ms += (converted - start) / 1000.0;
+        status.selection_ms = (selected - converted) / 1000.0;
+        status.total_ms = (Time::us() - start) / 1000.0;
+        return status;
+    }
+
+    QuantizeStatus quantizeToIndexed(const Surface& dest, const Surface& source, const QuantizeOptions& options)
+    {
+        QuantizeStatus status;
+        if (!validateSurfaces(status, dest, source))
+            return status;
+        if (options.colors < 1 || options.colors > 256 ||
+            !(options.quality >= 0 && options.quality <= 1))
+        {
+            status.setError("Expected 1..256 colors and quality in [0, 1].");
+            return status;
+        }
+
+        const u64 start = Time::us();
+        TemporaryBitmap rgba(source, Format(32, Format::UNORM, Format::RGBA, 8, 8, 8, 8));
+        const u64 converted = Time::us();
+        ColorQuantizer trainer(rgba, options.quality);
+        const u64 trained = Time::us();
+        status = trainer.mapReduced(dest, rgba, options.colors, options.dithering, options.multithread);
+        status.samples = trainer.getSampleCount();
+        status.conversion_ms += (converted - start) / 1000.0;
+        status.training_ms = (trained - converted) / 1000.0;
+        status.total_ms = (Time::us() - start) / 1000.0;
+        return status;
+    }
+
     std::unique_ptr<Bitmap> quantizeToIndexedBitmap(const Surface& source, int requested_colors,
         bool dither, float quality, const std::string& extension,
         IndexedEncodeTarget* out_target)
@@ -809,42 +859,18 @@ namespace mango::image
             *out_target = target;
         }
 
-        TemporaryBitmap rgba(source, Format(32, Format::UNORM, Format::RGBA, 8, 8, 8, 8));
-
-        ColorQuantizer trainer(rgba, quality);
-        const Palette& learned = trainer.getPalette();
-
-        const Palette selected = selectRepresentativeColors(rgba, learned, target.color_count);
-
-        Palette quant_palette;
-        quant_palette.size = u32(target.color_count);
-
-        for (int i = 0; i < target.color_count; ++i)
-        {
-            quant_palette[i] = selected[i];
-        }
-
-        Palette fixed;
-        fixed.size = u32(target.table_size);
-
-        for (int i = 0; i < target.table_size; ++i)
-        {
-            if (i < target.color_count)
-            {
-                fixed[i] = selected[i];
-            }
-            else
-            {
-                fixed[i] = Color(0, 0, 0, 0);
-            }
-        }
-
         auto bitmap = std::make_unique<Bitmap>(source.width, source.height, IndexedFormat(8));
+        QuantizeOptions options;
+        options.colors = target.color_count;
+        options.quality = std::clamp(quality, 0.0f, 1.0f);
+        options.dithering = dither;
+        const auto status = quantizeToIndexed(*bitmap, source, options);
+        if (!status)
+            MANGO_EXCEPTION("[ColorQuantizer] {}", status.info);
 
-        ColorQuantizer quantizer(quant_palette);
-        quantizer.quantize(*bitmap, rgba, dither);
-
-        *bitmap->palette = fixed;
+        bitmap->palette->size = target.table_size;
+        for (int i = target.color_count; i < target.table_size; ++i)
+            (*bitmap->palette)[i] = Color(0, 0, 0, 0);
 
         return bitmap;
     }

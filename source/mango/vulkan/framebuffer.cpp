@@ -684,47 +684,53 @@ namespace mango::vulkan
         VkDescriptorPoolSize poolSize =
         {
             .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            .descriptorCount = 1,
+            .descriptorCount = 2,
         };
 
         VkDescriptorPoolCreateInfo poolInfo =
         {
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-            .maxSets = 1,
+            .maxSets = 2,
             .poolSizeCount = 1,
             .pPoolSizes = &poolSize,
         };
 
         vkCreateDescriptorPool(device(), &poolInfo, nullptr, &m_descriptorPool);
 
+        const VkDescriptorSetLayout layouts[] = { m_descriptorLayout, m_descriptorLayout };
         VkDescriptorSetAllocateInfo allocInfo =
         {
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
             .descriptorPool = m_descriptorPool,
-            .descriptorSetCount = 1,
-            .pSetLayouts = &m_descriptorLayout,
+            .descriptorSetCount = 2,
+            .pSetLayouts = layouts,
         };
 
-        vkAllocateDescriptorSets(device(), &allocInfo, &m_descriptorSet);
+        vkAllocateDescriptorSets(device(), &allocInfo, m_descriptorSets);
 
-        VkDescriptorImageInfo imageInfo =
+        // A previous frame can still be sampling the texture. Bind a ready
+        // descriptor for each filter instead of rewriting one in flight.
+        for (int i = 0; i < 2; ++i)
         {
-            .sampler = m_samplerNearest,
-            .imageView = m_textureView,
-            .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-        };
+            VkDescriptorImageInfo imageInfo =
+            {
+                .sampler = i == FILTER_BILINEAR ? m_samplerLinear : m_samplerNearest,
+                .imageView = m_textureView,
+                .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            };
 
-        VkWriteDescriptorSet write =
-        {
-            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-            .dstSet = m_descriptorSet,
-            .dstBinding = 0,
-            .descriptorCount = 1,
-            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            .pImageInfo = &imageInfo,
-        };
+            VkWriteDescriptorSet write =
+            {
+                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                .dstSet = m_descriptorSets[i],
+                .dstBinding = 0,
+                .descriptorCount = 1,
+                .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                .pImageInfo = &imageInfo,
+            };
 
-        vkUpdateDescriptorSets(device(), 1, &write, 0, nullptr);
+            vkUpdateDescriptorSets(device(), 1, &write, 0, nullptr);
+        }
 
         VkPipelineShaderStageCreateInfo stages[] =
         {
@@ -1517,29 +1523,8 @@ namespace mango::vulkan
         vkCmdSetViewport(cmd, 0, 1, &viewport);
         vkCmdSetScissor(cmd, 0, 1, &scissor);
 
-        VkSampler sampler = filter == FILTER_BILINEAR ? m_samplerLinear : m_samplerNearest;
-
-        VkDescriptorImageInfo imageInfo =
-        {
-            .sampler = sampler,
-            .imageView = m_textureView,
-            .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-        };
-
-        VkWriteDescriptorSet write =
-        {
-            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-            .dstSet = m_descriptorSet,
-            .dstBinding = 0,
-            .descriptorCount = 1,
-            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            .pImageInfo = &imageInfo,
-        };
-
-        vkUpdateDescriptorSets(device(), 1, &write, 0, nullptr);
-
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipelineLayout, 0, 1, &m_descriptorSet, 0, nullptr);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipelineLayout, 0, 1, &m_descriptorSets[filter], 0, nullptr);
 
         if (m_is_float)
         {

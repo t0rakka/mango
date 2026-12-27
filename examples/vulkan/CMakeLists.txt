@@ -6,6 +6,7 @@ list(APPEND EXAMPLES
     vkimageview
     vkjpegbench
     vkcompress
+    vkquantize
     vkmipmap
 )
 
@@ -23,6 +24,7 @@ endforeach()
 set_target_properties(vkimageview PROPERTIES OUTPUT_NAME imageview)
 set_target_properties(vkjpegbench PROPERTIES OUTPUT_NAME jpegbench)
 set_target_properties(vkcompress PROPERTIES OUTPUT_NAME compress)
+set_target_properties(vkquantize PROPERTIES OUTPUT_NAME quantize)
 set_target_properties(vkmipmap PROPERTIES OUTPUT_NAME mipmap)
 
 file(COPY data DESTINATION ${CMAKE_CURRENT_BINARY_DIR})

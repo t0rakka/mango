@@ -35,6 +35,7 @@ set(MANGO_TESTS
     apng_test
     image_inspect_test
     jpeg_marker_test
+    quantize_test
 )
 
 if (IMAGE_FORMAT_EXR)
