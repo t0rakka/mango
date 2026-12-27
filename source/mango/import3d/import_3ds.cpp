@@ -5,9 +5,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <map>
 #include <unordered_map>
 #include <mango/core/exception.hpp>
+#include <mango/core/hash.hpp>
+#include <mango/core/hash_map.hpp>
 #include <mango/core/pointer.hpp>
 #include <mango/core/print.hpp>
 #include <mango/import3d/import_3ds.hpp>
@@ -1122,28 +1123,52 @@ namespace mango::import3d
 
         for (const auto& mesh3ds : reader.meshes)
         {
-            struct PositionCompare
+            // Coincident positions can have distinct indices at UV seams.
+            // Keep the original bitwise comparison when grouping them.
+            struct PositionHash
+            {
+                size_t operator () (const float32x3& p) const
+                {
+                    return size_t(xx3hash64(0, { reinterpret_cast<const u8*>(&p), sizeof(p) }));
+                }
+            };
+            struct PositionEqual
             {
                 bool operator () (const float32x3& a, const float32x3& b) const
                 {
-                    return std::memcmp(&a, &b, sizeof(float32x3)) < 0;
+                    return std::memcmp(&a, &b, sizeof(a)) == 0;
                 }
             };
 
-            std::multimap<float32x3, u32, PositionCompare> sharing;
+            FlatHashMap<float32x3, u32, PositionHash, PositionEqual> sharing;
+            sharing.reserve(mesh3ds.positions.size());
+            std::vector<u32> positionGroup;
+            positionGroup.reserve(mesh3ds.positions.size());
+            for (const auto& position : mesh3ds.positions)
+            {
+                auto it = sharing.try_emplace(position, u32(sharing.size())).first;
+                positionGroup.push_back(it->second);
+            }
 
-            std::vector<Triangle> triangles;
-
-            // resolve vertex position sharing between faces
-            for (size_t i = 0; i < mesh3ds.faces.size(); ++i)
+            // Link corners in reverse so each normal sum follows file order.
+            const size_t faceCount = mesh3ds.faces.size();
+            std::vector<u32> first(sharing.size(), ~0u);
+            std::vector<u32> next(faceCount * 3);
+            std::vector<float32x3> faceNormals(faceCount);
+            for (size_t i = faceCount; i-- > 0;)
             {
                 const Face3DS& face = mesh3ds.faces[i];
-
-                // store face index into sharing map for all the positions
-                sharing.emplace(mesh3ds.positions[face.index[0]], u32(i));
-                sharing.emplace(mesh3ds.positions[face.index[1]], u32(i));
-                sharing.emplace(mesh3ds.positions[face.index[2]], u32(i));
+                faceNormals[i] = mesh3ds.computeNormal(face);
+                for (int j = 0; j < 3; ++j)
+                {
+                    u32& head = first[positionGroup[face.index[j]]];
+                    next[i * 3 + j] = head;
+                    head = u32(i * 3 + j);
+                }
             }
+
+            std::vector<Triangle> triangles;
+            triangles.reserve(faceCount);
 
             // compute vertex normals
             for (size_t i = 0; i < mesh3ds.faces.size(); ++i)
@@ -1163,16 +1188,11 @@ namespace mango::import3d
 
                     float32x3 normal = 0;
 
-                    // lookup all faces sharing the position
-                    auto share = sharing.equal_range(vertex.position);
-
-                    for (auto s = share.first; s != share.second; ++s)
+                    for (u32 corner = first[positionGroup[index]]; corner != ~0u; corner = next[corner])
                     {
-                        const Face3DS& shared = mesh3ds.faces[s->second];
-                        if (!face.smoothing || (face.smoothing & shared.smoothing))
-                        {
-                            normal += mesh3ds.computeNormal(shared);
-                        }
+                        const u32 shared = corner / 3;
+                        if (!face.smoothing || (face.smoothing & mesh3ds.faces[shared].smoothing))
+                            normal += faceNormals[shared];
                     }
 
                     vertex.normal = normalize(normal);
@@ -1195,6 +1215,7 @@ namespace mango::import3d
 
                 trimesh.flags = Vertex::Position | Vertex::Normal | Vertex::Texcoord;
 
+                trimesh.triangles.reserve(primitive3ds.end - primitive3ds.start);
                 for (size_t i = primitive3ds.start; i < primitive3ds.end; ++i)
                 {
                     u16 idx = mesh3ds.face_materials[i];

@@ -41,6 +41,10 @@ if (IMAGE_FORMAT_KTX2)
     list(APPEND MANGO_TESTS ktx2_memory_test)
 endif ()
 
+if (TARGET mango-import3d)
+    list(APPEND MANGO_TESTS import3d_test)
+endif ()
+
 if (TARGET mango-vulkan)
     list(APPEND MANGO_TESTS vulkan_compress vulkan_output)
 endif ()

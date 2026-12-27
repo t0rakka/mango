@@ -367,7 +367,7 @@ namespace mango::import3d
         void parse_o(const std::string_view* tokens, size_t count);
         void parse_g(const std::string_view* tokens, size_t count);
         void parse_s(const std::string_view* tokens, size_t count);
-        void parseFaceLine(const char* p, const char* end);
+        void parseFaceLine(const char*& p, const char* end);
         void parseCommand(std::string_view line);
 
         ObjectOBJ& currentObject()
@@ -491,7 +491,7 @@ namespace mango::import3d
     {
         while (p < end && (*p == ' ' || *p == '\t'))
             ++p;
-        if (p >= end)
+        if (p >= end || *p == '\n' || *p == '\r')
             return false;
 
         const char* start = p;
@@ -630,34 +630,36 @@ namespace mango::import3d
         normals.reserve(guess);
         texcoords.reserve(guess);
 
-        const char* p = begin;
-        while (p < end)
+        // Numeric readers stop at CR/LF. Scan only the unconsumed tail
+        // (including comments) instead of finding each line end up front.
+        auto nextLine = [end](const char* p)
         {
-            const char* line = p;
             while (p < end && *p != '\n' && *p != '\r')
                 ++p;
-            const char* line_end = p;
             if (p < end && *p == '\r')
                 ++p;
             if (p < end && *p == '\n')
                 ++p;
+            return p;
+        };
 
-            line = skipSpace(line, line_end);
-            if (line >= line_end || *line == '#')
+        for (const char* p = begin; p < end; p = nextLine(p))
+        {
+            p = skipSpace(p, end);
+            if (p == end || *p == '#' || *p == '\n' || *p == '\r')
                 continue;
 
-            const char* cursor = line;
-            if (line_end - line >= 2 && line[0] == 'v' && line[1] == ' ')
+            if (end - p >= 2 && p[0] == 'v' && p[1] == ' ')
             {
-                cursor = line + 2;
+                p += 2;
                 float x, y, z;
-                if (!readFloat(cursor, line_end, x) || !readFloat(cursor, line_end, y) || !readFloat(cursor, line_end, z))
+                if (!readFloat(p, end, x) || !readFloat(p, end, y) || !readFloat(p, end, z))
                     continue;
 
                 positions.emplace_back(x, y, -z);
 
                 float r, g, b;
-                if (readFloat(cursor, line_end, r) && readFloat(cursor, line_end, g) && readFloat(cursor, line_end, b))
+                if (readFloat(p, end, r) && readFloat(p, end, g) && readFloat(p, end, b))
                 {
                     if (!has_vertex_colors)
                     {
@@ -671,32 +673,36 @@ namespace mango::import3d
                     colors.emplace_back(1.0f, 1.0f, 1.0f, 1.0f);
                 }
             }
-            else if (line_end - line >= 3 && line[0] == 'v' && line[1] == 'n' && line[2] == ' ')
+            else if (end - p >= 3 && p[0] == 'v' && p[1] == 'n' && p[2] == ' ')
             {
-                cursor = line + 3;
+                p += 3;
                 float x, y, z;
-                if (readFloat(cursor, line_end, x) && readFloat(cursor, line_end, y) && readFloat(cursor, line_end, z))
+                if (readFloat(p, end, x) && readFloat(p, end, y) && readFloat(p, end, z))
                     normals.emplace_back(x, y, -z);
             }
-            else if (line_end - line >= 3 && line[0] == 'v' && line[1] == 't' && line[2] == ' ')
+            else if (end - p >= 3 && p[0] == 'v' && p[1] == 't' && p[2] == ' ')
             {
-                cursor = line + 3;
+                p += 3;
                 float u, v;
-                if (readFloat(cursor, line_end, u) && readFloat(cursor, line_end, v))
+                if (readFloat(p, end, u) && readFloat(p, end, v))
                     texcoords.emplace_back(u, v);
             }
-            else if (line_end - line >= 2 && line[0] == 'f' && line[1] == ' ')
+            else if (end - p >= 2 && p[0] == 'f' && p[1] == ' ')
             {
-                parseFaceLine(line + 2, line_end);
+                p += 2;
+                parseFaceLine(p, end);
             }
             else
             {
-                parseCommand(std::string_view(line, size_t(line_end - line)));
+                const char* line = p;
+                while (p < end && *p != '\n' && *p != '\r')
+                    ++p;
+                parseCommand(std::string_view(line, size_t(p - line)));
             }
         }
     }
 
-    void ReaderOBJ::parseFaceLine(const char* p, const char* end)
+    void ReaderOBJ::parseFaceLine(const char*& p, const char* end)
     {
         constexpr size_t maxVertexPerFace = 128;
 

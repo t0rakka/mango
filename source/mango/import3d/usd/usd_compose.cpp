@@ -13,7 +13,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <functional>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -125,7 +124,7 @@ namespace
         if (dst.typeName.empty())
             dst.typeName = src.typeName;
         for (const auto& [name, attr] : src.attributes)
-            dst.attributes.emplace(name, attr);
+            dst.attributes.try_emplace(name, attr);
         for (const auto& [set, sel] : src.variantSelection)
             dst.variantSelection.emplace(set, sel);
         for (const auto& child : src.children)
@@ -217,6 +216,32 @@ namespace
         return dst;
     }
 
+    bool needsComposition(const PrimSpec& prim)
+    {
+        if (prim.hasReferences || prim.hasPayloads || prim.hasInherits || !prim.variants.empty())
+            return true;
+        for (const auto& child : prim.children)
+        {
+            if (needsComposition(*child))
+                return true;
+        }
+        return false;
+    }
+
+    void composeChildren(Stage& stage, const std::vector<Layer*>& layers, PrimSpec& prim, const std::string& path)
+    {
+        for (auto& child : prim.children)
+        {
+            // Children introduced by inherits/references may have no local path.
+            // Retain their prior opinions when composing the local layer stack.
+            const std::string childPath = path == "/" ? "/" + child->name : path + "/" + child->name;
+            PrimSpec full = composeAt(stage, layers, childPath);
+            mergeMissing(full, *child);
+            *child = std::move(full);
+            composeChildren(stage, layers, *child, childPath);
+        }
+    }
+
     const Attribute* attr(const PrimSpec& prim, const std::string& name)
     {
         const auto it = prim.attributes.find(name);
@@ -286,6 +311,20 @@ namespace
         const Attribute* uv = attr(prim, "primvars:st");
         if (!uv)
             uv = attr(prim, "primvars:UV");
+        // A fan emits three corners per triangle. Count only complete faces.
+        size_t consumed = 0;
+        size_t outputCount = 0;
+        for (double countValue : faces)
+        {
+            const int count = int(countValue);
+            if (count < 3 || size_t(count) > corners.size() - consumed)
+                break;
+            consumed += size_t(count);
+            outputCount += size_t(count - 2) * 3;
+        }
+        mesh.vertices.reserve(outputCount);
+        mesh.indices.reserve(outputCount);
+
         size_t cursor = 0;
         for (double countValue : faces)
         {
@@ -662,22 +701,15 @@ void importStage(Scene& scene, const filesystem::Path& anchor, const std::string
 
     t0 = std::chrono::steady_clock::now();
     printLine(Print::Verbose, "[ImportUSD] composing stage...");
-    PrimSpec composed = composeAt(stage, layers, "/");
-    std::function<void(PrimSpec&, const std::string&)> deepen = [&] (PrimSpec& prim, const std::string& path)
+    // A standalone layer with no composition arcs already has the final tree.
+    PrimSpec composed;
+    const PrimSpec* rootPrim = layer->root.get();
+    if (layers.size() > 1 || needsComposition(*rootPrim))
     {
-        for (auto& child : prim.children)
-        {
-            // Children introduced only via inherits/references have no prim path in
-            // the local layer stack. composeAt would return an empty shell and wipe
-            // the already-composed mesh — merge the prior child back in.
-            const std::string childPath = path == "/" ? "/" + child->name : path + "/" + child->name;
-            PrimSpec full = composeAt(stage, layers, childPath);
-            mergeMissing(full, *child);
-            deepen(full, childPath);
-            child = std::make_unique<PrimSpec>(copySpec(full));
-        }
-    };
-    deepen(composed, "/");
+        composed = composeAt(stage, layers, "/");
+        composeChildren(stage, layers, composed, "/");
+        rootPrim = &composed;
+    }
     printLine(Print::Verbose, "[ImportUSD] compose done ({:.3f} seconds)", elapsedSeconds(t0));
 
     math::Matrix4x4 axis(1.0f);
@@ -697,9 +729,9 @@ void importStage(Scene& scene, const filesystem::Path& anchor, const std::string
     t0 = std::chrono::steady_clock::now();
     printLine(Print::Verbose, "[ImportUSD] building scene nodes / PointInstancers...");
     std::unordered_map<std::string, const PrimSpec*> byPath;
-    indexPrims(composed, "/", byPath);
+    indexPrims(*rootPrim, "/", byPath);
     const math::Matrix4x4 identity(1.0f);
-    for (const auto& child : composed.children)
+    for (const auto& child : rootPrim->children)
         addNode(scene, *child, "/" + child->name, 0, true, byPath, axis, identity);
     printLine(Print::Verbose, "[ImportUSD] scene emit done ({:.3f} seconds)", elapsedSeconds(t0));
 

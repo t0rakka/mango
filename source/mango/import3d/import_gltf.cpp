@@ -935,6 +935,7 @@ ImportGLTF::ImportGLTF(const filesystem::Path& path, const std::string& filename
             if (indices.empty())
             {
                 needIndices = true;
+                indices.reserve(vertices.size());
 
                 for (size_t i = 0; i < vertices.size(); ++i)
                 {
@@ -963,11 +964,14 @@ ImportGLTF::ImportGLTF(const filesystem::Path& path, const std::string& filename
                 Mesh trimesh;
 
                 trimesh.flags = mesh.flags;
+                if (indices.size() < 3)
+                    continue;
 
                 switch (primitiveIterator->type)
                 {
                     case fastgltf::PrimitiveType::Triangles:
                     {
+                        trimesh.triangles.reserve(indices.size() / 3);
                         for (size_t i = 2; i < indices.size(); i += 3)
                         {
                             Triangle triangle;
@@ -984,6 +988,7 @@ ImportGLTF::ImportGLTF(const filesystem::Path& path, const std::string& filename
 
                     case fastgltf::PrimitiveType::TriangleStrip:
                     {
+                        trimesh.triangles.reserve(indices.size() - 2);
                         Vertex v0 = vertices[indices[0]];
                         Vertex v1 = vertices[indices[1]];
 
@@ -1015,6 +1020,7 @@ ImportGLTF::ImportGLTF(const filesystem::Path& path, const std::string& filename
 
                     case fastgltf::PrimitiveType::TriangleFan:
                     {
+                        trimesh.triangles.reserve(indices.size() - 2);
                         Triangle triangle;
 
                         triangle.vertex[0] = vertices[indices[0]];

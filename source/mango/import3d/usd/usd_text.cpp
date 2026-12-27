@@ -6,8 +6,9 @@
 
 #include <mango/core/exception.hpp>
 
+#include "../../../external/fast_float/fast_float.h"
+
 #include <cctype>
-#include <cstdlib>
 
 namespace mango::import3d::usd
 {
@@ -32,7 +33,7 @@ namespace
         {
             for (;;)
             {
-                while (p < end && std::isspace(static_cast<unsigned char>(*p)))
+                while (p < end && (*p == ' ' || (*p >= '\t' && *p <= '\r')))
                     ++p;
                 if (p < end && *p == '#')
                 {
@@ -40,7 +41,7 @@ namespace
                         ++p;
                     continue;
                 }
-                if (p + 1 < end && p[0] == '/' && p[1] == '/')
+                if (end - p >= 2 && p[0] == '/' && p[1] == '/')
                 {
                     while (p < end && *p != '\n')
                         ++p;
@@ -179,14 +180,15 @@ namespace
             return ident();
         }
 
+        // The caller has skipped whitespace and comments before dispatching.
         double number()
         {
-            skip();
-            char* stop = nullptr;
-            const double v = std::strtod(p, &stop);
-            if (stop == p)
+            constexpr auto format = fast_float::chars_format::general | fast_float::chars_format::allow_leading_plus;
+            double v;
+            const auto result = fast_float::from_chars(p, end, v, format);
+            if (result.ptr == p)
                 MANGO_EXCEPTION("[ImportUSD] expected number in USDA");
-            p = stop;
+            p = result.ptr;
             return v;
         }
     };
@@ -290,32 +292,26 @@ namespace
         return value;
     }
 
-    std::vector<double> parseNumbers(Scan& in, char open, char close)
+    // Append nested tuples directly to the owning array, including matrix rows.
+    void parseNumbers(Scan& in, std::vector<double>& out)
     {
-        std::vector<double> out;
-        in.expect(open);
-        while (!in.eat(close))
+        in.expect('(');
+        while (!in.eat(')'))
         {
-            if (in.eat(','))
-                continue;
-            in.skip();
-            // matrix4d / nested tuples: ( (1,0,0,0), (0,1,0,0), ... )
-            if (in.p < in.end && *in.p == '(')
-            {
-                const std::vector<double> nested = parseNumbers(in, '(', ')');
-                out.insert(out.end(), nested.begin(), nested.end());
-                continue;
-            }
-            out.push_back(in.number());
+            if (in.p < in.end && *in.p == ',')
+                ++in.p;
+            else if (in.p < in.end && *in.p == '(')
+                parseNumbers(in, out);
+            else
+                out.push_back(in.number());
         }
-        return out;
     }
 
     Value parseTuple(Scan& in)
     {
-        const std::vector<double> n = parseNumbers(in, '(', ')');
         Value value;
-        value.numbers = n;
+        auto& n = value.numbers;
+        parseNumbers(in, n);
         if (n.size() == 2)
         {
             value.kind = Value::Kind::Float2;
@@ -366,28 +362,18 @@ namespace
         value.kind = Value::Kind::FloatArray;
         while (!in.eat(']'))
         {
-            if (in.eat(','))
-                continue;
-            in.skip();
-            if (in.p < in.end && *in.p == '(')
+            if (in.p < in.end && *in.p == ',')
             {
-                const std::vector<double> tuple = parseNumbers(in, '(', ')');
-                if (tuple.size() == 2)
-                {
-                    if (value.numbers.empty())
-                        value.kind = Value::Kind::Vec2Array;
-                    value.numbers.insert(value.numbers.end(), tuple.begin(), tuple.end());
-                }
-                else if (tuple.size() == 3)
-                {
-                    if (value.numbers.empty())
-                        value.kind = Value::Kind::Vec3Array;
-                    value.numbers.insert(value.numbers.end(), tuple.begin(), tuple.end());
-                }
-                else
-                {
-                    value.numbers.insert(value.numbers.end(), tuple.begin(), tuple.end());
-                }
+                ++in.p;
+            }
+            else if (in.p < in.end && *in.p == '(')
+            {
+                const bool first = value.numbers.empty();
+                parseNumbers(in, value.numbers);
+                if (first && value.numbers.size() == 2)
+                    value.kind = Value::Kind::Vec2Array;
+                else if (first && value.numbers.size() == 3)
+                    value.kind = Value::Kind::Vec3Array;
             }
             else
             {

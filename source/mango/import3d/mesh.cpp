@@ -144,40 +144,58 @@ namespace mango::import3d
 
         // Opposite UV orientations stay in separate bins so a mirrored shell
         // does not cancel the tangent. The later weld keeps those vertices apart.
-        FlatHashMap<FrameKey, FrameAccum, FrameHash> accumulated;
-        accumulated.reserve(triangles.size());
-
-        for (const Triangle& triangle : triangles)
+        // Save the bin indices and UV orientation so the second pass does
+        // not need to recompute derivatives or hash the same corners again.
+        struct TriangleFrame
         {
+            u32 bin[3];
+            int side;
+        };
+
+        FlatHashMap<FrameKey, u32, FrameHash> index;
+        index.reserve(triangles.size());
+        std::vector<FrameAccum> bins;
+        bins.reserve(triangles.size());
+        std::vector<TriangleFrame> frames(triangles.size());
+
+        for (size_t t = 0; t < triangles.size(); ++t)
+        {
+            const Triangle& triangle = triangles[t];
+            TriangleFrame& frame = frames[t];
             float32x3 sdir, tdir;
-            int side = 0;
-            if (!triangleDerivatives(triangle.vertex[0], triangle.vertex[1], triangle.vertex[2], sdir, tdir, side))
+            if (!triangleDerivatives(triangle.vertex[0], triangle.vertex[1], triangle.vertex[2], sdir, tdir, frame.side))
+            {
+                frame.side = -1;
                 continue;
+            }
 
             for (int i = 0; i < 3; ++i)
             {
-                FrameAccum& bin = accumulated[frameKey(triangle.vertex[i])];
-                bin.tangent[side] = bin.tangent[side] + sdir;
-                bin.bitangent[side] = bin.bitangent[side] + tdir;
+                auto [it, inserted] = index.try_emplace(frameKey(triangle.vertex[i]), u32(bins.size()));
+                if (inserted)
+                    bins.emplace_back();
+
+                frame.bin[i] = it->second;
+                FrameAccum& bin = bins[frame.bin[i]];
+                bin.tangent[frame.side] = bin.tangent[frame.side] + sdir;
+                bin.bitangent[frame.side] = bin.bitangent[frame.side] + tdir;
             }
         }
 
-        for (Triangle& triangle : triangles)
+        for (size_t t = 0; t < triangles.size(); ++t)
         {
-            float32x3 sdir, tdir;
-            int side = 0;
-            const bool valid = triangleDerivatives(triangle.vertex[0], triangle.vertex[1], triangle.vertex[2], sdir, tdir, side);
-
+            const TriangleFrame& frame = frames[t];
             for (int i = 0; i < 3; ++i)
             {
-                if (!valid)
+                Vertex& vertex = triangles[t].vertex[i];
+                if (frame.side < 0)
                 {
-                    triangle.vertex[i].tangent = float32x4(1.0f, 0.0f, 0.0f, 1.0f);
+                    vertex.tangent = float32x4(1.0f, 0.0f, 0.0f, 1.0f);
                     continue;
                 }
 
-                const FrameAccum& bin = accumulated[frameKey(triangle.vertex[i])];
-                triangle.vertex[i].tangent = orthogonalFrame(triangle.vertex[i].normal, bin.tangent[side], bin.bitangent[side]);
+                const FrameAccum& bin = bins[frame.bin[i]];
+                vertex.tangent = orthogonalFrame(vertex.normal, bin.tangent[frame.side], bin.bitangent[frame.side]);
             }
         }
 
@@ -202,7 +220,7 @@ namespace mango::import3d
 
         const size_t vertexCount = vertices.size();
         std::vector<FrameAccum> accumulated(vertexCount);
-        std::vector<int> sideOfTriangle(indices.size() / 3, -1);
+        std::vector<s8> sideOfTriangle(indices.size() / 3, -1);
 
         for (size_t tri = 0, i = 0; i + 2 < indices.size(); i += 3, ++tri)
         {
@@ -217,7 +235,7 @@ namespace mango::import3d
             if (!triangleDerivatives(vertices[i0], vertices[i1], vertices[i2], sdir, tdir, side))
                 continue;
 
-            sideOfTriangle[tri] = side;
+            sideOfTriangle[tri] = s8(side);
             const u32 corner[3] = { i0, i1, i2 };
             for (u32 index : corner)
             {
@@ -226,7 +244,7 @@ namespace mango::import3d
             }
         }
 
-        std::vector<u32> opposite(vertexCount, ~0u);
+        std::vector<u32> opposite;
         for (size_t i = 0; i < vertexCount; ++i)
         {
             const bool positive = square(accumulated[i].tangent[0]) > 1.0e-20f;
@@ -243,12 +261,18 @@ namespace mango::import3d
 
             if (positive && negative)
             {
+                if (opposite.empty())
+                    opposite.resize(vertexCount, ~0u);
                 opposite[i] = u32(vertices.size());
                 vertices.push_back(vertices[i]);
                 vertices.back().tangent = orthogonalFrame(vertices[i].normal,
                     accumulated[i].tangent[1], accumulated[i].bitangent[1]);
             }
         }
+
+        flags |= Vertex::Tangent;
+        if (opposite.empty())
+            return;
 
         for (size_t tri = 0, i = 0; i + 2 < indices.size(); i += 3, ++tri)
         {
@@ -262,8 +286,6 @@ namespace mango::import3d
                     indices[i + c] = opposite[index];
             }
         }
-
-        flags |= Vertex::Tangent;
     }
 
     IndexedMesh::IndexedMesh(const Mesh& mesh, u32 material)
@@ -279,15 +301,27 @@ namespace mango::import3d
         const size_t capacity = std::bit_ceil(mesh.triangles.size() * 4);
         std::vector<u32> slots(capacity, ~0u);
 
+        // SIMD alignment can leave padding between joint and weight. Hash the
+        // contiguous attributes and compare weights separately on a match.
+        constexpr size_t prefixSize = offsetof(Vertex, joint) + sizeof(Vertex::joint);
+        static_assert(prefixSize == 16 * sizeof(float) + 4 * sizeof(u16));
+        auto equal = [](const Vertex& a, const Vertex& b)
+        {
+            return std::memcmp(&a, &b, prefixSize) == 0 &&
+                   std::memcmp(&a.weight, &b.weight, sizeof(a.weight)) == 0;
+        };
+
         size_t startIndex = indices.size();
+        if (indices.empty())
+            indices.reserve(mesh.triangles.size() * 3);
 
         for (const Triangle& triangle : mesh.triangles)
         {
             for (const Vertex& vertex : triangle.vertex)
             {
-                const u64 hash = xx3hash64(0, { reinterpret_cast<const u8*>(&vertex), sizeof(Vertex) });
+                const u64 hash = xx3hash64(0, { reinterpret_cast<const u8*>(&vertex), prefixSize });
                 size_t slot = hash & (capacity - 1);
-                while (slots[slot] != ~0u && std::memcmp(&vertices[slots[slot]], &vertex, sizeof(Vertex)) != 0)
+                while (slots[slot] != ~0u && !equal(vertices[slots[slot]], vertex))
                     slot = (slot + 1) & (capacity - 1);
 
                 if (slots[slot] == ~0u)

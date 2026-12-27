@@ -872,6 +872,8 @@ namespace mango::import3d
 
             trimesh.flags = Vertex::Position | Vertex::Normal | Vertex::Texcoord;
 
+            trimesh.triangles.reserve(surface.triangles.size());
+
             // triangles sharing positions
             std::multimap<u32, u32> sharing;
 
@@ -1768,6 +1770,14 @@ namespace mango::import3d
         {
             Mesh trimesh;
             trimesh.flags = Vertex::Position | Vertex::Normal | Vertex::Texcoord;
+
+            size_t triangleCount = 0;
+            for (const PolygonLWO2& polygon : layer.polygons)
+            {
+                if (polygon.range.count >= 3)
+                    triangleCount += polygon.range.count - 2;
+            }
+            trimesh.triangles.reserve(triangleCount);
 
             for (const PolygonLWO2& polygon : layer.polygons)
             {

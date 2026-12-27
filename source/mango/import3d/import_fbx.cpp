@@ -8,6 +8,7 @@
 #include <cstring>
 #include <functional>
 #include <unordered_map>
+#include <utility>
 #include <variant>
 #include <mango/core/buffer.hpp>
 #include <mango/core/compress.hpp>
@@ -552,7 +553,8 @@ namespace
         template <typename D, typename S>
         void read_values(std::vector<D>& output, const u8* p, u32 count)
         {
-            while (count-- > 0)
+            output.resize(count);
+            for (D& dest : output)
             {
                 S value;
                 std::memcpy(&value, p, sizeof(S));
@@ -560,7 +562,7 @@ namespace
 #if !defined(MANGO_LITTLE_ENDIAN)
                 value = byteswap(value);
 #endif
-                output.push_back(D(value));
+                dest = D(value);
             }
         }
 
@@ -920,24 +922,24 @@ namespace
                     case 'f':
                     {
                         auto value = read_property_array<float, float>(p);
-                        property.value = value;
                         printLine(Print::Debug, level * 2 + 2, "f32[{}]", value.size());
+                        property.value = std::move(value);
                         break;
                     }
 
                     case 'd':
                     {
                         auto value = read_property_array<float, double>(p);
-                        property.value = value;
                         printLine(Print::Debug, level * 2 + 2, "f64[{}]", value.size());
+                        property.value = std::move(value);
                         break;
                     }
 
                     case 'l':
                     {
                         auto value = read_property_array<u64, u64>(p);
-                        property.value = value;
                         printLine(Print::Debug, level * 2 + 2, "u64[{}]", value.size());
+                        property.value = std::move(value);
                         break;
                     }
 
@@ -945,16 +947,16 @@ namespace
                     {
                         // Signed: PolygonVertexIndex marks polygon ends with ~index.
                         auto value = read_property_array<s32, s32>(p);
-                        property.value = value;
                         printLine(Print::Debug, level * 2 + 2, "s32[{}]", value.size());
+                        property.value = std::move(value);
                         break;
                     }
 
                     case 'b':
                     {
                         auto value = read_property_array<u8, u8>(p);
-                        property.value = value;
                         printLine(Print::Debug, level * 2 + 2, "u8[{}]", value.size());
+                        property.value = std::move(value);
                         break;
                     }
 
@@ -1200,8 +1202,9 @@ namespace
                 {
                     if (std::holds_alternative<std::vector<float32>>(properties[0].value))
                     {
-                        auto vec = std::get<std::vector<float32>>(properties[0].value);
+                        const auto& vec = std::get<std::vector<float32>>(properties[0].value);
 
+                        mesh.positions.values.reserve(vec.size() / 3);
                         for (size_t i = 0; i + 2 < vec.size(); i += 3)
                         {
                             // TODO: coordinate system conversion
@@ -1217,18 +1220,19 @@ namespace
                 {
                     if (std::holds_alternative<std::vector<s32>>(properties[0].value))
                     {
-                        mesh.positions.indices = std::get<std::vector<s32>>(properties[0].value);
+                        mesh.positions.indices = std::get<std::vector<s32>>(std::move(properties[0].value));
                     }
                 }
                 else if (name == "Normals")
                 {
                     if (std::holds_alternative<std::vector<float32>>(properties[0].value))
                     {
-                        auto vec = std::get<std::vector<float32>>(properties[0].value);
+                        const auto& vec = std::get<std::vector<float32>>(properties[0].value);
 
                         mesh.normals.mappingType = currentMappingType;
                         mesh.normals.referenceType = currentReferenceType;
 
+                        mesh.normals.values.reserve(vec.size() / 3);
                         for (size_t i = 0; i + 2 < vec.size(); i += 3)
                         {
                             // TODO: coordinate system conversion
@@ -1249,7 +1253,7 @@ namespace
                 {
                     if (std::holds_alternative<std::vector<s32>>(properties[0].value))
                     {
-                        mesh.normals.indices = std::get<std::vector<s32>>(properties[0].value);
+                        mesh.normals.indices = std::get<std::vector<s32>>(std::move(properties[0].value));
                         mesh.normals.referenceType = IndexToDirect;
                     }
                 }
@@ -1258,12 +1262,13 @@ namespace
                     if (!m_skip_uv_layer &&
                         std::holds_alternative<std::vector<float32>>(properties[0].value))
                     {
-                        auto vec = std::get<std::vector<float32>>(properties[0].value);
+                        const auto& vec = std::get<std::vector<float32>>(properties[0].value);
 
                         mesh.texcoords.mappingType = currentMappingType;
                         mesh.texcoords.referenceType = currentReferenceType;
                         mesh.texcoords.values.clear();
 
+                        mesh.texcoords.values.reserve(vec.size() / 2);
                         for (size_t i = 0; i + 1 < vec.size(); i += 2)
                         {
                             // FBX / Maya: (0,0) = bottom-left. mango / glTF: (0,0) = top-left
@@ -1281,7 +1286,7 @@ namespace
                     if (!m_skip_uv_layer &&
                         std::holds_alternative<std::vector<s32>>(properties[0].value))
                     {
-                        mesh.texcoords.indices = std::get<std::vector<s32>>(properties[0].value);
+                        mesh.texcoords.indices = std::get<std::vector<s32>>(std::move(properties[0].value));
                         mesh.texcoords.referenceType = IndexToDirect;
                     }
                 }
@@ -1290,7 +1295,7 @@ namespace
                     // Per-polygon (or AllSame) indices into materials connected to the parent Model.
                     if (std::holds_alternative<std::vector<s32>>(properties[0].value))
                     {
-                        mesh.materials.values = std::get<std::vector<s32>>(properties[0].value);
+                        mesh.materials.values = std::get<std::vector<s32>>(std::move(properties[0].value));
                         mesh.materials.mappingType = currentMappingType;
                         mesh.materials.referenceType = currentReferenceType;
                     }
@@ -1299,7 +1304,7 @@ namespace
                 {
                     if (std::holds_alternative<std::vector<s32>>(properties[0].value))
                     {
-                        mesh.materials.indices = std::get<std::vector<s32>>(properties[0].value);
+                        mesh.materials.indices = std::get<std::vector<s32>>(std::move(properties[0].value));
                         mesh.materials.referenceType = IndexToDirect;
                     }
                 }
@@ -1319,12 +1324,12 @@ namespace
                     if (name == "Indexes")
                     {
                         if (std::holds_alternative<std::vector<s32>>(properties[0].value))
-                            cluster.indexes = std::get<std::vector<s32>>(properties[0].value);
+                            cluster.indexes = std::get<std::vector<s32>>(std::move(properties[0].value));
                     }
                     else if (name == "Weights")
                     {
                         if (std::holds_alternative<std::vector<float32>>(properties[0].value))
-                            cluster.weights = std::get<std::vector<float32>>(properties[0].value);
+                            cluster.weights = std::get<std::vector<float32>>(std::move(properties[0].value));
                     }
                     else if (name == "Transform")
                     {
