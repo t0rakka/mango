@@ -70,8 +70,9 @@ namespace mango::vulkan
     // decode() returns the planned format. The callback delivers the image and
     // its actual format after any fallback. Sampleable blocks upload directly.
     // BC, ETC/EAC and 2D ASTC use compute when sampling is unavailable or
-    // generated mipmaps need a writable base. Basis LDR and HDR transcode to
-    // BC7 and BC6H respectively. ImageDecoder handles unsupported paths,
+    // generated mipmaps need a writable base. Basis prefers BC7/BC6H,
+    // then ASTC, then ETC2 RGBA for LDR, subject to device support.
+    // ImageDecoder handles unsupported paths,
     // orientation and swizzle transforms, and colour conversion on the CPU.
     // A JPEG that does not fit maxImageDimension2D stays on
     // the compute path and is decoded with a 4x4, 2x2, or DC-only iDCT (one half,
@@ -262,6 +263,11 @@ namespace mango::vulkan
 
         // Every submit to the queue goes through this when set; vkQueueSubmit otherwise.
         QueueSubmit submit;
+
+        // Allow these image::SUPERCOMPRESS_* targets for native Basis uploads.
+        // Restrict this for devices created with only some compression features
+        // enabled. Zero forces the compute or CPU fallback for Basis textures.
+        u32 native_basis_targets = ~0u;
     };
 
     class TextureDecoder : private NonCopyable

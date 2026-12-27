@@ -52,7 +52,7 @@ namespace mango::image
         SUPERCOMPRESS_EAC_R11          = 0x00000400,
         SUPERCOMPRESS_PVRTC2_RGBA_4BPP = 0x00000800,
         SUPERCOMPRESS_EAC_RG11         = 0x00001000,
-        // Source markers for KTX2 Basis supercompression (transcode targets are the BC* flags).
+        // Source markers for KTX2 Basis supercompression (separate from target flags).
         SUPERCOMPRESS_BASISU_ETC1S     = 0x00002000,
         SUPERCOMPRESS_BASISU_UASTC     = 0x00004000,
         SUPERCOMPRESS_ETC2_RGBA        = 0x00008000,
@@ -119,7 +119,7 @@ namespace mango::image
 
         // Requested GPU block format for supercompressed sources (Basis/UASTC).
         // TextureCompression::NONE: return native GPU texel data when the file stores
-        // block-compressed levels (BC/ASTC/UASTC, etc.) without expanding to RGBA/float.
+        // block-compressed levels (BC/ASTC, etc.). UASTC defaults to transcoding to ASTC.
         // For Basis ETC1S, NONE is not valid — pick a target from ImageHeader::supercompression.
         // Other values select a Basis transcode target (BC7, ETC2, …) supported by the mask.
         // GPU transcode target. Encoder effort levels belong to ImageEncodeOptions.

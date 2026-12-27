@@ -78,6 +78,30 @@ Format decodeBitmapFormat(const ImageHeader& header)
     return formatU8();
 }
 
+// Basis uses UNORM transcode IDs for both linear and sRGB data.
+// Keep alpha for LDR and match the HDR source's ASTC footprint.
+struct BasisTarget
+{
+    u32 flag;
+    u32 compression;
+    VkFormat linear;
+    VkFormat srgb;
+};
+constexpr BasisTarget basisTargets[] = {
+    { image::SUPERCOMPRESS_BC7_UNORM, TextureCompression::BC7_UNORM,
+        VK_FORMAT_BC7_UNORM_BLOCK, VK_FORMAT_BC7_SRGB_BLOCK },
+    { image::SUPERCOMPRESS_ASTC_RGBA_4x4, TextureCompression::ASTC_UNORM_4x4,
+        VK_FORMAT_ASTC_4x4_UNORM_BLOCK, VK_FORMAT_ASTC_4x4_SRGB_BLOCK },
+    { image::SUPERCOMPRESS_ETC2_RGBA, TextureCompression::ETC2_RGBA,
+        VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK, VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK },
+    { image::SUPERCOMPRESS_BC6H_UF16, TextureCompression::BC6H_UF16,
+        VK_FORMAT_BC6H_UFLOAT_BLOCK, VK_FORMAT_UNDEFINED },
+    { image::SUPERCOMPRESS_ASTC_HDR_4x4, TextureCompression::ASTC_FLOAT_4x4,
+        VK_FORMAT_ASTC_4x4_SFLOAT_BLOCK, VK_FORMAT_UNDEFINED },
+    { image::SUPERCOMPRESS_ASTC_HDR_6x6, TextureCompression::ASTC_FLOAT_6x6,
+        VK_FORMAT_ASTC_6x6_SFLOAT_BLOCK, VK_FORMAT_UNDEFINED },
+};
+
 struct ColorPlan
 {
     VkFormat format = VK_FORMAT_R8G8B8A8_SRGB;  // sampled texture format
@@ -944,8 +968,7 @@ struct TextureDecoder::Impl
         return texture;
     }
 
-    // Pick the transport format independently of the device. Basis exposes
-    // unorm transcode targets even when its transfer function is sRGB.
+    // Prefer a sampleable block format before considering compute expansion.
     void planBlocks(Job& job)
     {
         const auto& header = job.header;
@@ -955,27 +978,58 @@ struct TextureDecoder::Impl
              header.color.transfer != TransferFunction::Unspecified) || header.color.gamma != 0)
             return;
 
-        u32 compression = header.compression;
-        if (header.supercompression & image::SUPERCOMPRESS_BASISU_UASTC_HDR)
-            compression = TextureCompression::BC6H_UF16;
-        else if (header.supercompression & (image::SUPERCOMPRESS_BASISU_ETC1S | image::SUPERCOMPRESS_BASISU_UASTC))
-            compression = TextureCompression::BC7_UNORM;
-        if (!compression)
-            return;
+        auto& info = job.info;
+        constexpr VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT |
+            VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        VkImageFormatProperties props;
+        auto canUpload = [&](VkFormat format)
+        {
+            return job.mipmaps == TextureMipmapMode::None &&
+                vkGetPhysicalDeviceImageFormatProperties(m_physical_device, format, VK_IMAGE_TYPE_2D,
+                    VK_IMAGE_TILING_OPTIMAL, usage, 0, &props) == VK_SUCCESS &&
+                props.maxExtent.width >= info.width && props.maxExtent.height >= info.height;
+        };
 
-        TextureCompression tc(compression);
-        VkFormat source = VkFormat(tc.vulkan);
-        if (compression == TextureCompression::ETC1_RGB)
-            source = VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK;
-        if (compression == TextureCompression::BC7_UNORM && !header.compression && !header.linear)
-            source = VK_FORMAT_BC7_SRGB_BLOCK;
+        u32 compression = header.compression;
+        VkFormat source = VK_FORMAT_UNDEFINED;
+        bool native = false;
+        const u32 targets = header.supercompression;
+        const bool basis = targets & (image::SUPERCOMPRESS_BASISU_ETC1S |
+            image::SUPERCOMPRESS_BASISU_UASTC | image::SUPERCOMPRESS_BASISU_UASTC_HDR);
+        if (basis)
+        {
+            for (const auto& candidate : basisTargets)
+            {
+                if (!(targets & candidate.flag))
+                    continue;
+                const VkFormat format = header.linear ? candidate.linear : candidate.srgb;
+                if (format == VK_FORMAT_UNDEFINED)
+                    continue;
+                native = (m_config.native_basis_targets & candidate.flag) && canUpload(format);
+                // Remember the first target for compute if none can be sampled.
+                if (native || source == VK_FORMAT_UNDEFINED)
+                {
+                    compression = candidate.compression;
+                    source = format;
+                }
+                if (native)
+                    break;
+            }
+        }
+        else if (compression)
+        {
+            source = compression == TextureCompression::ETC1_RGB
+                ? VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK : VkFormat(TextureCompression(compression).vulkan);
+        }
         const bool astc_hdr = source >= VK_FORMAT_ASTC_4x4_SFLOAT_BLOCK && source <= VK_FORMAT_ASTC_12x12_SFLOAT_BLOCK;
         if (!astc_hdr && (source < VK_FORMAT_BC1_RGB_UNORM_BLOCK || source > VK_FORMAT_ASTC_12x12_SRGB_BLOCK))
             return;
 
-        auto& info = job.info;
+        if (!basis)
+            native = canUpload(source);
+        TextureCompression tc(compression);
         const size_t bytes = size_t(tc.getBlocksX(header.width)) * tc.getBlocksY(header.height) * tc.bytes;
-        const bool srgb = !tc.isLinear() || source == VK_FORMAT_BC7_SRGB_BLOCK;
+        const bool srgb = basis ? !header.linear : !tc.isLinear();
         const bool hdr = astc_hdr || source == VK_FORMAT_BC6H_UFLOAT_BLOCK || source == VK_FORMAT_BC6H_SFLOAT_BLOCK;
         // Keep the CPU colour plan if the block view would apply the wrong transfer.
         if (header.compression && !hdr && header.color.transfer != TransferFunction::Unspecified &&
@@ -983,12 +1037,7 @@ struct TextureDecoder::Impl
             return;
 
         VkFormat output = source;
-        VkImageFormatProperties props;
-        const auto usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-        if (job.mipmaps != TextureMipmapMode::None ||
-            vkGetPhysicalDeviceImageFormatProperties(m_physical_device, source, VK_IMAGE_TYPE_2D,
-                VK_IMAGE_TILING_OPTIMAL, usage, 0, &props) != VK_SUCCESS ||
-            props.maxExtent.width < info.width || props.maxExtent.height < info.height)
+        if (!native)
         {
             if (!m_blocks || bytes > m_max_storage_range)
                 return;

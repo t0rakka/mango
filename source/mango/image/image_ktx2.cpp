@@ -15,8 +15,8 @@
 #include "../../external/basisu/transcoder/basisu_transcoder.h"
 
 // GPU upload path: ImageDecoder::memory(level, depth, face, options)
-//   - options.compression == NONE: native level texels (BC/ASTC/UASTC, HDR BC6H, …) after
-//     Zstd/Zlib supercompression; UASTC returns ASTC 4x4 block data without expanding.
+//   - options.compression == NONE: native level texels (BC/ASTC, HDR BC6H, …) after
+//     Zstd/Zlib supercompression; UASTC transcodes to ASTC without expanding to pixels.
 //   - Basis ETC1S / UASTC: options.compression selects an OSS basisu transcode target from
 //     ImageHeader::supercompression (BC7, ETC2, …). ETC1S has no native GPU payload.
 // decode() to Surface remains CPU convenience (RGBA32 / decompress). Gated by IMAGE_FORMAT_KTX2.
@@ -971,7 +971,7 @@ namespace
             printLine(Print::Debug, "");
             printLine(Print::Debug, "[BasisImageDesc]");
             printLine(Print::Debug, "  rgb offset: {}, length: {}", desc.rgbSliceByteOffset, desc.rgbSliceByteLength);
-            printLine(Print::Debug, "  alpha offset: {}, length: {}", desc.alphaSliceByteOffset, desc.alphaSliceByteLength);
+            printLine(Print::Debug, "  alpha offset: {}, length: {}", desc.alphaSliceByteOffset, desc.alphaSliceByteLength, 0, desc.alphaSliceByteLength != 0);
 
             return true;
         }
@@ -1010,11 +1010,6 @@ namespace
         SUPERCOMPRESS_PVRTC2_RGBA_4BPP |
         SUPERCOMPRESS_EAC_R11 |
         SUPERCOMPRESS_EAC_RG11;
-
-    static constexpr u32 BASISU_UASTC_HDR_TARGET_MASK =
-        SUPERCOMPRESS_BC6H_UF16 |
-        SUPERCOMPRESS_ASTC_HDR_4x4 |
-        SUPERCOMPRESS_ASTC_HDR_6x6;
 
     static u32 supercompressFlagFromTextureCompression(u32 compression)
     {
@@ -1781,12 +1776,12 @@ namespace
             }
             else if (m_is_uastc)
             {
-                header.supercompression = SUPERCOMPRESS_BASISU_UASTC | BASISU_GPU_TARGET_MASK |
-                    SUPERCOMPRESS_ASTC_RGBA_4x4;
+                header.supercompression = SUPERCOMPRESS_BASISU_UASTC | BASISU_GPU_TARGET_MASK;
             }
             else if (isBasisUastcHdr())
             {
-                header.supercompression = SUPERCOMPRESS_BASISU_UASTC_HDR | BASISU_UASTC_HDR_TARGET_MASK;
+                header.supercompression = SUPERCOMPRESS_BASISU_UASTC_HDR | SUPERCOMPRESS_BC6H_UF16 |
+                    (m_is_uastc_hdr_4x4 ? SUPERCOMPRESS_ASTC_HDR_4x4 : SUPERCOMPRESS_ASTC_HDR_6x6);
             }
             else if (m_gpu_compression != TextureCompression::NONE)
             {
@@ -1890,9 +1885,7 @@ namespace
                 return ConstMemory();
             }
 
-            const bool basis_transcode = m_is_etc1s || isBasisUastcHdr();
-
-            if (!basis_transcode && !m_is_uastc)
+            if (!m_is_etc1s && !m_is_uastc && !isBasisUastcHdr())
             {
                 if (isNativeGpuCompressionRequest(options.compression))
                 {
@@ -1902,28 +1895,10 @@ namespace
                 return ConstMemory();
             }
 
-            if (m_is_uastc && isNativeGpuCompressionRequest(options.compression))
-            {
-                return nativeGpuLevelMemory(level, depth, face);
-            }
-
-            u32 requested_compression = options.compression;
-            if (requested_compression == TextureCompression::NONE)
-            {
-                if (m_is_etc1s)
-                {
-                    return ConstMemory();
-                }
-
-                if (isBasisUastcHdr())
-                {
-                    requested_compression = m_gpu_compression;
-                }
-                else
-                {
-                    return ConstMemory();
-                }
-            }
+            // UASTC LDR has the same block size as ASTC, but a different bitstream.
+            // Even the default ASTC target needs the Basis transcoder.
+            const u32 requested_compression = options.compression == TextureCompression::NONE
+                ? m_gpu_compression : options.compression;
 
             const u32 flag = supercompressFlagFromTextureCompression(requested_compression);
             if (!flag || (header.supercompression & flag) == 0)
@@ -1997,7 +1972,7 @@ namespace
                     u32(src_xblocks), u32(src_yblocks), u32(width), u32(height),
                     u32(level),
                     desc.rgbSliceByteOffset, desc.rgbSliceByteLength,
-                    desc.alphaSliceByteOffset, desc.alphaSliceByteLength);
+                    desc.alphaSliceByteOffset, desc.alphaSliceByteLength, 0, desc.alphaSliceByteLength != 0);
             }
             else if (m_is_uastc)
             {
@@ -2150,7 +2125,7 @@ namespace
                     xblocks, yblocks, width, height,
                     level,
                     desc.rgbSliceByteOffset, desc.rgbSliceByteLength,
-                    desc.alphaSliceByteOffset, desc.alphaSliceByteLength);
+                    desc.alphaSliceByteOffset, desc.alphaSliceByteLength, 0, desc.alphaSliceByteLength != 0);
 
                 if (!ok)
                 {

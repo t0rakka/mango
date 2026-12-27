@@ -26,6 +26,36 @@ namespace
         return true;
     }
 
+    bool test_uastc_blocks()
+    {
+        filesystem::File file(MANGO_KTX2_DATA "uastc_piwelflower.ktx2");
+        ImageDecoder decoder(file, ".ktx2");
+        auto h = decoder.header();
+        CHECK(h && (h.supercompression & SUPERCOMPRESS_BASISU_UASTC));
+        Bitmap pixels(h);
+        CHECK(decoder.decode(pixels));
+        auto blocks = decoder.memory(0, 0, 0);
+        TextureCompression astc(TextureCompression::ASTC_UNORM_4x4);
+        CHECK(decoder.header().compression == astc.compression);
+        CHECK(blocks.address && blocks.size == astc.getBlockBytes(h.width, h.height));
+        if (astc.decodeSurface)
+        {
+            // Raw UASTC has the same byte count as ASTC. Verify the actual pixels.
+            Bitmap decoded(h.width, h.height, astc.format);
+            CHECK(astc.decompress(decoded, blocks));
+            u64 error = 0;
+            for (int y = 0; y < h.height; ++y)
+            {
+                const u8* a = pixels.address(0, y);
+                const u8* b = decoded.address(0, y);
+                for (int i = 0; i < h.width * 4; ++i)
+                    error += std::abs(int(a[i]) - int(b[i]));
+            }
+            CHECK(error <= u64(h.width) * h.height * 4);
+        }
+        return true;
+    }
+
     bool test_optional_ktx2_file(const char* path)
     {
         filesystem::File file(path);
@@ -87,6 +117,7 @@ int main(int argc, char* argv[])
     static const Case cases[] =
     {
         { "truncated", test_truncated_header_fails },
+        { "UASTC to ASTC", test_uastc_blocks },
     };
 
     const int status = run_cases("ktx2_memory_test", cases, std::size(cases), argc, argv);

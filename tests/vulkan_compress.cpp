@@ -136,8 +136,6 @@ static void testBlocks(VkPhysicalDevice physical, VkDevice device, VkQueue queue
 {
     using namespace mango::image;
     constexpr u32 w = 37, h = 13;
-    VkPhysicalDeviceFeatures supported;
-    vkGetPhysicalDeviceFeatures(physical, &supported);
     TextureDecoder decoder(physical, device, queue, family, allocator);
 
     // PVR v3 uses the same PVRTC2 block layout for linear and sRGB data.
@@ -162,23 +160,69 @@ static void testBlocks(VkPhysicalDevice physical, VkDevice device, VkQueue queue
     }
 
 #ifdef MANGO_KTX2_DATA
-    for (const char* path : { "etc1s_red5.ktx2", "uastc_piwelflower.ktx2", "uastc_hdr_entrance.ktx2" })
+    // Exercise devices with fewer compression families even on GPUs supporting all three.
+    constexpr u32 astc = SUPERCOMPRESS_ASTC_RGBA_4x4 | SUPERCOMPRESS_ASTC_HDR_4x4 | SUPERCOMPRESS_ASTC_HDR_6x6;
+    for (u32 mask : { ~0u, astc, u32(SUPERCOMPRESS_ETC2_RGBA), 0u })
     {
-        filesystem::File file(std::string(MANGO_KTX2_DATA) + path);
-        TextureResult result;
-        auto job = decoder.decode(file, ".ktx2", [&](const TextureResult& value) { result = value; });
-        CHECK(job);
-        decoder.wait();
-        CHECK(result.status == TextureStatus::Ready);
-        CHECK(result.report.path == (supported.textureCompressionBC ? TextureDecodePath::Upload : TextureDecodePath::Compute));
-        bool hdr = std::strstr(path, "hdr") != nullptr;
-        CHECK(result.info.needs_tonemap == hdr);
-        CHECK(result.report.hdr == hdr);
-        CHECK(result.report.block_compression == (hdr ? TextureCompression::BC6H_UF16 : TextureCompression::BC7_UNORM));
-        if (supported.textureCompressionBC)
-            CHECK(hdr ? result.info.format == VK_FORMAT_BC6H_UFLOAT_BLOCK :
-              result.info.format == VK_FORMAT_BC7_SRGB_BLOCK || result.info.format == VK_FORMAT_BC7_UNORM_BLOCK);
-        allocator.destroyImage(result.image);
+        TextureDecoderConfig config;
+        config.native_basis_targets = mask;
+        TextureDecoder basis(physical, device, queue, family, allocator, config);
+        for (const char* path : { "etc1s_red5.ktx2", "uastc_piwelflower.ktx2", "uastc_hdr_entrance.ktx2" })
+        {
+            filesystem::File file(std::string(MANGO_KTX2_DATA) + path);
+            ImageDecoder reference(file, ".ktx2");
+            const auto header = reference.header();
+            CHECK(header);
+            const bool hdr = header.supercompression & SUPERCOMPRESS_BASISU_UASTC_HDR;
+            if (hdr && mask == SUPERCOMPRESS_ETC2_RGBA)
+                continue;
+            const auto supported = [&](VkFormat format)
+            {
+                VkImageFormatProperties props;
+                return vkGetPhysicalDeviceImageFormatProperties(physical, format, VK_IMAGE_TYPE_2D,
+                    VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                    VK_IMAGE_USAGE_TRANSFER_SRC_BIT, 0, &props) == VK_SUCCESS;
+            };
+            const VkFormat bc = hdr ? VK_FORMAT_BC6H_UFLOAT_BLOCK : VK_FORMAT_BC7_SRGB_BLOCK;
+            const VkFormat astcFormat = !hdr ? VK_FORMAT_ASTC_4x4_SRGB_BLOCK :
+                header.supercompression & SUPERCOMPRESS_ASTC_HDR_4x4 ?
+                VK_FORMAT_ASTC_4x4_SFLOAT_BLOCK : VK_FORMAT_ASTC_6x6_SFLOAT_BLOCK;
+            VkFormat expected = VK_FORMAT_UNDEFINED;
+            if (mask == ~0u && supported(bc))
+                expected = bc;
+            else if ((mask & astc) && supported(astcFormat))
+                expected = astcFormat;
+            else if (!hdr && (mask & SUPERCOMPRESS_ETC2_RGBA) && supported(VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK))
+                expected = VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK;
+
+            TextureResult result;
+            auto job = basis.decode(file, ".ktx2", [&](const TextureResult& value) { result = value; });
+            CHECK(job);
+            basis.wait();
+            CHECK(result.status == TextureStatus::Ready);
+            CHECK(result.info.needs_tonemap == hdr && result.report.hdr == hdr);
+            CHECK(result.info.linear == hdr);
+            if (expected == VK_FORMAT_UNDEFINED)
+            {
+                CHECK(result.report.path == TextureDecodePath::Compute);
+                CHECK(result.report.block_format == bc);
+            }
+            else
+            {
+                CHECK(result.report.path == TextureDecodePath::Upload);
+                CHECK(job.info.format == expected && result.info.format == expected);
+                CHECK(result.report.block_format == expected);
+                ImageDecodeOptions options;
+                options.compression = result.report.block_compression;
+                auto blocks = reference.memory(0, 0, 0, options);
+                CHECK(blocks.address && blocks.size == result.report.staging_bytes);
+                VkBufferImageCopy region { .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+                    .imageExtent = { result.info.width, result.info.height, 1 } };
+                auto bytes = readback(device, queue, allocator, pool, result.image.image, blocks.size, {region});
+                CHECK(!std::memcmp(bytes.data(), blocks.address, blocks.size));
+            }
+            allocator.destroyImage(result.image);
+        }
     }
 #endif
     for (VkFormat format : { VK_FORMAT_BC1_RGB_UNORM_BLOCK, VK_FORMAT_BC1_RGBA_SRGB_BLOCK,

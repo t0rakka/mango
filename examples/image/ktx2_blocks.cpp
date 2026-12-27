@@ -75,7 +75,7 @@ namespace
         printLine("");
         printLine("KTX2 native upload (options.compression = NONE):");
         printLine("  Stored vkFormat blocks (BC*, BC6H HDR, ASTC, …) — no Basis transcode.");
-        printLine("  Basis UASTC LDR payload is also exposed as native (ASTC 4x4 blocks).");
+        printLine("  Basis UASTC LDR defaults to transcoding to ASTC 4x4 blocks.");
         printLine("  UASTC HDR (FastHDR): memory(NONE) → native ASTC HDR; bc6h / astc_hdr* transcode targets.");
         printLine("");
         printLine("Minimum test files to generate (covers most paths):");
