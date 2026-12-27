@@ -962,6 +962,7 @@ set(IMAGE_SOURCES
     ${MANGO_SOURCE_DIR}/image/image_hdr.cpp
     ${MANGO_SOURCE_DIR}/image/image_jpg.cpp
     ${MANGO_SOURCE_DIR}/image/image_ktx.cpp
+    ${MANGO_SOURCE_DIR}/image/image_cel.cpp
     ${MANGO_SOURCE_DIR}/image/image_pcx.cpp
     ${MANGO_SOURCE_DIR}/image/image_pic.cpp
     ${MANGO_SOURCE_DIR}/image/image_pkm.cpp

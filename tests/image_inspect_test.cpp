@@ -104,6 +104,40 @@ namespace
         return true;
     }
 
+    bool test_animator_cel()
+    {
+        std::array<u8, 804> cel {};
+        cel[0] = 0x19;
+        cel[1] = 0x91;
+        cel[2] = cel[4] = 2;
+        cel[6] = 118; // canvas position does not offset the pixel array
+        cel[8] = 44;
+        cel[10] = 8;
+        cel[12] = 4;
+        cel[35] = 63;
+        cel[36] = 32;
+        cel[37] = 1;
+        cel[801] = cel[802] = 1;
+        ConstMemory memory(cel.data(), cel.size());
+        CHECK(detectImageFormatExtension(memory) == ".cel");
+        Bitmap indexed(memory, ".CEL");
+        CHECK(indexed.image && indexed.width == 2 && indexed.height == 2);
+        CHECK(indexed.palette && indexed.palette->size == 256);
+        CHECK(*indexed.address(0, 1) == 1 && *indexed.address(1, 1) == 0);
+        Bitmap rgba(memory, "", Format(32, Format::UNORM, Format::RGBA, 8, 8, 8, 8));
+        CHECK(rgba.image);
+        const u8 expected[] = { 0, 0, 0, 255, 255, 130, 4, 255 };
+        CHECK(!std::memcmp(rgba.address(0, 0), expected, sizeof(expected)));
+        CHECK(!ImageDecoder(ConstMemory(cel.data(), 803), ".cel").header());
+        CHECK(!ImageDecoder(ConstMemory(cel.data(), 31), ".cel").header());
+        cel[11] = 1;
+        CHECK(!ImageDecoder(memory, ".cel").header());
+        cel[11] = 0;
+        cel[2] = 0;
+        CHECK(!ImageDecoder(memory, ".cel").header());
+        return true;
+    }
+
     bool test_pcx_indexed_header_and_inspect()
     {
         std::vector<u8> pcx(128, 0);
@@ -364,6 +398,7 @@ namespace
         { "png_indexed_header_and_inspect", test_png_indexed_header_and_inspect },
         { "bmp_indexed_header_and_inspect", test_bmp_indexed_header_and_inspect },
         { "gif_encode_roundtrip_palette", test_gif_encode_roundtrip_palette },
+        { "animator_cel", test_animator_cel },
         { "pcx_indexed_header_and_inspect", test_pcx_indexed_header_and_inspect },
         { "truecolor_bmp_has_no_palette", test_truecolor_bmp_has_no_palette },
     };

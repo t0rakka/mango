@@ -2,9 +2,11 @@
     MANGO Multimedia Development Platform
     Copyright (C) 2012-2026 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <mango/image/surface.hpp>
+#include <mango/import3d/import_3ds.hpp>
 #include <mango/import3d/import_gltf.hpp>
 #include <mango/import3d/import_obj.hpp>
 #include <mango/import3d/import_usd.hpp>
@@ -41,6 +43,92 @@ namespace
         ImportOBJ scene(filesystem::Path("data/import3d/"), "corners.obj.txt");
         CORE_CHECK(checkTriangle(scene));
         CORE_CHECK(scene.meshes.front()->flags & Vertex::Color);
+        return true;
+    }
+
+    bool studio()
+    {
+        // Four faces, one overlapping material assignment, two unassigned
+        // faces, an empty point-flag chunk and a UV seam at the shared corner.
+        Import3DS scene(filesystem::Path("data/import3d/"), "corner.3ds");
+        CORE_CHECK(scene.meshes.size() == 1 && scene.materials.size() == 3);
+        const auto& mesh = *scene.meshes[0];
+        CORE_CHECK(mesh.indices.size() == 12 && mesh.primitives.size() == 3);
+        CORE_CHECK(mesh.primitives[0].material == 2 && mesh.primitives[0].count == 6);
+        CORE_CHECK(mesh.primitives[1].material == 0 && mesh.primitives[1].count == 3);
+        CORE_CHECK(mesh.primitives[2].material == 1 && mesh.primitives[2].count == 3);
+        for (const auto& v : mesh.vertices)
+        {
+            CORE_CHECK(std::abs(dot(v.normal, v.normal) - 1) < 0.0001f);
+            CORE_CHECK(std::isfinite(v.texcoord.x) && std::isfinite(v.texcoord.y));
+        }
+        CORE_CHECK(mesh.vertices[mesh.indices[0]].normal.x == -1);
+        // The 90 and 45 degree corners share a smoothing group across a UV seam.
+        for (int corner : { 6, 9 })
+        {
+            const auto& n = mesh.vertices[mesh.indices[corner]].normal;
+            CORE_CHECK(std::abs(n.y - 0.894427f) < 0.0001f && std::abs(2 * n.z + n.y) < 0.0001f);
+        }
+
+        const auto& red = scene.materials[0];
+        CORE_CHECK(red.baseColorFactor.y == 0.25f && red.emissiveFactor.z == 0.25f);
+        const auto& glass = scene.materials[1];
+        CORE_CHECK(glass.twosided && glass.alphaMode == Material::AlphaMode::Blend);
+        CORE_CHECK(glass.baseColorFactor.w == 0.75f && glass.roughnessFactor < 0.1f);
+        CORE_CHECK(scene.images.size() == 2 && glass.opacity && glass.baseColor);
+        CORE_CHECK(glass.emissive.image == glass.baseColor.image);
+        CORE_CHECK(glass.baseColor.transform.scale.x == 2);
+        CORE_CHECK(glass.baseColor.transform.offset.y == 0.25f);
+
+        // Forward parent reference, a pivot affecting only the first instance,
+        // and a second position key which must not replace the first pose.
+        CORE_CHECK(scene.animations.empty() && scene.roots.size() == 1);
+        const auto& root = scene.nodes.at(scene.roots[0]);
+        CORE_CHECK(root.children.size() == 1);
+        const auto& parent = scene.nodes.at(root.children[0]);
+        CORE_CHECK(parent.name == "parent" && parent.children.size() == 1);
+        const auto& object = scene.nodes.at(parent.children[0]);
+        CORE_CHECK(object.name == "corner" && object.children.size() == 2);
+        for (u32 child : object.children)
+        {
+            const auto& node = scene.nodes.at(child);
+            CORE_CHECK(node.mesh == 0);
+            const auto world = node.transform * object.transform * parent.transform * root.transform;
+            const auto point = float32x3(-10, 0, 0) * world;
+            CORE_CHECK(std::abs(point.x - (node.name == "copy" ? -19 : -15)) < 0.0001f);
+        }
+        return true;
+    }
+
+    bool mirroredStudio()
+    {
+        // A mirrored basis, nonuniform scaling, a quarter turn about source Z
+        // and a master scale of two. There are no material groups.
+        Import3DS scene(filesystem::Path("data/import3d/"), "mirror.3ds");
+        CORE_CHECK(scene.meshes.size() == 1 && scene.meshes[0]->indices.size() == 3);
+        CORE_CHECK(scene.materials.size() == 1 && scene.meshes[0]->primitives.at(0).material == 0);
+        const auto& root = scene.nodes.at(scene.roots.at(0));
+        const auto& node = scene.nodes.at(root.children.at(0));
+        CORE_CHECK(node.mesh == 0 && node.name == "mirror");
+        const auto point = float32x3(-11, 0, 0) * node.transform * root.transform;
+        CORE_CHECK(std::abs(point.x) < 0.0001f && std::abs(point.z - 4) < 0.0001f);
+        return true;
+    }
+
+    bool malformedStudio()
+    {
+        for (const char* name : { "bad-face.3ds", "bad-index.3ds", "bad-length.3ds", "bad-string.3ds", "bad-parent.3ds" })
+        {
+            try
+            {
+                Import3DS scene(filesystem::Path("data/import3d/"), name);
+                CORE_CHECK(false);
+            }
+            catch (const Exception& e)
+            {
+                CORE_CHECK(std::string_view(e.what()).starts_with("[Import3DS]"));
+            }
+        }
         return true;
     }
 
@@ -138,6 +226,9 @@ int main(int argc, char* argv[])
     const test::Case cases[] =
     {
         { "obj", obj },
+        { "3ds", studio },
+        { "3ds mirrored", mirroredStudio },
+        { "3ds malformed", malformedStudio },
         { "usd", usd },
         { "deferred glTF images", deferredImages },
         { "weld skin", weldSkin },

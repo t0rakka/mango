@@ -92,6 +92,11 @@ namespace mango::image
             }
         }
 
+        // Animator CEL has only a two-byte magic. Check the indexed layout too.
+        if (memory.size >= 800 && littleEndian::uload16(memory.address) == 0x9119 &&
+            memory.address[10] == 8 && memory.address[11] == 0)
+            return ".cel";
+
         if (const char* pnm = detectImageCodecPNM(memory))
             return pnm;
 
@@ -159,6 +164,7 @@ namespace mango::image
     void registerImageCodecPNG();
     void registerImageCodecJPG();
     void registerImageCodecBMP();
+    void registerImageCodecCEL();
     void registerImageCodecPCX();
 #if defined(IMAGE_FORMAT_IFF)
     void registerImageCodecIFF();
@@ -237,6 +243,7 @@ namespace mango::image
             registerImageCodecPNG();
             registerImageCodecJPG();
             registerImageCodecBMP();
+            registerImageCodecCEL();
             registerImageCodecPCX();
 #if defined(IMAGE_FORMAT_IFF)
             registerImageCodecIFF();
