@@ -5,6 +5,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 #include <mango/image/decoder.hpp>
 
 namespace mango::image
@@ -66,6 +67,10 @@ namespace mango::image
 
         // Color table size from ImageHeader::palette (0 = none).
         int palette_colors = 0;
+
+        // OpenEXR color layers, default first. An empty name is the root layer.
+        std::vector<std::string> layers;
+        bool mip_round_up = false; // halve odd dimensions with ceil instead of floor
     };
 
     // Recognize container format from file signature (empty when unknown).

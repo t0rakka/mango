@@ -10,6 +10,7 @@
 #include <mango/image/surface.hpp>
 
 #include <openjpeg.h>
+#include "htj2k.hpp"
 
 namespace
 {
@@ -1115,10 +1116,209 @@ namespace
         }
     };
 
+    // Keep JP2 palette, ICC, channel mapping and YCbCr handling with OpenJPEG.
+    // OpenJPH consumes raw codestreams, so unwrap only simple RGB/gray JPH.
+    static bool nextBox(ConstMemory& data, u32& type, ConstMemory& payload)
+    {
+        if (data.size < 8)
+            return false;
+        u64 size = bigEndian::uload32(data.address);
+        type = littleEndian::uload32(data.address + 4);
+        size_t header = 8;
+        if (size == 1)
+        {
+            if (data.size < 16)
+                return false;
+            size = bigEndian::uload64(data.address + 8);
+            header = 16;
+        }
+        else if (!size)
+        {
+            size = data.size;
+        }
+        if (size < header || size > data.size)
+            return false;
+        payload = ConstMemory(data.address + header, size_t(size) - header);
+        data.address += size;
+        data.size -= size;
+        return true;
+    }
+
+    static ConstMemory htCodestream(ConstMemory memory)
+    {
+        if (memory.size >= 24 && !std::memcmp(memory.address, JP2_RFC3745_MAGIC, 12) &&
+            !std::memcmp(memory.address + 16, "ftypjph ", 8))
+        {
+            ConstMemory box, stream;
+            u32 type;
+            while (memory.size)
+            {
+                if (!nextBox(memory, type, box))
+                    return {};
+                if (type == u32_mask('j','p','2','c'))
+                    stream = box;
+                if (type != u32_mask('j','p','2','h'))
+                    continue;
+
+                while (box.size)
+                {
+                    ConstMemory field;
+                    if (!nextBox(box, type, field))
+                        return {};
+                    if (type == u32_mask('c','o','l','r'))
+                    {
+                        if (field.size < 7 || field.address[0] != 1)
+                            return {};
+                        const u32 color = bigEndian::uload32(field.address + 3);
+                        if (color != 16 && color != 17)
+                            return {};
+                    }
+                    if (type == u32_mask('c','m','a','p') || type == u32_mask('p','c','l','r') ||
+                        type == u32_mask('c','d','e','f'))
+                        return {};
+                }
+            }
+            memory = stream;
+        }
+        if (memory.size >= 8 && !std::memcmp(memory.address, J2K_CODESTREAM_MAGIC, 4) &&
+            (memory.address[6] & 0x40))
+            return memory;
+        return {};
+    }
+
+    struct InterfaceHT : ImageDecodeInterface
+    {
+        ConstMemory memory;
+        int precision = 0;
+        bool reversible = true;
+
+        explicit InterfaceHT(ConstMemory bytes)
+            : memory(bytes)
+        {
+            htj2k::Reader reader(memory);
+            auto siz = reader.stream.access_siz();
+            auto cod = reader.stream.access_cod();
+            const u32 count = siz.get_num_components();
+            const u32 w = siz.get_image_extent().x - siz.get_image_offset().x;
+            const u32 h = siz.get_image_extent().y - siz.get_image_offset().y;
+            if (!count || count > 4 || !isValidImageDecodeDimensions(int(w), int(h)))
+            {
+                header.setError("Invalid HTJ2K dimensions or component count.");
+                return;
+            }
+            for (u32 c = 0; c < count; ++c)
+            {
+                const int bits = int(siz.get_bit_depth(c));
+                if (bits < 1 || bits > 32 || siz.get_recon_width(c) != w || siz.get_recon_height(c) != h)
+                {
+                    header.setError("Unsupported HTJ2K component layout.");
+                    return;
+                }
+                precision = std::max(precision, bits);
+                reversible &= cod.is_reversible(c);
+            }
+            header.width = int(w);
+            header.height = int(h);
+            header.alpha = count == 2 || count == 4;
+            const int bits = precision <= 8 ? 8 : precision <= 16 ? 16 : 32;
+            const auto type = bits == 32 ? Format::FLOAT32 : Format::UNORM;
+            header.format = count <= 2
+                ? Format(LuminanceFormat(bits * count, type, bits, header.alpha ? bits : 0))
+                : Format(bits * 4, type, Format::RGBA, bits, bits, bits, bits);
+        }
+
+        void populateInspect(ImageInspect& report) const override
+        {
+            report.encoding = "HTJ2K";
+            report.lossless = reversible ? InspectTriState::Yes : InspectTriState::No;
+            report.bit_depth = precision;
+            report.alpha = header.alpha;
+        }
+
+        ImageDecodeStatus decode(const Surface& dest, const ImageDecodeOptions&, int level, int depth, int face) override
+        {
+            ImageDecodeStatus status;
+            if (!header || level || depth || face)
+            {
+                status.setError("Invalid HTJ2K image or subresource.");
+                return status;
+            }
+            try
+            {
+                htj2k::Reader reader(memory);
+                auto siz = reader.stream.access_siz();
+                reader.stream.set_planar(false);
+                reader.stream.create();
+                const u32 count = siz.get_num_components();
+                const int step = header.format.bytes();
+                const int bytes = step / (count == 3 ? 4 : count);
+                DecodeTargetBitmap target(dest, header.width, header.height, header.format);
+                for (int y = 0; y < header.height; ++y)
+                {
+                    for (u32 c = 0; c < count; ++c)
+                    {
+                        const auto* row = reader.pull(c, header.width);
+                        if (!row)
+                        {
+                            status.setError("Incomplete HTJ2K scanline.");
+                            return status;
+                        }
+                        const u32 bits = siz.get_bit_depth(c);
+                        const u32 bias = siz.is_signed(c) ? 1u << (bits - 1) : 0;
+                        const u64 maximum = (u64(1) << bits) - 1;
+                        u8* dst = target.address(0, y) + c * bytes;
+                        for (int x = 0; x < header.width; ++x)
+                        {
+                            const u32 v = u32(row[x]) + bias;
+                            if (bytes == 1)
+                                dst[x * step] = u8((v * 255ull + maximum / 2) / maximum);
+                            else if (bytes == 2)
+                                ustore16(dst + x * step, u16((v * 65535ull + maximum / 2) / maximum));
+                            else
+                                ustore32f(dst + x * step, float(double(v) / double(maximum)));
+                        }
+                    }
+                    if (count == 3)
+                    {
+                        u8* dst = target.address(0, y) + 3 * bytes;
+                        for (int x = 0; x < header.width; ++x)
+                        {
+                            if (bytes == 4)
+                                ustore32f(dst + x * step, 1.0f);
+                            else
+                                std::memset(dst + x * step, 0xff, bytes);
+                        }
+                    }
+                }
+                reader.stream.close();
+                target.resolve();
+                status.direct = target.isDirect();
+            }
+            catch (const std::exception&)
+            {
+                status.setError("HTJ2K decompression failed.");
+            }
+            return status;
+        }
+    };
+
     ImageDecodeInterface* createInterface(ConstMemory memory)
     {
-        ImageDecodeInterface* x = new Interface(memory);
-        return x;
+        const auto stream = htCodestream(memory);
+        if (stream.size)
+        {
+            try
+            {
+                auto decoder = std::make_unique<InterfaceHT>(stream);
+                if (decoder->header)
+                    return decoder.release();
+            }
+            catch (const std::exception&)
+            {
+                // OpenJPEG can handle some layouts unsupported by OpenJPH.
+            }
+        }
+        return new Interface(memory);
     }
 
     // ------------------------------------------------------------

@@ -3,8 +3,14 @@
     Copyright (C) 2012-2025 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cctype>
+#include <climits>
+#include <cfloat>
+#include "htj2k.hpp"
 #include <cmath>
+#include <cstring>
 #include <vector>
 #include <mango/core/pointer.hpp>
 #include <mango/core/system.hpp>
@@ -18,10 +24,6 @@ namespace
     using namespace mango;
     using namespace mango::math;
     using namespace mango::image;
-
-    // NOTE: mipmap/ripmap level selection is not implemented (needs level-index API).
-    // NOTE: deep and multi-part EXR are rejected at header parse.
-    // NOTE: channel/color resolver covers current decode paths only.
 
     /*
     // exr half/float to uint8 conversion:
@@ -438,14 +440,14 @@ static bool hufUnpackEncTable(
   int lc = 0;
 
   for (; im <= iM; im++) {
-    if (p - *pcode > ni) {
+    if (lc < 6 && p - *pcode >= ni) {
       return false;
     }
 
     u64 l = hcode[im] = getBits(6, c, lc, p);  // code length
 
     if (l == (u64)LONG_ZEROCODE_RUN) {
-      if (p - *pcode > ni) {
+      if (lc < 8 && p - *pcode >= ni) {
         return false;
       }
 
@@ -593,59 +595,41 @@ void hufFreeDecTable(HufDec *hdecod)
 // DECODING
 //
 
-//
-// In order to force the compiler to inline them,
-// getChar() and getCode() are implemented as macros
-// instead of "inline" functions.
-//
-
-#define getChar(c, lc, in) \
-{                                 \
-    c = (c << 8) | *(u8 *)(in++); \
-    lc += 8;                      \
-}
-
-#define getCode(po, rlc, c, lc, in, out, ob, oe) \
-{                               \
-    if (po == rlc)              \
-    {                           \
-        if (lc < 8)             \
-            getChar(c, lc, in); \
-                                \
-        lc -= 8;                \
-                                \
-        u8 cs = (c >> lc);      \
-                                \
-        /* clamp the run to the output buffer; corrupt data must not */ \
-        /* read before the start or write past the end */ \
-        u16 s = (out > ob) ? out[-1] : 0; \
-                                \
-        while (cs-- > 0 && out < oe) \
-            *out++ = s;         \
-    }                           \
-    else if (out < oe)          \
-    {                           \
-        *out++ = u16(po);       \
-    }                           \
-}
-
-//
-// Decode (uncompress) ni bits based on encoding & decoding tables:
-//
-
-void hufDecode(const u64*  hcode, // i : encoding table
-     const HufDec* hdecod, // i : decoding table
-     const u8* in, // i : compressed input buffer
-     int ni, // i : input size (in bits)
-     int rlc, // i : run-length code
-     size_t no, // i : expected output size (in bytes)
-     u16* out)	//  o: uncompressed output buffer
+static bool hufDecode(const u64* hcode, const HufDec* hdecod, const u8* in,
+                      int ni, int rlc, size_t no, u16* out)
 {
-    uint64_t c = 0;
+    u64 c = 0;
     int lc = 0;
-    u16* outb = out;
-    u16* oe = out + no;
-    const u8* ie = in + (ni + 7) / 8; // input byte size
+    const u8* ie = in + (size_t(ni) + 7) / 8;
+    u16* begin = out;
+    u16* end = out + no;
+    auto readByte = [&]
+    {
+        c = (c << 8) | *in++;
+        lc += 8;
+    };
+    auto emit = [&](int symbol)
+    {
+        if (out == end)
+            return false;
+        if (symbol != rlc)
+        {
+            *out++ = u16(symbol);
+            return true;
+        }
+
+        if (lc < 8 && in != ie)
+            readByte();
+        if (lc < 8 || out == begin)
+            return false;
+        lc -= 8;
+        const int run = u8(c >> lc);
+        if (!run || run > end - out)
+            return false;
+        std::fill_n(out, run, out[-1]);
+        out += run;
+        return true;
+    };
 
     //
     // Loop on input bytes
@@ -653,7 +637,7 @@ void hufDecode(const u64*  hcode, // i : encoding table
 
     while (in < ie)
     {
-        getChar (c, lc, in);
+        readByte();
 
         //
         // Access decoding table
@@ -661,7 +645,7 @@ void hufDecode(const u64*  hcode, // i : encoding table
 
         while (lc >= HUF_DECBITS)
         {
-            const HufDec pl = hdecod[(c >> (lc-HUF_DECBITS)) & HUF_DECMASK];
+            const HufDec& pl = hdecod[(c >> (lc-HUF_DECBITS)) & HUF_DECMASK];
 
             if (pl.len)
             {
@@ -670,13 +654,8 @@ void hufDecode(const u64*  hcode, // i : encoding table
                 //
 
                 lc -= pl.len;
-                /*
-                if ( lc < 0 )
-                {
-                    //invalidCode(); // code length too long
-                }
-                */
-                getCode(pl.lit, rlc, c, lc, in, out, outb, oe)
+                if (!emit(pl.lit))
+                    return false;
             }
             else
             {
@@ -684,7 +663,7 @@ void hufDecode(const u64*  hcode, // i : encoding table
                 {
                     // wrong code: bail out instead of spinning forever on
                     // corrupt input (nothing would consume any bits here)
-                    break;
+                    return false;
                 }
 
                 //
@@ -698,7 +677,7 @@ void hufDecode(const u64*  hcode, // i : encoding table
                     int	l = hufLength (hcode[pl.codes[j]]);
 
                     while (lc < l && in < ie)	// get more bits
-                        getChar (c, lc, in);
+                        readByte();
 
                     if (lc >= l)
                     {
@@ -709,7 +688,8 @@ void hufDecode(const u64*  hcode, // i : encoding table
                             //
 
                             lc -= l;
-                            getCode(pl.codes[j], rlc, c, lc, in, out, outb, oe)
+                            if (!emit(pl.codes[j]))
+                                return false;
                             break;
                         }
                     }
@@ -719,7 +699,7 @@ void hufDecode(const u64*  hcode, // i : encoding table
                 {
                     // not found: bail out to avoid an infinite loop on
                     // corrupt input (no bits would be consumed otherwise)
-                    break;
+                    return false;
                 }
             }
         }
@@ -735,30 +715,21 @@ void hufDecode(const u64*  hcode, // i : encoding table
 
     while (lc > 0)
     {
-        const HufDec pl = hdecod[(c << (HUF_DECBITS - lc)) & HUF_DECMASK];
+        const HufDec& pl = hdecod[(c << (HUF_DECBITS - lc)) & HUF_DECMASK];
 
         if (pl.len)
         {
             lc -= pl.len;
-            /*
-            if ( lc < 0 )
-            {
-                //invalidCode(); // code length too long
-            }
-            */
-            getCode(pl.lit, rlc, c, lc, in, out, outb, oe)
+            if (lc < 0 || !emit(pl.lit))
+                return false;
         }
         else
         {
-            // wrong (long) code: bail out, otherwise lc never decreases
-            break;
+            return false;
         }
     }
 
-    if (out - outb != ptrdiff_t(no))
-    {
-        //notEnoughData ();
-    }
+    return out == end && lc == 0;
 }
 
 //
@@ -1097,6 +1068,9 @@ bool FastHufDecoder::decode(const u8* src, int numSrcBits, u16* dst, int numDstE
                 return false;
         }
 
+        numSrcBits -= codeLen;
+        if (numSrcBits < 0)
+            return false;
         buffer = buffer << codeLen;
         bufferNumBits -= codeLen;
 
@@ -1109,6 +1083,9 @@ bool FastHufDecoder::decode(const u8* src, int numSrcBits, u16* dst, int numDstE
                 bufferNumBits = 64;
             }
 
+            numSrcBits -= 8;
+            if (numSrcBits < 0)
+                return false;
             int rleCount = int(buffer >> 56);
 
             if (dstIdx < 1 || rleCount <= 0 || dstIdx + rleCount > numDstElems)
@@ -1137,7 +1114,7 @@ bool FastHufDecoder::decode(const u8* src, int numSrcBits, u16* dst, int numDstE
         }
     }
 
-    return currBitsLeft == 0;
+    return numSrcBits == 0;
 }
 
 //
@@ -1147,7 +1124,7 @@ bool FastHufDecoder::decode(const u8* src, int numSrcBits, u16* dst, int numDstE
 static
 bool hufUncompress(const u8* compressed, int nCompressed, std::vector<u16>& output)
 {
-    if (nCompressed == 0)
+    if (nCompressed < 20)
     {
         return false;
     }
@@ -1168,7 +1145,7 @@ bool hufUncompress(const u8* compressed, int nCompressed, std::vector<u16>& outp
     compressed += headerSize;
     nCompressed -= headerSize;
 
-    if (nBits > 8 * nCompressed)
+    if (im > iM || nBits < 0 || nBits > 8LL * nCompressed)
     {
         return false;
     }
@@ -1184,7 +1161,7 @@ bool hufUncompress(const u8* compressed, int nCompressed, std::vector<u16>& outp
         if (fhd.build(tablePtr, nCompressed, im, iM, iM))
         {
             const int tableBytes = int(tablePtr - compressed);
-            if (8 * (nCompressed - tableBytes) >= nBits &&
+            if (8LL * (nCompressed - tableBytes) >= nBits &&
                 fhd.decode(tablePtr, nBits, output.data(), int(output.size())))
             {
                 return true;
@@ -1196,7 +1173,10 @@ bool hufUncompress(const u8* compressed, int nCompressed, std::vector<u16>& outp
     std::vector<HufDec> hdec(HUF_DECSIZE);
 
     hufClearDecTable(hdec.data());
-    hufUnpackEncTable(&compressed, nCompressed, im, iM, freq.data());
+    const u8* end = compressed + nCompressed;
+    if (!hufUnpackEncTable(&compressed, nCompressed, im, iM, freq.data()) ||
+        nBits > 8LL * (end - compressed))
+        return false;
 
     if (!hufBuildDecTable(freq.data(), im, iM, hdec.data()))
     {
@@ -1204,11 +1184,10 @@ bool hufUncompress(const u8* compressed, int nCompressed, std::vector<u16>& outp
         return false;
     }
 
-    hufDecode(freq.data(), hdec.data(), compressed, nBits, iM, output.size(), output.data());
+    bool decoded = hufDecode(freq.data(), hdec.data(), compressed, nBits, iM, output.size(), output.data());
 
     hufFreeDecTable(hdec.data());
-
-    return true;
+    return decoded;
 }
 
 //
@@ -1325,6 +1304,10 @@ enum Compression : u8
     B44A_COMPRESSION  = 7,
     DWAA_COMPRESSION  = 8,
     DWAB_COMPRESSION  = 9,
+    HTJ2K256_COMPRESSION = 10,
+    HTJ2K32_COMPRESSION = 11,
+    LJ2K_COMPRESSION = 12,
+    ZSTD_COMPRESSION = 13,
 };
 
 enum LineOrder : u8
@@ -1370,7 +1353,7 @@ struct Channel
     int linear = 0;
 
     int bytes = 0;
-    int offset = 0;
+    size_t index = 0;
     Component component = Component::NONE;
 
     // full channel name (e.g. "R", "diffuse.G"); needed by the DWA decoder
@@ -1383,16 +1366,14 @@ struct Layer
     std::string name;
     std::vector<Channel> channels;
     ColorType colortype = ColorType::NONE;
-    int bytes = 0;
 };
 
 struct ChannelList
 {
     // decompressor needs all channels
     std::vector<Channel> channels;
-    int bytes = 0;
 
-    // decoder is only interested in a specific layer
+    // Displayable layers, with the default layer first
     std::vector<Layer> layers;
 
     Layer& getLayer(const std::string& name)
@@ -1465,21 +1446,26 @@ void readAttribute(T& data, LittleEndianConstPointer p)
     MANGO_UNREFERENCED(p);
 }
 
-template <>
-void readAttribute<ChannelList>(ChannelList& data, LittleEndianConstPointer p)
+bool readChannels(ChannelList& data, const u8* p, size_t size)
 {
-    int offset = 0;
+    const u8* end = p + size;
+    if (!data.channels.empty())
+        return false;
 
-    for ( ; *p; )
+    while (p < end && *p)
     {
-        std::string name = p.cast<const char>();
-        p += name.length() + 1;
-
-        u32 type = p.read32();
-        u8 linear = p.read8();
-        p += 3; // reserved
-        u32 xsamples = p.read32();
-        u32 ysamples = p.read32();
+        const auto* zero = static_cast<const u8*>(std::memchr(p, 0, end - p));
+        if (!zero || end - zero < 17)
+            return false;
+        std::string name(reinterpret_cast<const char*>(p), zero - p);
+        p = zero + 1;
+        u32 type = littleEndian::uload32(p);
+        u8 linear = p[4];
+        u32 xsamples = littleEndian::uload32(p + 8);
+        u32 ysamples = littleEndian::uload32(p + 12);
+        p += 16;
+        if (type > 2 || !xsamples || !ysamples || xsamples > (1u << 18) || ysamples > (1u << 18))
+            return false;
 
         Channel channel;
 
@@ -1487,7 +1473,6 @@ void readAttribute<ChannelList>(ChannelList& data, LittleEndianConstPointer p)
         channel.xsamples = xsamples;
         channel.ysamples = ysamples;
         channel.linear = linear;
-        //printLine(Print::Debug, "  {} xs: {}  ys: {}  linear: {}", name, xsamples, ysamples, linear);
 
         switch (type)
         {
@@ -1509,7 +1494,7 @@ void readAttribute<ChannelList>(ChannelList& data, LittleEndianConstPointer p)
                 break;
         }
 
-        channel.offset = offset;
+        channel.index = data.channels.size();
 
         std::string layer_name;
         std::string channel_name = name;
@@ -1563,62 +1548,39 @@ void readAttribute<ChannelList>(ChannelList& data, LittleEndianConstPointer p)
 
         data.channels.push_back(channel);
 
-        offset += div_ceil(channel.bytes, xsamples);
-        data.bytes += channel.bytes;
 
-        printLine(Print::Debug, "    \"{}\", type: {}, linear: {}, offset: {}, size: {}, samples: ({} x {})",
-            name.data(), type, linear, channel.offset, channel.bytes, xsamples, ysamples);
     }
+    if (p == end || end - p != 1)
+        return false;
 
     for (Layer& layer : data.layers)
     {
-        bool rgb = false;
         bool luminance = false;
-        bool chroma = false;
-
-        for (Channel& channel : layer.channels)
+        int red = 0, blue = 0;
+        for (const Channel& c : layer.channels)
         {
-            switch (channel.component)
+            if (c.component == Component::RY || c.component == Component::BY)
             {
-                case Component::R:
-                case Component::G:
-                case Component::B:
-                    rgb = true;
-                    break;
-                case Component::A:
-                    break;
-                case Component::Y:
-                    luminance = true;
-                    break;
-                case Component::RY:
-                case Component::BY:
-                    chroma = true;
-                    break;
-                case Component::NONE:
-                    break;
+                if (c.xsamples != c.ysamples || c.xsamples > 2)
+                    return false;
+                (c.component == Component::RY ? red : blue) = c.xsamples;
             }
-        }
-
-        if (luminance)
-        {
-            if (chroma)
+            else if (c.xsamples != 1 || c.ysamples != 1)
             {
-                layer.colortype = ColorType::CHROMA;
+                return false;
             }
-            else
-            {
-                layer.colortype = ColorType::LUMINANCE;
-            }
+            luminance |= c.component == Component::Y;
         }
-        else if (rgb)
-        {
-            layer.colortype = ColorType::RGB;
-        }
-
-        layer.bytes = data.bytes;
+        if (red != blue || (red && !luminance))
+            return false;
+        layer.colortype = red ? ColorType::CHROMA : luminance ? ColorType::LUMINANCE : ColorType::RGB;
     }
 
-    printLine(Print::Debug, "    DataPerPixel: {} bytes", data.bytes);
+    auto root = std::find_if(data.layers.begin(), data.layers.end(), [](const Layer& l) { return l.name.empty(); });
+    if (root != data.layers.end())
+        std::rotate(data.layers.begin(), root, root + 1);
+
+    return true;
 }
 
 template <>
@@ -1628,7 +1590,7 @@ void readAttribute<TileDesc>(TileDesc& data, LittleEndianConstPointer p)
     data.ysize = p.read32();
     data.mode = p.read8();
     printLine(Print::Debug, "    {} x {} mode: {:#x} (mipmap: {}, ripmap: {}, round: {})", data.xsize, data.ysize, data.mode,
-        (data.mode & 0x02) != 0, (data.mode & 0x02) != 0, (data.mode & 0x10) != 0);
+        data.isMipmap(), data.isRipmap(), (data.mode & 0x10) != 0);
 }
 
 /*
@@ -1797,10 +1759,10 @@ struct AttributeTable
 {
     // Header Attributes
     ChannelList chlist;
-    u8          compression;
-    Box2i       dataWindow;
+    u8          compression = 0xff;
+    Box2i       dataWindow { 0, 0, -1, -1 };
     Box2i       displayWindow;
-    u8          lineOrder; // 0: increasing, 1: decreasing
+    u8          lineOrder = 0; // 0: increasing, 1: decreasing
     float       pixelAspectRatio;
     float32x2   screenWindowCenter;
     float       screenWindowWidth;
@@ -1830,16 +1792,21 @@ struct AttributeTable
         chromaticities = Chromaticities_BT709();
     }
 
-    void parse(const std::string& name, const std::string& type, LittleEndianConstPointer p, u32 size)
+    bool parse(const std::string& name, const u8* ptr, u32 size)
     {
-        MANGO_UNREFERENCED(type);
-        MANGO_UNREFERENCED(size);
-
+        LittleEndianConstPointer p = ptr;
         if (name == "channels")
-        {
-            readAttribute(chlist, p);
-        }
-        else if (name == "tiles")
+            return readChannels(chlist, ptr, size);
+
+        if ((name == "tiles" && size != 9) ||
+            ((name == "compression" || name == "lineOrder" || name == "envmap") && size != 1) ||
+            ((name == "dataWindow" || name == "displayWindow") && size != 16) ||
+            ((name == "pixelAspectRatio" || name == "screenWindowWidth") && size != 4) ||
+            (name == "screenWindowCenter" && size != 8) ||
+            (name == "chromaticities" && size != 32))
+            return false;
+
+        if (name == "tiles")
         {
             readAttribute(tiledesc, p);
         }
@@ -1884,6 +1851,7 @@ struct AttributeTable
         {
             printLine(Print::Debug, "    Unknown attribute.");
         }
+        return true;
     }
 };
 
@@ -1894,8 +1862,8 @@ struct ContextEXR
 
     const u8* m_pointer = nullptr;
 
-    bool is_single_tile;
-    bool is_long_name;
+    bool is_tiled = false;
+    bool is_long_name = false;
     bool is_deep_format;
     bool is_multi_part;
 
@@ -1903,78 +1871,64 @@ struct ContextEXR
 
     AttributeTable m_attributes;
 
-    u16 m_log_table[0x10000];
-
-    u64 m_time_decompress = 0;
-    u64 m_time_blit = 0;
-    u64 m_time_decode = 0;
-
-    Buffer m_image_buffer;
-    Surface m_surface;
+    // A cubemap is stored as one vertical strip. Reuse it across face requests.
+    Buffer m_cube;
+    int m_cubeLevel = -1;
+    const Layer* m_cubeLayer = nullptr;
 
     ContextEXR(ConstMemory memory);
     ~ContextEXR();
 
-    const u8* decompress_none(Memory dest, ConstMemory source);
+    const u8* decompress_ht(Memory dest, ConstMemory source, int width, int height);
+    const u8* decompress_zstd(Memory dest, ConstMemory source, int width, int height, int y0);
     const u8* decompress_rle(Memory dest, ConstMemory source);
     const u8* decompress_zip(Memory dest, ConstMemory source);
     const u8* decompress_piz(Memory dest, ConstMemory source, int width, int height);
     const u8* decompress_pxr24(Memory dest, ConstMemory source, int width, int height, int ystart);
     const u8* decompress_b44(Memory dest, ConstMemory source, int width, int height, int ystart);
-    const u8* decompress_dwaa(Memory dest, ConstMemory source, int width, int height, int ystart);
-    const u8* decompress_dwab(Memory dest, ConstMemory source, int width, int height, int ystart);
     const u8* decompress_dwa(Memory dest, ConstMemory source, int width, int height, int ystart);
 
-    void decodeBlock(Surface surface, ConstMemory memory, int x0, int y0, int x1, int y1);
-    void decodeImage(const ImageDecodeOptions& options);
-
+    bool decodeBlock(const Surface& surface, const Layer& layer, ConstMemory memory, int x0, int y0, int x1, int y1);
+    bool decodeImage(const Surface& surface, const Layer& layer, int level, bool multithread);
     ImageDecodeStatus decode(const Surface& dest, const ImageDecodeOptions& options, int level, int depth, int face);
 
-    void initLogTable()
+    static void convertToLinear(u16 s[16])
     {
-        for (u32 i = 0; i < 0x10000; ++i)
+        static const auto table = []
         {
-            float16 hf;
-            hf.u = u16(i);
-
-            u16 value = 0;
-
-            if (isfinite(hf))
+            std::array<u16, 65536> values {};
+            for (size_t i = 0; i < values.size(); ++i)
             {
-                float x = hf;
-                x = 8.0f * std::log(x);
-                if (std::isfinite(x))
+                float16 hf;
+                hf.u = u16(i);
+                if (float(hf) > 0 && std::isfinite(float(hf)))
                 {
-                    hf = x;
-                    value = hf.u;
+                    hf = 8.0f * std::log(float(hf));
+                    values[i] = hf.u;
                 }
             }
-
-            m_log_table[i] = value;
-        }
-    }
-
-    void convertToLinear(u16 s[16]) const
-    {
+            return values;
+        }();
         for (int i = 0; i < 16; ++i)
-        {
-            s[i] = m_log_table[s[i]];
-        }
-    }
-
-    void report()
-    {
-        printLine(Print::Debug, "  decompress: {}.{} ms (cpu time)", m_time_decompress / 1000, m_time_decompress % 1000);
-        printLine(Print::Debug, "  blit: {}.{} ms (cpu time)", m_time_blit / 1000, m_time_blit % 1000);
-        printLine(Print::Debug, "  decode: {}.{} ms", m_time_decode / 1000, m_time_decode % 1000);
+            s[i] = table[s[i]];
     }
 };
+
+static int nextLevel(int n, bool roundUp)
+{
+    return std::max(1, (n + int(roundUp)) / 2);
+}
 
 ContextEXR::ContextEXR(ConstMemory memory)
     : m_memory(memory)
 {
     printLine(Print::Debug, "Memory: {} KB", memory.size / 1024);
 
+    if (memory.size < 9)
+    {
+        m_header.setError("Truncated EXR header.");
+        return;
+    }
     const u8* end = memory.end();
     LittleEndianConstPointer p = memory.address;
 
@@ -1988,7 +1942,7 @@ ContextEXR::ContextEXR(ConstMemory memory)
     u32 flags = p.read32();
     u32 version = flags & 0xff;
 
-    is_single_tile = (flags & 0x0200) != 0;
+    is_tiled = (flags & 0x0200) != 0;
     is_long_name   = (flags & 0x0400) != 0;
     is_deep_format = (flags & 0x0800) != 0;
     is_multi_part  = (flags & 0x1000) != 0;
@@ -1999,7 +1953,7 @@ ContextEXR::ContextEXR(ConstMemory memory)
                            "  long_name: {}\n"
                            "  deep_format: {}\n"
                            "  multi-part: {}\n",
-        is_single_tile, is_long_name, is_deep_format, is_multi_part);
+        is_tiled, is_long_name, is_deep_format, is_multi_part);
 
     if (is_multi_part)
     {
@@ -2015,69 +1969,72 @@ ContextEXR::ContextEXR(ConstMemory memory)
 
     printLine(Print::Debug, "[Attributes]");
 
-    for ( ; *p; )
+    const u8* cursor = p;
+    auto readString = [&]() -> const char*
     {
-        std::string name = p.cast<const char>();
-        p += name.length() + 1;
+        const auto* zero = static_cast<const u8*>(std::memchr(cursor, 0, end - cursor));
+        if (!zero)
+            return nullptr;
+        const char* text = reinterpret_cast<const char*>(cursor);
+        cursor = zero + 1;
+        return text;
+    };
 
-        std::string type = p.cast<const char>();
-        p += type.length() + 1;
-
-        u32 size = p.read32();
-        printLine(Print::Debug, "  \"{}\", type: {}, size: {}", name, type, size);
-
-        m_attributes.parse(name, type, p, size);
-        p += size;
-
-        if (p > end)
+    while (cursor < end && *cursor)
+    {
+        const char* name = readString();
+        if (!name || !readString() || end - cursor < 4)
         {
-            m_header.setError("Incorrect file: out of data.");
+            m_header.setError("Truncated EXR attribute.");
             return;
         }
+        u32 size = littleEndian::uload32(cursor);
+        cursor += 4;
+        if (size > size_t(end - cursor) || !m_attributes.parse(name, cursor, size))
+        {
+            m_header.setError("Invalid EXR attribute: {}", name);
+            return;
+        }
+        cursor += size;
     }
-
-    ++p; // skip terminator
+    const auto& tiles = m_attributes.tiledesc;
+    if (cursor == end || m_attributes.chlist.layers.empty() ||
+        (is_tiled && (!tiles.xsize || !tiles.ysize || tiles.xsize > INT_MAX || tiles.ysize > INT_MAX ||
+                      (tiles.mode & ~0x13) || (tiles.mode & 3) == 3)))
+    {
+        m_header.setError("Invalid EXR header or no displayable layer.");
+        return;
+    }
+    p = cursor + 1;
 
     switch (m_attributes.compression)
     {
+        case ZSTD_COMPRESSION:
+#if !defined(MANGO_ENABLE_ZSTD)
+            m_header.setError("EXR ZSTD support is disabled.");
+            return;
+#endif
         case NO_COMPRESSION:
-            m_scanLinesPerBlock = 1;
-            break;
-
         case RLE_COMPRESSION:
-            m_scanLinesPerBlock = 1;
-            break;
-
         case ZIPS_COMPRESSION:
             m_scanLinesPerBlock = 1;
             break;
 
         case ZIP_COMPRESSION:
-            m_scanLinesPerBlock = 16;
-            break;
-
-        case PIZ_COMPRESSION:
-            m_scanLinesPerBlock = 32;
-            break;
-
         case PXR24_COMPRESSION:
             m_scanLinesPerBlock = 16;
             break;
 
+        case PIZ_COMPRESSION:
         case B44_COMPRESSION:
-            m_scanLinesPerBlock = 32;
-            initLogTable();
-            break;
-
         case B44A_COMPRESSION:
-            m_scanLinesPerBlock = 32;
-            initLogTable();
-            break;
-
+        case HTJ2K32_COMPRESSION:
         case DWAA_COMPRESSION:
             m_scanLinesPerBlock = 32;
             break;
 
+        case HTJ2K256_COMPRESSION:
+        case LJ2K_COMPRESSION:
         case DWAB_COMPRESSION:
             m_scanLinesPerBlock = 256;
             break;
@@ -2089,19 +2046,32 @@ ContextEXR::ContextEXR(ConstMemory memory)
 
     m_pointer = p;
 
-    int width = m_attributes.dataWindow.xmax - m_attributes.dataWindow.xmin + 1;
-    int height = m_attributes.dataWindow.ymax - m_attributes.dataWindow.ymin + 1;
-    printLine(Print::Debug, "Image: {} x {}", width, height);
-
-    // Reject implausible geometry from corrupt headers before it leads to a
-    // huge allocation. The bounds are very generous (256M pixels) so that any
-    // realistic image is accepted.
-    if (!isValidImageDecodeDimensions(width, height) ||
-        width > (1 << 18) || height > (1 << 18) ||
-        u64(width) * u64(height) > (u64(1) << 28))
+    const auto& window = m_attributes.dataWindow;
+    const s64 w = s64(window.xmax) - window.xmin + 1;
+    const s64 h = s64(window.ymax) - window.ymin + 1;
+    if (w <= 0 || h <= 0 || w > (1 << 18) || h > (1 << 18) ||
+        w * h > (1 << 28) || !isValidImageDecodeDimensions(int(w), int(h)))
     {
-        m_header.setError("[ImageDecoder.EXR] Incorrect dimensions ({} x {}).", width, height);
+        m_header.setError("Incorrect EXR dimensions ({} x {}).", w, h);
         return;
+    }
+    int width = int(w);
+    int height = int(h);
+    bool wide = false;
+    for (const Channel& c : m_attributes.chlist.channels)
+    {
+        if ((is_tiled && (c.xsamples != 1 || c.ysamples != 1)) ||
+            (m_scanLinesPerBlock > 1 && m_scanLinesPerBlock % c.ysamples) ||
+            width % c.xsamples || height % c.ysamples ||
+            window.xmin % c.xsamples || window.ymin % c.ysamples)
+        {
+            m_header.setError("Invalid EXR channel sampling.");
+            return;
+        }
+        if (c.component != Component::NONE && c.datatype != DataType::HALF)
+            wide = true;
+        if (c.component == Component::A)
+            m_header.alpha = true;
     }
 
     bool isCubemap = (m_attributes.envmap == 2) && ((height % 6) == 0);
@@ -2113,9 +2083,26 @@ ContextEXR::ContextEXR(ConstMemory memory)
     m_header.width   = width;
     m_header.height  = height;
     m_header.depth   = 0;
-    m_header.levels  = 0;
+    if (is_tiled && tiles.isMipmap())
+    {
+        int x = width;
+        int y = int(h);
+        const bool roundUp = tiles.mode & 0x10;
+        m_header.levels = 1;
+        while (x > 1 || (!isCubemap && y > 1))
+        {
+            x = nextLevel(x, roundUp);
+            y = nextLevel(y, roundUp);
+            // The tail of a strip mip chain may no longer contain six faces.
+            if (isCubemap && y != x * 6)
+                break;
+            ++m_header.levels;
+        }
+    }
     m_header.faces   = isCubemap ? 6 : 0;
-    m_header.format  = Format(64, Format::FLOAT16, Format::RGBA, 16, 16, 16, 16, Format::LINEAR);
+    m_header.format = wide
+        ? Format(128, Format::FLOAT32, Format::RGBA, 32, 32, 32, 32, Format::LINEAR)
+        : Format(64, Format::FLOAT16, Format::RGBA, 16, 16, 16, 16, Format::LINEAR);
     m_header.linear  = true;
     m_header.compression = TextureCompression::NONE;
 
@@ -2139,20 +2126,224 @@ ContextEXR::~ContextEXR()
 {
 }
 
-const u8* ContextEXR::decompress_none(Memory dest, ConstMemory source)
+// EXR's HT and HL prefixes carry the codestream-to-file channel permutation.
+// The wavelet codec operates on sample bit patterns, including signed HALF
+// and FLOAT data. Do not normalize these samples as standalone JPEG 2000.
+const u8* ContextEXR::decompress_ht(Memory dest, ConstMemory source, int width, int height)
+try
 {
-    MANGO_UNREFERENCED(dest);
-    return source.address;
+    const auto& channels = m_attributes.chlist.channels;
+    const bool lossy = m_attributes.compression == LJ2K_COMPRESSION;
+    const u8* p = source.address;
+    if (source.size < 8 || p[0] != 'H' || (p[1] != 'T' && !(lossy && p[1] == 'L')))
+        return nullptr;
+    const u32 length = bigEndian::uload32(p + 2);
+    const u32 count = bigEndian::uload16(p + 6);
+    if (count != channels.size() || length < 2 + count * 2 || length >= source.size - 6)
+        return nullptr;
+
+    std::vector<u32> order(count);
+    std::vector<bool> used(count);
+    for (u32 c = 0; c < count; ++c)
+    {
+        const u32 i = bigEndian::uload16(p + 8 + 2 * c);
+        if (i >= count || used[i])
+            return nullptr;
+        order[c] = i;
+        used[i] = true;
+    }
+
+    htj2k::Reader reader({ p + 6 + length, source.size - 6 - length });
+    auto& stream = reader.stream;
+    auto siz = stream.access_siz();
+    auto cod = stream.access_cod();
+    const u32 w = siz.get_image_extent().x - siz.get_image_offset().x;
+    const u32 h = siz.get_image_extent().y - siz.get_image_offset().y;
+    if (siz.get_num_components() != count)
+        return nullptr;
+    const bool padded = w != u32(width) || h != u32(height);
+    if (padded)
+    {
+        // LJ2K extends border samples to 1 mod 2^decompositions.
+        const u32 n = cod.get_num_decompositions();
+        if (!lossy || cod.is_reversible() || n > 5)
+            return nullptr;
+        const u32 step = 1u << n;
+        if (w != 1 + div_ceil(width - 1, step) * step || h != 1 + div_ceil(height - 1, step) * step)
+            return nullptr;
+    }
+
+    bool planar = false;
+    for (u32 c = 0; c < count; ++c)
+    {
+        const auto& ch = channels[order[c]];
+        auto sampling = siz.get_downsampling(c);
+        if (sampling.x != u32(ch.xsamples) || sampling.y != u32(ch.ysamples) ||
+            siz.get_recon_width(c) != w / ch.xsamples || siz.get_recon_height(c) != h / ch.ysamples)
+            return nullptr;
+        planar |= ch.xsamples != 1 || ch.ysamples != 1;
+    }
+    if (planar && padded)
+        return nullptr;
+
+    stream.set_planar(planar);
+    stream.create();
+
+    // Offsets repeat every row for full-resolution channels. Subsampled
+    // streams are pulled one plane at a time and need a row lookup.
+    std::vector<std::vector<size_t>> offsets(count);
+    size_t stride = 0;
+    for (int y = 0; y < (planar ? height : 1); ++y)
+    {
+        for (u32 i = 0; i < count; ++i)
+        {
+            const auto& ch = channels[i];
+            if (y % ch.ysamples == 0)
+            {
+                offsets[i].push_back(stride);
+                stride += size_t(width / ch.xsamples) * ch.bytes;
+            }
+        }
+    }
+    if ((planar ? stride : stride * height) != dest.size)
+        return nullptr;
+
+    auto read = [&](u32 c, u32 y)
+    {
+        const u32 i = order[c];
+        const auto& ch = channels[i];
+        const int samples = width / ch.xsamples;
+        const auto* row = reader.pull(c, samples);
+        if (!row)
+            return false;
+        if (y >= u32(height))
+            return true;
+        u8* out = dest.address + (planar ? offsets[i][y] : offsets[i][0] + stride * y);
+        if (lossy && p[1] == 'T' && !cod.is_reversible(c))
+        {
+            // OpenEXR 3.5.0/1 stored the transfer outside the codestream.
+            // Newer HL chunks carry their own nonlinear transform.
+            for (int x = 0; x < samples; ++x)
+            {
+                const double t = ch.bytes == 2 ? std::clamp(row[x], -32767, 32767) / 5424.23808866629
+                                               : row[x] / 51961246.180338;
+                const double a = std::abs(t);
+                const double linear = std::copysign(a <= 1 ? std::pow(a, 2.2f) : std::exp(2.2f * (a - 1)), t);
+                if (ch.bytes == 2)
+                    ustore16(out + x * 2, float16(float(linear)).u);
+                else
+                    ustore32f(out + x * 4, float(std::clamp(linear, -double(FLT_MAX), double(FLT_MAX))));
+            }
+        }
+        else if (ch.bytes == 2)
+        {
+            for (int x = 0; x < samples; ++x)
+                ustore16(out + x * 2, u16(row[x]));
+        }
+        else
+        {
+            std::memcpy(out, row, size_t(samples) * 4);
+        }
+        return true;
+    };
+
+    for (u32 outer = 0; outer < (planar ? count : h); ++outer)
+    {
+        const u32 innerCount = planar ? siz.get_recon_height(outer) : count;
+        for (u32 inner = 0; inner < innerCount; ++inner)
+            if (!read(planar ? outer : inner, planar ? inner : outer))
+                return nullptr;
+    }
+    stream.close();
+    return dest.address;
 }
+catch (const std::exception&)
+{
+    return nullptr;
+}
+
+#if defined(MANGO_ENABLE_ZSTD)
+const u8* ContextEXR::decompress_zstd(Memory dest, ConstMemory source, int width, int height, int y0)
+{
+    const u8* p = source.address;
+    if (source.size < 24 || std::memcmp(p, "zstd-exr", 8) ||
+        littleEndian::uload64(p + 16) != source.size - 24)
+        return nullptr;
+    const u32 version = littleEndian::uload32(p + 8);
+    const u32 flags = littleEndian::uload32(p + 12);
+    if ((version != 1 && version != 2) || flags > version - 1)
+        return nullptr;
+
+    // HALF planes precede all 32-bit planes. Each nonempty segment has a
+    // byte length followed by one byte plane per byte of a sample.
+    const auto& channels = m_attributes.chlist.channels;
+    size_t halfBytes = 0;
+    for (const auto& ch : channels)
+    {
+        if (ch.bytes == 2)
+        {
+            const int rows = div_ceil(y0 + height, ch.ysamples) - div_ceil(y0, ch.ysamples);
+            halfBytes += size_t(width / ch.xsamples) * rows * 2;
+        }
+    }
+    const size_t wideBytes = dest.size - halfBytes;
+    Buffer temp(dest.size + (halfBytes && wideBytes ? 16 : 8));
+    auto status = zstd::decompress(temp, { p + 24, source.size - 24 });
+    if (!status || status.size != temp.size())
+        return nullptr;
+
+    const u8* segment[2] = {};
+    size_t pos[2] = {};
+    const size_t samples[] = { halfBytes / 2, wideBytes / 4 };
+    p = temp.data();
+    for (int i = 0; i < 2; ++i)
+    {
+        const size_t bytes = samples[i] * (i ? 4 : 2);
+        if (bytes)
+        {
+            if (littleEndian::uload64(p) != bytes)
+                return nullptr;
+            segment[i] = p + 8;
+            p += 8 + bytes;
+        }
+    }
+
+    // Undo byte shuffling, optional per-channel row deltas, and sorting
+    // directly into the regular EXR scanline layout.
+    u8* out = dest.address;
+    for (int y = y0; y < y0 + height; ++y)
+    {
+        for (const auto& ch : channels)
+        {
+            if (y % ch.ysamples)
+                continue;
+            const int i = ch.bytes == 4;
+            const size_t n = samples[i];
+            const int count = width / ch.xsamples;
+            const u8* bytes = segment[i] + pos[i];
+            pos[i] += count;
+            u32 previous = 0;
+            for (int x = 0; x < count; ++x)
+            {
+                u32 v = bytes[x] | (u32(bytes[x + n]) << 8);
+                if (i)
+                    v |= (u32(bytes[x + 2 * n]) << 16) | (u32(bytes[x + 3 * n]) << 24);
+                if (flags)
+                    v = previous += v;
+                if (i)
+                    ustore32(out, v);
+                else
+                    ustore16(out, u16(v));
+                out += ch.bytes;
+            }
+        }
+    }
+    return out == dest.end() ? dest.address : nullptr;
+}
+#endif
 
 const u8* ContextEXR::decompress_rle(Memory dest, ConstMemory source)
 {
-    if (dest.size == source.size)
-    {
-        // no compression
-        return source.address;
-    }
-
     Buffer temp(dest.size);
 
     size_t source_bytes = source.size;
@@ -2168,8 +2359,8 @@ const u8* ContextEXR::decompress_rle(Memory dest, ConstMemory source)
         {
             count = -count;
 
-            if (out + count > end)
-                return dest;
+            if (count > end - out || size_t(count) >= source_bytes)
+                return nullptr;
 
             std::memcpy(out, in, count);
             out += count;
@@ -2180,8 +2371,8 @@ const u8* ContextEXR::decompress_rle(Memory dest, ConstMemory source)
         {
             ++count;
 
-            if (out + count > end)
-                return dest;
+            if (count > end - out || source_bytes < 2)
+                return nullptr;
 
             u8 value = *in++;
             std::memset(out, value, count);
@@ -2190,6 +2381,8 @@ const u8* ContextEXR::decompress_rle(Memory dest, ConstMemory source)
         }
     }
 
+    if (out != end)
+        return nullptr;
     predictor(temp, dest.size);
     deinterleave(dest, temp, dest.size);
 
@@ -2201,7 +2394,8 @@ const u8* ContextEXR::decompress_zip(Memory dest, ConstMemory source)
     Buffer temp(dest.size);
 
     CompressionStatus status = deflate_zlib::decompress(temp, source);
-    //printLine(Print::Debug, "  out: {} bytes", status.size);
+    if (!status || status.size != dest.size)
+        return nullptr;
 
     predictor(temp, dest.size);
     deinterleave(dest, temp, dest.size);
@@ -2213,17 +2407,8 @@ const u8* ContextEXR::decompress_piz(Memory dest, ConstMemory source, int width,
 {
     const std::vector<Channel>& channels = m_attributes.chlist.channels;
 
-    if (dest.size == source.size)
-    {
-        // no compression
-        return source.address;
-    }
-
-    if (!source.size)
-    {
-        // special case: no input data
-        return source.address;
-    }
+    if (source.size < 8)
+        return nullptr;
 
     std::vector<u8> bitmap(BITMAP_SIZE, 0);
 
@@ -2241,6 +2426,8 @@ const u8* ContextEXR::decompress_piz(Memory dest, ConstMemory source, int width,
     if (minNonZero <= maxNonZero)
     {
         size_t count = maxNonZero - minNonZero + 1;
+        if (count > source.size - 8)
+            return nullptr;
         std::memcpy(bitmap.data() + minNonZero, ptr, count);
         ptr += count;
     }
@@ -2284,8 +2471,11 @@ const u8* ContextEXR::decompress_piz(Memory dest, ConstMemory source, int width,
         outputSize += nx * ny * wcount;
     }
 
+    if (outputSize != dest.size / 2)
+        return nullptr;
     std::vector<u16> tmpBuffer(outputSize);
-    hufUncompress(ptr, length, tmpBuffer);
+    if (length < 0 || length > source.end() - ptr || !hufUncompress(ptr, length, tmpBuffer))
+        return nullptr;
 
     // Wavelet decoding
 
@@ -2341,7 +2531,9 @@ const u8* ContextEXR::decompress_pxr24(Memory dest, ConstMemory source, int widt
     u8* out = dest.address;
     u8* out_end = dest.end();
     const u8* lastIn = temp.data();
-    const u8* lastIn_end = lastIn + dest.size;
+    if (!status || status.size > dest.size)
+        return nullptr;
+    const u8* lastIn_end = lastIn + status.size;
 
     int y1 = y0 + height;
 
@@ -2349,38 +2541,29 @@ const u8* ContextEXR::decompress_pxr24(Memory dest, ConstMemory source, int widt
     {
         for (const Channel& channel : channels)
         {
-            size_t nBytes = width * channel.bytes;
+            int samples = width / channel.xsamples;
+            size_t nBytes = size_t(samples) * channel.bytes;
 
-            if (height == 0 || (channel.ysamples > 1 && (y % channel.ysamples) != 0))
+            if (y % channel.ysamples)
                 continue;
 
-            if (out + nBytes > out_end)
-            {
-                printLine(Print::Error, "OUT OF MEMORY");
+            const size_t encoded = channel.datatype == DataType::FLOAT ? size_t(samples) * 3 : nBytes;
+            if (nBytes > size_t(out_end - out) || encoded > size_t(lastIn_end - lastIn))
                 return nullptr;
-            }
+            const u8* ptr = lastIn;
+            lastIn += encoded;
 
             switch (channel.datatype)
             {
                 case DataType::UINT:
                 {
-                    const u8* ptr = lastIn;
-                    lastIn += nBytes;
-
                     u32 pixel = 0;
-
-                    if (lastIn > lastIn_end)
+                    for (int x = 0; x < samples; ++x)
                     {
-                        printLine(Print::Error, "CORRUPT CHUNK");
-                        return nullptr;
-                    }
-
-                    for (int x = 0; x < width; ++x)
-                    {
-                        u32 diff = ((u32(ptr[x + width * 0]) << 24) |
-                                    (u32(ptr[x + width * 1]) << 16) |
-                                    (u32(ptr[x + width * 2]) <<  8) |
-                                    (u32(ptr[x + width * 3]) <<  0));
+                        u32 diff = ((u32(ptr[x + samples * 0]) << 24) |
+                                    (u32(ptr[x + samples * 1]) << 16) |
+                                    (u32(ptr[x + samples * 2]) <<  8) |
+                                    (u32(ptr[x + samples * 3]) <<  0));
                         pixel += diff;
                         ustore32(out + x * 4, pixel);
                     }
@@ -2389,21 +2572,11 @@ const u8* ContextEXR::decompress_pxr24(Memory dest, ConstMemory source, int widt
 
                 case DataType::HALF:
                 {
-                    const u8* ptr = lastIn;
-                    lastIn += nBytes;
-
                     u32 pixel = 0;
-
-                    if (lastIn > lastIn_end)
+                    for (int x = 0; x < samples; ++x)
                     {
-                        printLine(Print::Error, "CORRUPT CHUNK");
-                        return nullptr;
-                    }
-
-                    for (int x = 0; x < width; ++x)
-                    {
-                        u32 diff = ((u32(ptr[x + width * 0]) << 8) |
-                                    (u32(ptr[x + width * 1]) << 0));
+                        u32 diff = ((u32(ptr[x + samples * 0]) << 8) |
+                                    (u32(ptr[x + samples * 1]) << 0));
                         pixel += diff;
                         ustore16(out + x * 2, u16(pixel));
                     }
@@ -2412,22 +2585,12 @@ const u8* ContextEXR::decompress_pxr24(Memory dest, ConstMemory source, int widt
 
                 case DataType::FLOAT:
                 {
-                    const u8* ptr = lastIn;
-                    lastIn += width * 3; // 24 bits per sample
-
                     u32 pixel = 0;
-
-                    if (lastIn > lastIn_end)
+                    for (int x = 0; x < samples; ++x)
                     {
-                        printLine(Print::Error, "CORRUPT CHUNK");
-                        return nullptr;
-                    }
-
-                    for (int x = 0; x < width; ++x)
-                    {
-                        u32 diff = ((u32(ptr[x + width * 0]) << 24) |
-                                    (u32(ptr[x + width * 1]) << 16) |
-                                    (u32(ptr[x + width * 2]) <<  8));
+                        u32 diff = ((u32(ptr[x + samples * 0]) << 24) |
+                                    (u32(ptr[x + samples * 1]) << 16) |
+                                    (u32(ptr[x + samples * 2]) <<  8));
                         pixel += diff;
                         ustore32(out + x * 4, pixel);
                     }
@@ -2442,30 +2605,16 @@ const u8* ContextEXR::decompress_pxr24(Memory dest, ConstMemory source, int widt
         }
     }
 
-    return dest;
+    return lastIn == lastIn_end && out == out_end ? dest.address : nullptr;
 }
 
 const u8* ContextEXR::decompress_b44(Memory dest, ConstMemory source, int width, int height, int ystart)
 {
     const std::vector<Channel>& channels = m_attributes.chlist.channels;
 
-    const int block_width = width;
-    const int block_height = std::max(height, m_scanLinesPerBlock);
-
-    // The unpack loops below fill the per-channel scratch for the full block_height
-    // (rounded up to 4x4 B44 cells), which can exceed dest.size for the last, partial
-    // scanline block (height < m_scanLinesPerBlock). Size the scratch to exactly what
-    // those loops write; the second pass copies only `height` rows back into dest.
-    // (Sizing temp to dest.size here overran the heap by up to one 4x4 cell row.)
-    size_t scratch_size = 0;
-    for (const Channel& channel : channels)
-    {
-        int nx = div_ceil(block_width, channel.xsamples);
-        int ny = div_ceil(block_height, channel.ysamples);
-        scratch_size += size_t(ny) * nx * channel.bytes;
-    }
-
-    Buffer temp(scratch_size);
+    // Channel planes contain only the rows in this chunk, including a
+    // partial final block. Edge cells are clipped on write.
+    Buffer temp(dest.size);
 
     u8* scratch = temp;
     const u8* in = source.address;
@@ -2475,8 +2624,8 @@ const u8* ContextEXR::decompress_b44(Memory dest, ConstMemory source, int width,
 
     for (const Channel& channel : channels)
     {
-        int nx = div_ceil(block_width, channel.xsamples);
-        int ny = div_ceil(block_height, channel.ysamples);
+        int nx = div_ceil(width, channel.xsamples);
+        int ny = div_ceil(height, channel.ysamples);
         int nBytes = ny * nx * channel.bytes;
 
         if (nBytes == 0)
@@ -2484,7 +2633,7 @@ const u8* ContextEXR::decompress_b44(Memory dest, ConstMemory source, int width,
 
         if (channel.datatype != DataType::HALF)
         {
-            if (in + nBytes > source_end)
+            if (nBytes > source_end - in)
             {
                 // out of memory
                 return nullptr;
@@ -2498,15 +2647,9 @@ const u8* ContextEXR::decompress_b44(Memory dest, ConstMemory source, int width,
 
         for (int y = 0; y < ny; y += 4)
         {
-            u16* row0 = reinterpret_cast<u16*>(scratch) + y * nx;
-            u16* row1 = row0 + nx;
-            u16* row2 = row1 + nx;
-            u16* row3 = row2 + nx;
-
-            //printLine(Print::Debug, "({},{}) [{} x {}]", 0, y, nx, ny);
             for (int x = 0; x < nx; x += 4)
             {
-                if (in + 3 > source_end)
+                if (source_end - in < 3)
                 {
                     // out of memory
                     return nullptr;
@@ -2522,7 +2665,7 @@ const u8* ContextEXR::decompress_b44(Memory dest, ConstMemory source, int width,
                 }
                 else
                 {
-                    if (in + 14 > source_end)
+                    if (source_end - in < 14)
                     {
                         // out of memory
                         return nullptr;
@@ -2535,30 +2678,17 @@ const u8* ContextEXR::decompress_b44(Memory dest, ConstMemory source, int width,
                 if (channel.linear)
                     convertToLinear(s);
 
-                size_t n = (x + 3 < nx) ? 4 * sizeof(u16) : size_t(nx - x) * sizeof(u16);
-                if (y + 3 < ny)
-                {
-                    std::memcpy(row0, s + 0, n);
-                    std::memcpy(row1, s + 4, n);
-                    std::memcpy(row2, s + 8, n);
-                    std::memcpy(row3, s + 12, n);
-                }
-                else
-                {
-                    std::memcpy(row0, s + 0, n);
-                    if (y + 1 < ny) std::memcpy(row1, s + 4, n);
-                    if (y + 2 < ny) std::memcpy(row2, s + 8, n);
-                }
-
-                row0 += 4;
-                row1 += 4;
-                row2 += 4;
-                row3 += 4;
+                const size_t n = std::min(nx - x, 4) * sizeof(u16);
+                for (int row = 0; row < 4 && y + row < ny; ++row)
+                    std::memcpy(scratch + ((y + row) * nx + x) * sizeof(u16), s + 4 * row, n);
             }
         }
 
         scratch += nBytes;
     }
+
+    if (in != source_end)
+        return nullptr;
 
     // now put it back so each scanline has channel data
     u8* out = dest.address;
@@ -2571,8 +2701,8 @@ const u8* ContextEXR::decompress_b44(Memory dest, ConstMemory source, int width,
 
         for (const Channel& channel : channels)
         {
-            int nx = div_ceil(block_width, channel.xsamples);
-            int ny = div_ceil(block_height, channel.ysamples);
+            int nx = div_ceil(width, channel.xsamples);
+            int ny = div_ceil(height, channel.ysamples);
             int bpl = nx * channel.bytes;
             int nBytes = ny * bpl;
 
@@ -2594,7 +2724,7 @@ const u8* ContextEXR::decompress_b44(Memory dest, ConstMemory source, int width,
                 tmp += u64(y) * bpl;
             }
 
-            if (out + bpl > dest_end)
+            if (bpl > dest_end - out)
             {
                 // out of memory
                 return nullptr;
@@ -2607,7 +2737,7 @@ const u8* ContextEXR::decompress_b44(Memory dest, ConstMemory source, int width,
         }
     }
 
-    return dest;
+    return out == dest_end ? dest.address : nullptr;
 }
 
 // ----------------------------------------------------------------------------
@@ -2945,8 +3075,6 @@ namespace
 
             for (int blockx = 0; blockx < numBlocksX; ++blockx)
             {
-                const int maxX = (blockx == numBlocksX - 1) ? leftoverX : 8;
-
                 bool blockIsConstant = true;
 
                 for (int comp = 0; comp < numComp; ++comp)
@@ -3367,9 +3495,10 @@ const u8* ContextEXR::decompress_dwa(Memory dest, ConstMemory source, int width,
     // Sanity-check all uncompressed sizes against the geometry before we trust
     // them for allocation. This keeps corrupt files from requesting gigabytes.
     if (totalAcUncompressedCount > acBound ||
-        totalDcUncompressedCount > dcBound ||
-        (unknownCompressedSize > 0 && unknownUncompressedSize != unknownSize) ||
-        (rleRawSize > 0 && rleRawSize != rleSize) ||
+        totalDcUncompressedCount != dcBound ||
+        unknownUncompressedSize != unknownSize ||
+        (unknownSize && !unknownCompressedSize) ||
+        rleRawSize != rleSize ||
         rleUncompressedSize > u64(rleRawSize) * 2 + 64)
     {
         return nullptr;
@@ -3385,8 +3514,6 @@ const u8* ContextEXR::decompress_dwa(Memory dest, ConstMemory source, int width,
     std::vector<u8> unknownBuffer;
     if (unknownCompressedSize > 0)
     {
-        if (unknownUncompressedSize != unknownSize)
-            return nullptr;
         unknownBuffer.resize(unknownSize);
         CompressionStatus s = deflate_zlib::decompress(
             Memory(unknownBuffer.data(), unknownBuffer.size()),
@@ -3441,11 +3568,8 @@ const u8* ContextEXR::decompress_dwa(Memory dest, ConstMemory source, int width,
     }
 
     std::vector<u8> rleBuffer;
-    if (rleRawSize > 0)
+    if (rleSize > 0)
     {
-        if (rleRawSize != rleSize)
-            return nullptr;
-
         Buffer temp(rleUncompressedSize);
         CompressionStatus s = deflate_zlib::decompress(
             Memory(temp.data(), temp.size()),
@@ -3584,680 +3708,470 @@ const u8* ContextEXR::decompress_dwa(Memory dest, ConstMemory source, int width,
     return dest.address;
 }
 
-const u8* ContextEXR::decompress_dwaa(Memory dest, ConstMemory source, int width, int height, int ystart)
+// Planar channels in a chunk are interleaved by scanline. A subsampled
+// channel contributes no bytes at all on rows without a sample.
+template <typename T>
+static void unpackRows(const Surface& surface, const u8* src, const ChannelList& list,
+                       const Layer& layer, int x0, int y0, int x1, int y1)
 {
-    return decompress_dwa(dest, source, width, height, ystart);
-}
-
-const u8* ContextEXR::decompress_dwab(Memory dest, ConstMemory source, int width, int height, int ystart)
-{
-    return decompress_dwa(dest, source, width, height, ystart);
-}
-
-static inline
-void clipHalfRgbIfNeeded(float& r, float& g, float& b)
-{
-    constexpr float hi = 65504.0f;
-    if (r < 0.0f || r > hi || g < 0.0f || g > hi || b < 0.0f || b > hi)
-    {
-        r = std::clamp(r, 0.0f, hi);
-        g = std::clamp(g, 0.0f, hi);
-        b = std::clamp(b, 0.0f, hi);
-    }
-}
-
-static inline
-void writeChromaRGBA(float16* dest, float32x3 yw, float RY, float BY, float Y, float16 alpha)
-{
-    float r = RY * Y + Y;
-    float b = BY * Y + Y;
-    float g = (Y - r * yw.x - b * yw.z) / yw.y;
-    clipHalfRgbIfNeeded(r, g, b);
-    dest[0] = r;
-    dest[1] = g;
-    dest[2] = b;
-    dest[3] = alpha;
-}
-
-static
-void decodeLuminance(Surface surface, const u8* src, const Layer& layer, int x0, int y0, int x1, int y1)
-{
-    int blockWidth = x1 - x0;
-
-    size_t bytesPerScan = blockWidth * layer.bytes;
-
-    DataType datatype = DataType::NONE;
-
-    Channel luminance;
-    Channel alpha;
-
-    for (const Channel& channel : layer.channels)
-    {
-        if (datatype != DataType::NONE && datatype != channel.datatype)
+    const int width = x1 - x0;
+    // The usual EXR layout is planar [A]BGR in one precision. Interleave
+    // directly so the output is written once and HALF bits are preserved.
+    const auto& channels = list.channels;
+    const int n = int(channels.size());
+    if ((n == 3 || n == 4) && layer.channels.size() == channels.size() &&
+        channels[n - 1].component == Component::R && channels[n - 2].component == Component::G &&
+        channels[n - 3].component == Component::B && (n == 3 || channels[0].component == Component::A) &&
+        std::all_of(channels.begin(), channels.end(), [](const Channel& c)
         {
-            // all channels must have same datatype
-            return;
-        }
-
-        datatype = channel.datatype;
-
-        if (channel.component == Component::Y)
-        {
-            luminance = channel;
-        }
-
-        if (channel.component == Component::A)
-        {
-            alpha = channel;
-        }
-    }
-
-    if (datatype == DataType::HALF)
+            return c.datatype == (sizeof(T) == 2 ? DataType::HALF : DataType::FLOAT);
+        }))
     {
-        float16 one(1.0f);
-
-        const u8* scan_a = reinterpret_cast<const u8*>(&one);
-
-        size_t step_y = luminance.bytes;
-        size_t step_a = alpha.bytes;
-
+        const size_t plane = width * sizeof(T);
         for (int y = y0; y < y1; ++y)
         {
-            float16* image = surface.address<float16>(x0, y);
-
-            const u8* scan_y = src + blockWidth * luminance.offset;
-            if (step_a)
+            T* row = surface.address<T>(x0, y);
+            const u8* b = src + (n - 3) * plane;
+            const u8* g = b + plane;
+            const u8* r = g + plane;
+            for (int x = 0; x < width; ++x)
             {
-                scan_a = src + blockWidth * alpha.offset;
+                const size_t pos = x * sizeof(T);
+                std::memcpy(row + 4 * x + 0, r + pos, sizeof(T));
+                std::memcpy(row + 4 * x + 1, g + pos, sizeof(T));
+                std::memcpy(row + 4 * x + 2, b + pos, sizeof(T));
+                if (n == 4)
+                    std::memcpy(row + 4 * x + 3, src + pos, sizeof(T));
+                else
+                    row[4 * x + 3] = 1.0f;
             }
-
-            for (int x = x0; x < x1; ++x)
-            {
-                float16 s = uload16f(scan_y);
-                float16 a = uload16f(scan_a);
-
-                image[0] = s;
-                image[1] = s;
-                image[2] = s;
-                image[3] = a;
-
-                scan_y += step_y;
-                scan_a += step_a;
-                image += 4;
-            }
-
-            src += bytesPerScan;
+            src += n * plane;
         }
+        return;
     }
-    else
+
+    for (int y = y0; y < y1; ++y)
     {
-        // MANGO TODO
+        T* row = surface.address<T>(x0, y);
+        size_t selected = 0;
+        bool written[4] = {};
+        for (size_t i = 0; i < list.channels.size(); ++i)
+        {
+            const Channel& c = list.channels[i];
+            const bool use = selected < layer.channels.size() && layer.channels[selected].index == i;
+            selected += use;
+            if (y % c.ysamples)
+                continue;
+
+            const int count = width / c.xsamples;
+            const u8* plane = src;
+            src += size_t(count) * c.bytes;
+            if (!use)
+                continue;
+
+            // Store YCA in RY,Y,BY,A order until all chunks are decoded.
+            int slot;
+            switch (c.component)
+            {
+                case Component::A: slot = 3; break;
+                case Component::Y: slot = 1; break;
+                case Component::RY: slot = 0; break;
+                case Component::BY: slot = 2; break;
+                default:
+                    if (layer.colortype != ColorType::RGB)
+                        continue;
+                    slot = int(c.component);
+                    break;
+            }
+            written[slot] = true;
+            T* dst = row + slot;
+            const int step = 4 * c.xsamples;
+            switch (c.datatype)
+            {
+                case DataType::HALF:
+                    for (int x = 0; x < count; ++x)
+                        dst[x * step] = uload16f(plane + x * 2);
+                    break;
+                case DataType::FLOAT:
+                    for (int x = 0; x < count; ++x)
+                        dst[x * step] = uload32f(plane + x * 4);
+                    break;
+                case DataType::UINT:
+                    for (int x = 0; x < count; ++x)
+                        dst[x * step] = float(uload32(plane + x * 4));
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        if (layer.colortype == ColorType::LUMINANCE)
+        {
+            for (int x = 0; x < width; ++x)
+                row[4 * x] = row[4 * x + 2] = row[4 * x + 1];
+        }
+        else if (layer.colortype == ColorType::RGB)
+        {
+            for (int c = 0; c < 3; ++c)
+                if (!written[c])
+                    for (int x = 0; x < width; ++x)
+                        row[4 * x + c] = 0.0f;
+        }
+        if (!written[3])
+            for (int x = 0; x < width; ++x)
+                row[4 * x + 3] = 1.0f;
     }
 }
 
-static
-void decodeChroma(Surface surface, const u8* src, const Layer& layer, const Chromaticities& chromaticities, int x0, int y0, int x1, int y1)
+// OpenEXR RgbaYca reconstruction filter (ImfRgbaYca.cpp). Only odd taps
+// contribute to a missing sample. Extend the first and last stored samples.
+template <typename T>
+static void interpolate(T* dst, const T* const taps[14])
 {
-    int blockWidth = x1 - x0;
-    //int blockHeight = y1 - y0;
-
-    size_t bytesPerScan = blockWidth * layer.bytes;
-
-    float32x3 yw = computeYW(chromaticities, 1.0f);
-
-    DataType datatype = DataType::NONE;
-
-    Channel luminance;
-    Channel red;
-    Channel blue;
-
-    for (const Channel& channel : layer.channels)
+    constexpr float weights[] = {
+        0.002128f, -0.007540f, 0.019597f, -0.043159f, 0.087929f, -0.186077f, 0.627123f
+    };
+    // Keep the first pair together to match the reference's float
+    // evaluation order before rounding each filter pass back to HALF.
+    float r = float(taps[0][0]) * weights[0] + float(taps[1][0]) * weights[1];
+    float b = float(taps[0][2]) * weights[0] + float(taps[1][2]) * weights[1];
+    for (int i = 2; i < 14; ++i)
     {
-        if (datatype != DataType::NONE && datatype != channel.datatype)
-        {
-            // all channels must have same datatype
-            return;
-        }
-
-        datatype = channel.datatype;
-
-        if (channel.component == Component::Y)
-        {
-            luminance = channel;
-        }
-
-        if (channel.component == Component::RY)
-        {
-            red = channel;
-        }
-
-        if (channel.component == Component::BY)
-        {
-            blue = channel;
-        }
+        const float k = weights[std::min(i, 13 - i)];
+        r += float(taps[i][0]) * k;
+        b += float(taps[i][2]) * k;
     }
-
-    if (datatype == DataType::HALF)
-    {
-        for (int y = y0; y < y1; y += 2)
-        {
-            float16* image0 = surface.address<float16>(0, y + 0);
-            float16* image1 = surface.address<float16>(0, y + 1);
-
-            float16 alpha(1.0f);
-
-            const u8* scan_y0 = src + blockWidth * (luminance.offset + 0);
-            const u8* scan_y1 = src + blockWidth * (luminance.offset + 2);
-            const u8* scan_r = src + blockWidth * red.offset;
-            const u8* scan_b = src + blockWidth * blue.offset;
-
-            for (int x = x0; x < x1; x += 2)
-            {
-                float r = uload16f(scan_r + x * 1);
-                float b = uload16f(scan_b + x * 1);
-                float s0 = uload16f(scan_y0 + x * 2 + 0);
-                float s1 = uload16f(scan_y0 + x * 2 + 2);
-                float s2 = uload16f(scan_y1 + x * 2 + 0);
-                float s3 = uload16f(scan_y1 + x * 2 + 2);
-
-                writeChromaRGBA(image0 + 0, yw, r, b, s0, alpha);
-                writeChromaRGBA(image0 + 4, yw, r, b, s1, alpha);
-                writeChromaRGBA(image1 + 0, yw, r, b, s2, alpha);
-                writeChromaRGBA(image1 + 4, yw, r, b, s3, alpha);
-
-                image0 += 8;
-                image1 += 8;
-            }
-
-            src += bytesPerScan;
-        }
-    }
-    else
-    {
-        // MANGO TODO
-    }
+    dst[0] = r;
+    dst[2] = b;
 }
 
-static
-void decodeRGB(Surface surface, const u8* src, const Layer& layer, int x0, int y0, int x1, int y1)
+template <typename T>
+static void reconstructChroma(const Surface& surface, float32x3 yw, bool subsampled)
 {
-    int blockWidth = x1 - x0;
-
-    size_t bytesPerScan = blockWidth * layer.bytes;
-
-    size_t ch_step [] = { 0, 0, 0, 0 };
-    int ch_offset [] = { 0, 0, 0, 0 };
-
-    DataType datatype = DataType::NONE;
-
-    for (const Channel& channel : layer.channels)
+    const int w = surface.width;
+    const int h = surface.height;
+    if (subsampled)
     {
-        if (datatype != DataType::NONE && datatype != channel.datatype)
+        const T* taps[14];
+        for (int y = 0; y < h; y += 2)
         {
-            // all channels must have same datatype
-            return;
+            T* row = surface.address<T>(0, y);
+            for (int x = 1; x < w; x += 2)
+            {
+                for (int i = 0; i < 14; ++i)
+                    taps[i] = row + 4 * std::clamp(x + 2 * i - 13, 0, w - 2);
+                interpolate(row + 4 * x, taps);
+            }
         }
-
-        datatype = channel.datatype;
-
-        if (channel.component == Component::R)
+        for (int y = 1; y < h; y += 2)
         {
-            ch_offset[0] = channel.offset;
-            ch_step[0] = channel.bytes;
-        }
-
-        if (channel.component == Component::G)
-        {
-            ch_offset[1] = channel.offset;
-            ch_step[1] = channel.bytes;
-        }
-
-        if (channel.component == Component::B)
-        {
-            ch_offset[2] = channel.offset;
-            ch_step[2] = channel.bytes;
-        }
-
-        if (channel.component == Component::A)
-        {
-            ch_offset[3] = channel.offset;
-            ch_step[3] = channel.bytes;
+            T* row = surface.address<T>(0, y);
+            for (int i = 0; i < 14; ++i)
+                taps[i] = surface.address<T>(0, std::clamp(y + 2 * i - 13, 0, h - 2));
+            for (int x = 0; x < w; ++x)
+            {
+                interpolate(row + 4 * x, taps);
+                for (auto& tap : taps)
+                    tap += 4;
+            }
         }
     }
 
-    if (datatype == DataType::HALF)
+    auto luminance = [yw](const T* p)
     {
-        float16 zeros [] = { 0.0f, 0.0f, 0.0f, 0.0f };
-        float16 ones [] = { 1.0f, 1.0f, 1.0f, 1.0f };
+        return float(p[0]) * yw.x + float(p[1]) * yw.y + float(p[2]) * yw.z;
+    };
 
-        const u8* ptr[4] =
+    // Keep the original saturations of three rows while correcting the
+    // middle row in place. Only diagonal neighbors influence the limit.
+    std::vector<float> rows(size_t(w) * 3);
+    float* prev = rows.data();
+    float* curr = prev + w;
+    float* next = curr + w;
+    // The row above the top edge has the first row's luminance, but its
+    // missing chroma is filtered at y = -1 before saturation is measured.
+    std::vector<T> top;
+    if (subsampled)
+    {
+        top.resize(4 * w);
+        const T* taps[14];
+        for (int i = 0; i < 14; ++i)
+            taps[i] = surface.address<T>(0, std::clamp(2 * i - 14, 0, h - 2));
+        for (int x = 0; x < w; ++x)
         {
-            reinterpret_cast<const u8*>(zeros),
-            reinterpret_cast<const u8*>(zeros),
-            reinterpret_cast<const u8*>(zeros),
-            reinterpret_cast<const u8*>(ones)
-        };
-
-        for (int y = y0; y < y1; ++y)
+            top[4 * x + 1] = surface.address<T>(x, 0)[1];
+            interpolate(top.data() + 4 * x, taps);
+            for (auto& tap : taps)
+                tap += 4;
+        }
+    }
+    for (int y = subsampled ? -1 : 0; y <= h; ++y)
+    {
+        if (y < h)
         {
-            float16* image = surface.address<float16>(x0, y);
-
-            for (int i = 0; i < 4; ++i)
+            T* p = y < 0 ? top.data() : surface.address<T>(0, y);
+            for (int x = 0; x < w; ++x, p += 4)
             {
-                if (ch_step[i])
+                const float l = p[1];
+                const float r = (float(p[0]) + 1) * l;
+                const float b = (float(p[2]) + 1) * l;
+                if (float(p[0]) != 0 || float(p[2]) != 0)
+                    p[1] = (l - r * yw.x - b * yw.z) / yw.y;
+                p[0] = r;
+                p[2] = b;
+                const float hi = std::max({float(p[0]), float(p[1]), float(p[2])});
+                const float lo = std::min({float(p[0]), float(p[1]), float(p[2])});
+                next[x] = hi > 0 ? 1 - lo / hi : 0;
+            }
+            if (!y && !subsampled)
+                std::copy_n(next, w, curr);
+        }
+        else
+        {
+            std::copy_n(subsampled ? prev : curr, w, next);
+        }
+
+        if (y > 0)
+        {
+            T* p = surface.address<T>(0, y - 1);
+            for (int x = 0; x < w; ++x, p += 4)
+            {
+                const int a = std::max(0, x - 1), b = std::min(w - 1, x + 1);
+                const float mean = (prev[a] + prev[b] + next[a] + next[b]) * 0.25f;
+                const float limit = std::min(1.0f, 1 - (1 - mean) * 0.25f);
+                if (curr[x] > limit)
                 {
-                    ptr[i] = src + blockWidth * ch_offset[i];
+                    const float factor = limit / curr[x];
+                    const float hi = std::max({float(p[0]), float(p[1]), float(p[2])});
+                    const float before = luminance(p);
+                    for (int i = 0; i < 3; ++i)
+                        p[i] = std::max(0.0f, hi - (hi - float(p[i])) * factor);
+                    const float after = luminance(p);
+                    if (after > 0)
+                        for (int i = 0; i < 3; ++i)
+                            p[i] = float(p[i]) * (before / after);
                 }
             }
-
-            int count = blockWidth;
-
-            while (count >= 4)
-            {
-                float32x4 r = convert<float32x4>(float16x4::uload(ptr[0]));
-                float32x4 g = convert<float32x4>(float16x4::uload(ptr[1]));
-                float32x4 b = convert<float32x4>(float16x4::uload(ptr[2]));
-                float32x4 a = convert<float32x4>(float16x4::uload(ptr[3]));
-
-                float32x4 color[4];
-                transpose(color, r, g, b, a);
-
-                float16x4::ustore(image +  0, convert<float16x4>(color[0]));
-                float16x4::ustore(image +  4, convert<float16x4>(color[1]));
-                float16x4::ustore(image +  8, convert<float16x4>(color[2]));
-                float16x4::ustore(image + 12, convert<float16x4>(color[3]));
-
-                ptr[0] += ch_step[0] * 4;
-                ptr[1] += ch_step[1] * 4;
-                ptr[2] += ch_step[2] * 4;
-                ptr[3] += ch_step[3] * 4;
-
-                image += 16;
-                count -= 4;
-            }
-
-            while (count-- > 0)
-            {
-                float32 r = uload16f(ptr[0]);
-                float32 g = uload16f(ptr[1]);
-                float32 b = uload16f(ptr[2]);
-                float32 a = uload16f(ptr[3]);
-
-                image[0] = r;
-                image[1] = g;
-                image[2] = b;
-                image[3] = a;
-
-                ptr[0] += ch_step[0];
-                ptr[1] += ch_step[1];
-                ptr[2] += ch_step[2];
-                ptr[3] += ch_step[3];
-
-                image += 4;
-            }
-
-            src += bytesPerScan;
         }
-    }
-    else if (datatype == DataType::FLOAT)
-    {
-        float32 zeros [] = { 0.0f, 0.0f, 0.0f, 0.0f };
-        float32 ones [] = { 1.0f, 1.0f, 1.0f, 1.0f };
-
-        const u8* ptr[4] =
-        {
-            reinterpret_cast<const u8*>(zeros),
-            reinterpret_cast<const u8*>(zeros),
-            reinterpret_cast<const u8*>(zeros),
-            reinterpret_cast<const u8*>(ones)
-        };
-
-        for (int y = y0; y < y1; ++y)
-        {
-            float16* image = surface.address<float16>(x0, y);
-
-            for (int i = 0; i < 4; ++i)
-            {
-                if (ch_step[i])
-                {
-                    ptr[i] = src + blockWidth * ch_offset[i];
-                }
-            }
-
-            int count = blockWidth;
-
-            while (count >= 4)
-            {
-                float32x4 r = float32x4::uload(ptr[0]);
-                float32x4 g = float32x4::uload(ptr[1]);
-                float32x4 b = float32x4::uload(ptr[2]);
-                float32x4 a = float32x4::uload(ptr[3]);
-
-                float32x4 color[4];
-                transpose(color, r, g, b, a);
-
-                float16x4::ustore(image +  0, convert<float16x4>(color[0]));
-                float16x4::ustore(image +  4, convert<float16x4>(color[1]));
-                float16x4::ustore(image +  8, convert<float16x4>(color[2]));
-                float16x4::ustore(image + 12, convert<float16x4>(color[3]));
-
-                ptr[0] += ch_step[0] * 4;
-                ptr[1] += ch_step[1] * 4;
-                ptr[2] += ch_step[2] * 4;
-                ptr[3] += ch_step[3] * 4;
-
-                image += 16;
-                count -= 4;
-            }
-
-            while (count-- > 0)
-            {
-                float32 r = uload32f(ptr[0]);
-                float32 g = uload32f(ptr[1]);
-                float32 b = uload32f(ptr[2]);
-                float32 a = uload32f(ptr[3]);
-
-                image[0] = r;
-                image[1] = g;
-                image[2] = b;
-                image[3] = a;
-
-                ptr[0] += ch_step[0];
-                ptr[1] += ch_step[1];
-                ptr[2] += ch_step[2];
-                ptr[3] += ch_step[3];
-
-                image += 4;
-            }
-
-            src += bytesPerScan;
-        }
+        std::swap(prev, curr);
+        std::swap(curr, next);
     }
 }
 
-void ContextEXR::decodeBlock(Surface surface, ConstMemory memory, int x0, int y0, int x1, int y1)
+bool ContextEXR::decodeBlock(const Surface& surface, const Layer& layer, ConstMemory memory,
+                             int x0, int y0, int x1, int y1)
 {
-    int blockWidth = x1 - x0;
-    int blockHeight = y1 - y0;
-    //printLine(Print::Debug, "decodeBlock: ({}, {}) {} x {}", x0, y0, blockWidth, blockHeight);
-
-    size_t bytesPerPixel = m_attributes.chlist.bytes;
-    size_t bytesPerScan = blockWidth * bytesPerPixel;
-
-    Buffer buffer(blockHeight * bytesPerScan);
-
-    const u8* src = nullptr;
-
-    u64 time0 = mango::Time::us();
-
-    switch (m_attributes.compression)
+    const int width = x1 - x0;
+    const int height = y1 - y0;
+    size_t bytes = 0;
+    for (const Channel& c : m_attributes.chlist.channels)
     {
-        case NO_COMPRESSION:
-            src = decompress_none(buffer, memory);
-            break;
-
-        case RLE_COMPRESSION:
-            src = decompress_rle(buffer, memory);
-            break;
-
-        case ZIPS_COMPRESSION:
-        case ZIP_COMPRESSION:
-            src = decompress_zip(buffer, memory);
-            break;
-
-        case PIZ_COMPRESSION:
-            src = decompress_piz(buffer, memory, blockWidth, blockHeight);
-            break;
-
-        case PXR24_COMPRESSION:
-            src = decompress_pxr24(buffer, memory, blockWidth, blockHeight, y0);
-            break;
-
-        case B44_COMPRESSION:
-            src = decompress_b44(buffer, memory, blockWidth, blockHeight, y0);
-            break;
-
-        case B44A_COMPRESSION:
-            src = decompress_b44(buffer, memory, blockWidth, blockHeight, y0);
-            break;
-
-        case DWAA_COMPRESSION:
-            src = decompress_dwaa(buffer, memory, blockWidth, blockHeight, y0);
-            break;
-
-        case DWAB_COMPRESSION:
-            src = decompress_dwab(buffer, memory, blockWidth, blockHeight, y0);
-            break;
-
-        default:
-            break;
+        const int rows = div_ceil(y1, c.ysamples) - div_ceil(y0, c.ysamples);
+        bytes += size_t(rows) * (width / c.xsamples) * c.bytes;
     }
+    if (!bytes || bytes > INT_MAX || !memory.size || memory.size > bytes)
+        return false;
 
+    // EXR stores a chunk verbatim when compression does not reduce its size.
+    Buffer buffer;
+    const u8* src = memory.address;
+    if (memory.size != bytes)
+    {
+        buffer.resize(bytes);
+        switch (m_attributes.compression)
+        {
+            case HTJ2K256_COMPRESSION:
+            case HTJ2K32_COMPRESSION:
+            case LJ2K_COMPRESSION:
+                src = decompress_ht(buffer, memory, width, height);
+                break;
+#if defined(MANGO_ENABLE_ZSTD)
+            case ZSTD_COMPRESSION:
+                src = decompress_zstd(buffer, memory, width, height, y0);
+                break;
+#endif
+            case RLE_COMPRESSION:
+                src = decompress_rle(buffer, memory);
+                break;
+            case ZIPS_COMPRESSION:
+            case ZIP_COMPRESSION:
+                src = decompress_zip(buffer, memory);
+                break;
+            case PIZ_COMPRESSION:
+                src = decompress_piz(buffer, memory, width, height);
+                break;
+            case PXR24_COMPRESSION:
+                src = decompress_pxr24(buffer, memory, width, height, y0);
+                break;
+            case B44_COMPRESSION:
+            case B44A_COMPRESSION:
+                src = decompress_b44(buffer, memory, width, height, y0);
+                break;
+            case DWAA_COMPRESSION:
+            case DWAB_COMPRESSION:
+                src = decompress_dwa(buffer, memory, width, height, y0);
+                break;
+            default:
+                return false;
+        }
+    }
     if (!src)
-    {
-        // decompression failed
-        return;
-    }
+        return false;
 
-    u64 time1 = mango::Time::us();
-
-    // select first layer
-    const Layer& layer = m_attributes.chlist.layers[0];
-
-    switch (layer.colortype)
-    {
-        case ColorType::LUMINANCE:
-            decodeLuminance(surface, src, layer, x0, y0, x1, y1);
-            break;
-
-        case ColorType::CHROMA:
-            decodeChroma(surface, src, layer, m_attributes.chromaticities, x0, y0, x1, y1);
-            break;
-
-        case ColorType::RGB:
-            decodeRGB(surface, src, layer, x0, y0, x1, y1);
-            break;
-
-        case ColorType::NONE:
-            break;
-    }
-
-    u64 time2 = mango::Time::us();
-
-    m_time_decompress += (time1 - time0);
-    m_time_blit += (time2 - time1);
+    if (surface.format.type == Format::FLOAT32)
+        unpackRows<float>(surface, src, m_attributes.chlist, layer, x0, y0, x1, y1);
+    else
+        unpackRows<float16>(surface, src, m_attributes.chlist, layer, x0, y0, x1, y1);
+    return true;
 }
 
-void ContextEXR::decodeImage(const ImageDecodeOptions& options)
+bool ContextEXR::decodeImage(const Surface& surface, const Layer& layer, int level, bool multithread)
 {
-    if (m_surface.image)
+    const auto& tiles = m_attributes.tiledesc;
+    const int dx = is_tiled ? int(tiles.xsize) : surface.width;
+    const int dy = is_tiled ? int(tiles.ysize) : m_scanLinesPerBlock;
+    const int nx = div_ceil(surface.width, dx);
+    const int ny = div_ceil(surface.height, dy);
+    const size_t count = size_t(nx) * ny;
+    const u8* base = m_memory.address;
+    const size_t total = m_memory.size;
+    size_t first = 0;
+    int w = m_header.width, h = m_header.height * std::max(1, m_header.faces);
+    for (int i = 0; i < level; ++i)
     {
-        // already decoded
-        return;
+        first += size_t(div_ceil(w, dx)) * div_ceil(h, dy);
+        w = nextLevel(w, tiles.mode & 0x10);
+        h = nextLevel(h, tiles.mode & 0x10);
     }
+    if (first + count > size_t(m_memory.end() - m_pointer) / 8)
+        return false;
 
-    int width = m_header.width;
-    int height = m_header.height * std::max(1, m_header.faces);
-    size_t stride = width * m_header.format.bytes();
-
-    m_image_buffer.resize(height * stride);
-    m_surface = Surface(width, height, m_header.format, stride, m_image_buffer.data());
-
-    if (m_attributes.lineOrder)
+    std::atomic<bool> failed = false;
+    ConcurrentQueue queue;
+    LittleEndianConstPointer offsets = m_pointer + first * 8;
+    const size_t headerSize = is_tiled ? 20 : 8;
+    for (size_t i = 0; i < count && !failed.load(); ++i)
     {
-        m_surface.image = m_surface.image + m_surface.stride * (m_surface.height - 1);
-        m_surface.stride = -m_surface.stride;
-    }
-
-    u64 time0 = mango::Time::us();
-
-    LittleEndianConstPointer p = m_pointer;
-
-    ConcurrentQueue q;
-
-    if (is_single_tile)
-    {
-        int xtiles = div_ceil(width, m_attributes.tiledesc.xsize);
-        int ytiles = div_ceil(height, m_attributes.tiledesc.ysize);
-        int ntiles = xtiles * ytiles;
-
-        printLine(Print::Debug, "Tiles: {} x {} ({})", xtiles, ytiles, ntiles);
-
-        const u8* base = m_memory.address;
-        const size_t total = m_memory.size;
-
-        for (int i = 0; i < ntiles; ++i)
+        const u64 offset = offsets.read64();
+        if (offset > total || total - offset < headerSize)
         {
-            // bounds-check the offset table entry itself
-            if (m_pointer + (size_t(i) + 1) * sizeof(u64) > base + total)
+            failed = true;
+            break;
+        }
+        LittleEndianConstPointer ptr = base + offset;
+        const int x = int(i % nx) * dx;
+        const int y = int(i / nx) * dy;
+        // The offset table is in coordinate order even for decreasing or
+        // random storage order. Check coordinates before scheduling writes.
+        if (is_tiled)
+        {
+            if (ptr.read32() != i % nx || ptr.read32() != i / nx ||
+                ptr.read32() != u32(level) || ptr.read32() != u32(level))
+            {
+                failed = true;
                 break;
-
-            u64 offset = p.read64();
-
-            // tile chunk header is 20 bytes (tilex, tiley, xlevel, ylevel, size)
-            if (offset > total || total - offset < 20)
-                continue;
-
-            LittleEndianConstPointer ptr = base + offset;
-
-            int tilex = ptr.read32();
-            int tiley = ptr.read32();
-            int xlevel = ptr.read32();
-            int ylevel = ptr.read32();
-            u32 size = ptr.read32();
-
-            // make sure the tile payload is within the file
-            if (size > total - offset - 20)
-                continue;
-
-            //printLine(Print::Debug, "  pos:({},{}) level:({},{}) size: {} bytes", tilex, tiley, xlevel, ylevel, size);
-            MANGO_UNREFERENCED(xlevel);
-            MANGO_UNREFERENCED(ylevel);
-
-            int tileWidth = m_attributes.tiledesc.xsize;
-            int tileHeight = m_attributes.tiledesc.ysize;
-
-            int x0 = tilex * tileWidth;
-            int y0 = tiley * tileHeight;
-            int x1 = std::min(width, x0 + tileWidth);
-            int y1 = std::min(height, y0 + tileHeight);
-
-            if (x0 < 0 || x1 > width || y0 < 0 || y1 > height)
-            {
-                // incorrect tile
-                return;
-            }
-
-            auto task = [=, this]
-            {
-                ConstMemory memory(ptr, size);
-                decodeBlock(m_surface, memory, x0, y0, x1, y1);
-            };
-
-            if (options.multithread)
-            {
-                q.enqueue(task);
-            }
-            else
-            {
-                task();
             }
         }
-    }
-    else
-    {
-        int nblocks = div_ceil(height, m_scanLinesPerBlock);
-
-        printLine(Print::Debug, "Blocks: {}", nblocks);
-
-        const u8* base = m_memory.address;
-        const size_t total = m_memory.size;
-
-        for (int i = 0; i < nblocks; ++i)
+        else if (ptr.read32() != u32(m_attributes.dataWindow.ymin) + u32(y))
         {
-            // bounds-check the offset table entry itself
-            if (m_pointer + (size_t(i) + 1) * sizeof(u64) > base + total)
-                break;
-
-            u64 offset = p.read64();
-
-            // chunk header is 8 bytes (ystart + size); make sure it fits
-            if (offset > total || total - offset < 8)
-                continue;
-
-            LittleEndianConstPointer ptr = base + offset;
-
-            int ystart = ptr.read32();
-            u32 size = ptr.read32();
-
-            // make sure the chunk payload is within the file
-            if (size > total - offset - 8)
-                continue;
-
-            int x0 = 0;
-            int y0 = ystart - m_attributes.dataWindow.ymin;
-            int x1 = width;
-            int y1 = std::min(height, y0 + m_scanLinesPerBlock);
-
-            if (y0 < 0 || y1 > height)
-            {
-                // incorrect block
-                return;
-            }
-
-            //printLine(Print::Debug, "  y:{}, size: {} bytes", y0, size);
-
-            auto task = [=, this]
-            {
-                ConstMemory memory(ptr, size);
-                decodeBlock(m_surface, memory, x0, y0, x1, y1);
-            };
-
-            if (options.multithread)
-            {
-                q.enqueue(task);
-            }
-            else
-            {
-                task();
-            }
+            failed = true;
+            break;
         }
+        const u32 size = ptr.read32();
+        if (size > total - offset - headerSize)
+        {
+            failed = true;
+            break;
+        }
+        const int x1 = x + std::min(dx, surface.width - x);
+        const int y1 = y + std::min(dy, surface.height - y);
+        auto task = [=, this, &surface, &failed, &layer]
+        {
+            if (!decodeBlock(surface, layer, ConstMemory(ptr, size), x, y, x1, y1))
+                failed = true;
+        };
+        if (multithread)
+            queue.enqueue(task);
+        else
+            task();
     }
-
-    q.wait();
-
-    u64 time1 = mango::Time::us();
-    m_time_decode += (time1 - time0);
-
-    report();
+    queue.wait();
+    return !failed;
 }
 
 ImageDecodeStatus ContextEXR::decode(const Surface& dest, const ImageDecodeOptions& options, int level, int depth, int face)
 {
-    MANGO_UNREFERENCED(level);
-    MANGO_UNREFERENCED(depth);
-
     ImageDecodeStatus status;
-
-    if (!m_pointer)
+    const int faces = std::max(1, m_header.faces);
+    if (!m_header || !dest.image || level < 0 || level >= std::max(1, m_header.levels) ||
+        face < 0 || face >= faces || depth != 0)
     {
-        status.setError("No data.");
+        status.setError("Invalid EXR header, level, depth or face.");
         return status;
     }
 
-    decodeImage(options);
-
+    const auto& layers = m_attributes.chlist.layers;
+    auto it = layers.begin();
+    if (!options.exr_layer.empty())
+        it = std::find_if(layers.begin(), layers.end(), [&](const Layer& l) { return l.name == options.exr_layer; });
+    if (it == layers.end())
+    {
+        status.setError("Unknown EXR layer: {}", options.exr_layer);
+        return status;
+    }
+    const Layer& layer = *it;
+    const bool roundUp = m_attributes.tiledesc.mode & 0x10;
     int width = m_header.width;
     int height = m_header.height;
+    for (int i = 0; i < level; ++i)
+    {
+        width = nextLevel(width, roundUp);
+        height = nextLevel(height, roundUp);
+    }
+    const auto& format = m_header.format;
+    const size_t stride = size_t(width) * format.bytes();
+    const bool direct = faces == 1 && dest.format == format && dest.width >= width && dest.height >= height &&
+                        (uintptr_t(dest.image) % (format.bytes() / 4)) == 0 &&
+                        dest.stride % (format.bytes() / 4) == 0;
+    Buffer temp;
+    Buffer& storage = faces == 1 ? temp : m_cube;
+    if (!direct)
+        storage.resize(stride * height * faces);
+    Surface surface = direct ? Surface(dest, 0, 0, width, height)
+                             : Surface(width, height * faces, format, stride, storage.data());
 
-    face = std::clamp(face, 0, std::max(1, m_header.faces) - 1);
-
-    // flip z-axis for cubemap faces
-    if (face == 4) face = 5;
-    else if (face == 5) face = 4;
-
-    dest.blit(0, 0, Surface(m_surface, 0, face * height, width, (face + 1) * height));
-
+    if (faces == 1 || m_cubeLevel != level || m_cubeLayer != &layer)
+    {
+        m_cubeLevel = -1;
+        if (!decodeImage(surface, layer, level, options.multithread))
+        {
+            status.setError("Invalid EXR chunk or decompression failure at level {}.", level);
+            return status;
+        }
+        if (layer.colortype == ColorType::CHROMA)
+        {
+            const float32x3 yw = computeYW(m_attributes.chromaticities);
+            const bool subsampled = std::any_of(layer.channels.begin(), layer.channels.end(),
+                [](const Channel& c) { return c.xsamples == 2; });
+            if (format.type == Format::FLOAT32)
+                reconstructChroma<float>(surface, yw, subsampled);
+            else
+                reconstructChroma<float16>(surface, yw, subsampled);
+        }
+        if (faces > 1)
+        {
+            m_cubeLevel = level;
+            m_cubeLayer = &layer;
+        }
+    }
+    if (!direct)
+    {
+        // Mango's cube convention exchanges the two Z faces.
+        if (face >= 4)
+            face = 9 - face;
+        dest.blit(0, 0, Surface(surface, 0, face * height, width, height));
+    }
+    status.direct = direct;
     return status;
 }
 
@@ -4317,11 +4231,18 @@ namespace
                     case B44A_COMPRESSION:  return "B44A";
                     case DWAA_COMPRESSION:  return "DWAA";
                     case DWAB_COMPRESSION:  return "DWAB";
+                    case HTJ2K256_COMPRESSION: return "HTJ2K256";
+                    case HTJ2K32_COMPRESSION:  return "HTJ2K32";
+                    case LJ2K_COMPRESSION:     return "LJ2K";
+                    case ZSTD_COMPRESSION:     return "ZSTD";
                     default:                return "unknown";
                 }
             };
 
-            const bool lossy = attr.compression == B44_COMPRESSION ||
+            const bool pxrFloat = attr.compression == PXR24_COMPRESSION &&
+                std::any_of(attr.chlist.channels.begin(), attr.chlist.channels.end(),
+                    [](const Channel& c) { return c.datatype == DataType::FLOAT; });
+            const bool lossy = pxrFloat || attr.compression == LJ2K_COMPRESSION || attr.compression == B44_COMPRESSION ||
                                attr.compression == B44A_COMPRESSION ||
                                attr.compression == DWAA_COMPRESSION ||
                                attr.compression == DWAB_COMPRESSION;
@@ -4329,37 +4250,18 @@ namespace
             report.lossless = lossy ? InspectTriState::No : InspectTriState::Yes;
             report.progressive = InspectTriState::No;
             report.encoding = compressionName(attr.compression);
-            report.tiling.tiled = m_context.is_single_tile ? InspectTriState::Yes : InspectTriState::No;
-            if (m_context.is_single_tile)
+            report.tiling.tiled = m_context.is_tiled ? InspectTriState::Yes : InspectTriState::No;
+            if (m_context.is_tiled)
             {
                 report.tiling.width = attr.tiledesc.xsize;
                 report.tiling.height = attr.tiledesc.ysize;
             }
 
-            report.bit_depth = 16;
-            for (const Channel& channel : attr.chlist.channels)
-            {
-                if (channel.datatype == DataType::HALF)
-                {
-                    report.bit_depth = 16;
-                    break;
-                }
-                if (channel.datatype == DataType::FLOAT)
-                {
-                    report.bit_depth = 32;
-                    break;
-                }
-            }
-
-            report.alpha = false;
-            for (const Channel& channel : attr.chlist.channels)
-            {
-                if (channel.name == "A" || channel.name == "alpha")
-                {
-                    report.alpha = true;
-                    break;
-                }
-            }
+            report.bit_depth = m_context.m_header.format.type == Format::FLOAT32 ? 32 : 16;
+            report.alpha = m_context.m_header.alpha;
+            report.mip_round_up = m_context.is_tiled && (attr.tiledesc.mode & 0x10);
+            for (const auto& layer : attr.chlist.layers)
+                report.layers.push_back(layer.name);
 
             if (report.encoding.empty() || report.encoding == "unknown")
                 report.encoding = "OpenEXR";

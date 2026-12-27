@@ -283,8 +283,68 @@ namespace
         return true;
     }
 
+    bool test_jpeg2000_decode()
+    {
+        if (!isImageDecoder(".jp2"))
+            return true;
+
+        // OpenJPH 0.33 lossless RGB ramps and an OpenJPEG classic control.
+        for (const char* name : { "8.jhc", "16.jph", "classic.jp2" })
+        {
+            const std::string filename(name);
+            filesystem::File file("data/jp2/" + filename);
+            ImageDecoder decoder(file, "");
+            auto h = decoder.header();
+            CHECK(h && h.width == 64 && h.height == 32);
+            const bool wide = filename == "16.jph";
+            auto info = decoder.inspect();
+            CHECK(info.bit_depth == (wide ? 16 : 8));
+            CHECK((info.encoding == "HTJ2K") == (filename != "classic.jp2"));
+            Bitmap image(h);
+            CHECK(decoder.decode(image));
+            for (int y = 0; y < h.height; ++y)
+            {
+                for (int x = 0; x < h.width; ++x)
+                {
+                    if (wide)
+                    {
+                        const u16* p = image.address<u16>(x, y);
+                        CHECK(p[0] == x * 513 && p[1] == y * 513 && p[2] == (x + y) * 513 && p[3] == 65535);
+                    }
+                    else
+                    {
+                        const u8* p = image.address(x, y);
+                        CHECK(p[0] == x && p[1] == y && p[2] == x + y && p[3] == 255);
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    bool test_jpeg2000_signatures()
+    {
+        u8 raw[] = { 0xff, 0x4f, 0xff, 0x51, 0, 47, 0, 0 };
+        CHECK(detectImageFormatExtension({raw, 7}).empty());
+        CHECK(detectImageFormatExtension({raw, sizeof(raw)}) == ".j2k");
+        raw[6] = 0xc2;
+        CHECK(detectImageFormatExtension({raw, sizeof(raw)}) == ".jhc");
+        u8 boxed[] = {
+            0, 0, 0, 12, 'j', 'P', ' ', ' ', 13, 10, 135, 10,
+            0, 0, 0, 20, 'f', 't', 'y', 'p', 'j', 'p', '2', ' '
+        };
+        CHECK(detectImageFormatExtension({boxed, sizeof(boxed)}) == ".jp2");
+        boxed[22] = 'h';
+        CHECK(detectImageFormatExtension({boxed, sizeof(boxed)}) == ".jph");
+        CHECK(formatDisplayName(".jhc") == "HTJ2K");
+        CHECK(formatDisplayName(".jph") == "HTJ2K");
+        return true;
+    }
+
     const Case cases[] =
     {
+        { "jpeg2000_decode", test_jpeg2000_decode },
+        { "jpeg2000_signatures", test_jpeg2000_signatures },
         { "dds_gli1", test_dds_gli1 },
         { "dds_rgb9e5", test_dds_rgb9e5 },
         { "ktx_luminance", test_ktx_luminance },

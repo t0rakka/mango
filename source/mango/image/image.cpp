@@ -2,6 +2,7 @@
     MANGO Multimedia Development Platform
     Copyright (C) 2012-2026 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
+#include <cstring>
 #include <map>
 #include <set>
 #include <vector>
@@ -67,6 +68,10 @@ namespace mango::image
             { { 0x4d, 0x4d, 0x00, 0x2b, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, 0x000f, ".tiff" },
         };
 
+        // Raw JPEG 2000 begins with SOC and SIZ. Rsiz bit 14 signals HTJ2K.
+        if (memory.size >= 8 && bigEndian::uload32(memory.address) == 0xff4fff51)
+            return (bigEndian::uload16(memory.address + 6) & 0x4000) ? ".jhc" : ".j2k";
+
         if (memory.size >= 16)
         {
             math::uint8x16 current = math::u8x16_uload(memory.address);
@@ -78,6 +83,10 @@ namespace mango::image
 
                 if (signature.mask == (mask & signature.mask))
                 {
+                    // JP2 and JPH share a signature. The file type box gives the major brand.
+                    if (memory.size >= 24 && std::strcmp(signature.name, ".jp2") == 0 &&
+                        std::memcmp(memory.address + 16, "ftypjph ", 8) == 0)
+                        return ".jph";
                     return signature.name;
                 }
             }

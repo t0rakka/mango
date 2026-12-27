@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.19)
 project(mango
-        VERSION 3.17.3
+        VERSION 3.18.0
         DESCRIPTION "C++ Graphics Library for the NÖRDS"
         LANGUAGES CXX C)
 
@@ -1400,6 +1400,16 @@ SOURCE_GROUP("source/import3d"      FILES ${IMPORT3D_SOURCES})
 
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/mango_libraries.cmake)
 
+if (IMAGE_FORMAT_EXR OR IMAGE_FORMAT_JP2)
+    add_subdirectory(${EXTERNAL_SOURCE_DIR}/openjph)
+    target_sources(mango-image PRIVATE $<TARGET_OBJECTS:mango-openjph>)
+    set_source_files_properties(
+        ${MANGO_SOURCE_DIR}/image/image_exr.cpp
+        ${MANGO_SOURCE_DIR}/image/image_jp2.cpp
+        PROPERTIES INCLUDE_DIRECTORIES "${EXTERNAL_SOURCE_DIR}/openjph/core/openjph"
+                   COMPILE_DEFINITIONS "ojph=mango_ojph;ojph_aligned_malloc=mango_ojph_aligned_malloc;ojph_aligned_free=mango_ojph_aligned_free")
+endif ()
+
 if (LIBRARY_LZMA)
     target_compile_definitions(mango-core PRIVATE "MANGO_ENABLE_LZMA")
 endif ()
@@ -1509,6 +1519,11 @@ message("    MANGO_INSTALL:            " ${MANGO_INSTALL})
 include(GNUInstallDirs)
 
 if (MANGO_INSTALL)
+
+    if (IMAGE_FORMAT_EXR OR IMAGE_FORMAT_JP2)
+        install(FILES ${EXTERNAL_SOURCE_DIR}/openjph/LICENSE
+            DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/mango/openjph)
+    endif ()
 
     # install mango headers
     install(

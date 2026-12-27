@@ -37,6 +37,10 @@ set(MANGO_TESTS
     jpeg_marker_test
 )
 
+if (IMAGE_FORMAT_EXR)
+    list(APPEND MANGO_TESTS exr_test)
+endif ()
+
 if (IMAGE_FORMAT_KTX2)
     list(APPEND MANGO_TESTS ktx2_memory_test)
 endif ()

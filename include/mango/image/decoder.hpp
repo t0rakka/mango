@@ -124,6 +124,10 @@ namespace mango::image
         // Other values select a Basis transcode target (BC7, ETC2, …) supported by the mask.
         // GPU transcode target. Encoder effort levels belong to ImageEncodeOptions.
         u32 compression = TextureCompression::NONE;
+
+        // OpenEXR color layer from inspect().layers. Empty selects the unnamed
+        // layer when present, otherwise the first available color layer.
+        std::string exr_layer;
     };
 
     struct ImageDecodeRect
