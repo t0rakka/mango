@@ -9,10 +9,9 @@
 #include <memory>
 #include <functional>
 #include <mutex>
-#include <mango/core/core.hpp>
-#include <mango/image/image.hpp>
+#include <mango/core/buffer.hpp>
+#include <mango/image/surface.hpp>
 #include <mango/image/jpeg.hpp>
-#include <mango/math/math.hpp>
 
 namespace mango::image::jpeg
 {

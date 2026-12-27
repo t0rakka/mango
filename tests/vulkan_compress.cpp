@@ -2,6 +2,7 @@
     MANGO Multimedia Development Platform
     Copyright (C) 2012-2026 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
+#include <mango/core/buffer.hpp>
 #include <mango/core/half.hpp>
 #include <mango/filesystem/filesystem.hpp>
 #include <mango/image/image.hpp>

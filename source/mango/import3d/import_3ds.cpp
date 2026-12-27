@@ -2,8 +2,14 @@
     MANGO Multimedia Development Platform
     Copyright (C) 2012-2024 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
+#include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <map>
-#include <mango/core/core.hpp>
+#include <unordered_map>
+#include <mango/core/exception.hpp>
+#include <mango/core/pointer.hpp>
+#include <mango/core/print.hpp>
 #include <mango/import3d/import_3ds.hpp>
 
 /*

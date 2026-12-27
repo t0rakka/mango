@@ -5,6 +5,10 @@
 #include <mango/core/library.hpp>
 #include <mango/core/exception.hpp>
 
+#if defined(MANGO_PLATFORM_WINDOWS)
+    #include <mango/core/string.hpp>
+#endif
+
 #if defined(MANGO_PLATFORM_UNIX)
     #include <dlfcn.h>
 #endif

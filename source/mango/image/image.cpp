@@ -5,9 +5,10 @@
 #include <map>
 #include <set>
 #include <vector>
+#include <mango/core/string.hpp>
 #include <mango/core/endian.hpp>
 #include <mango/core/system.hpp>
-#include <mango/math/math.hpp>
+#include <mango/math/vector.hpp>
 #include <mango/image/image.hpp>
 #include <mango/filesystem/filesystem.hpp>
 

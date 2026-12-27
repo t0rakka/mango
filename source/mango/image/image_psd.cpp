@@ -7,7 +7,7 @@
 #include <mango/core/buffer.hpp>
 #include <mango/core/compress.hpp>
 #include <mango/image/image.hpp>
-#include <mango/math/math.hpp>
+#include <mango/math/srgb.hpp>
 
 #if defined(MANGO_ENABLE_ZLIB)
     #include <zlib.h>

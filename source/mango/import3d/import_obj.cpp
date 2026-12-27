@@ -2,14 +2,16 @@
     MANGO Multimedia Development Platform
     Copyright (C) 2012-2024 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
-#include <charconv>
-#include <string_view>
-#include <map>
+#include <algorithm>
 #include <array>
 #include <cfloat>
-#include <mango/core/core.hpp>
+#include <cmath>
+#include <string_view>
+#include <unordered_map>
+#include <mango/core/print.hpp>
+#include <mango/core/string.hpp>
+#include <mango/core/timer.hpp>
 #include <mango/import3d/import_obj.hpp>
-#include "../../external/fast_float/fast_float.h"
 #include "../../external/earcut/earcut.hpp"
 
 /*
@@ -22,24 +24,6 @@ namespace
 {
     using namespace mango;
     using namespace mango::import3d;
-
-    // TU-local parsers: keep fast_float in this translation unit for speed/inlining.
-
-    static inline
-    float parseFloat(std::string_view s)
-    {
-        float value = 0.0f;
-        fast_float::from_chars(s.data(), s.data() + s.size(), value);
-        return value;
-    }
-
-    static inline
-    int parseInt(std::string_view s)
-    {
-        int value = 0;
-        std::from_chars(s.data(), s.data() + s.size(), value);
-        return value;
-    }
 
     static float polygonArea2D(const float* x, const float* y, size_t count)
     {

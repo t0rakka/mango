@@ -4,7 +4,7 @@
 */
 #pragma once
 
-#include <mango/image/image.hpp>
+#include <mango/image/surface.hpp>
 #include <mango/opengl/context.hpp>
 
 #ifdef MANGO_OPENGL_FRAMEBUFFER

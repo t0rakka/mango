@@ -11,7 +11,6 @@
 #include <mango/core/configure.hpp>
 #include <mango/core/thread.hpp>
 #include <mango/core/timer.hpp>
-#include <mango/core/string.hpp>
 #include <mango/core/stream.hpp>
 #include <mango/core/print.hpp>
 

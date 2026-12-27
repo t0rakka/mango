@@ -9,7 +9,11 @@
 #include <functional>
 #include <unordered_map>
 #include <variant>
-#include <mango/core/core.hpp>
+#include <mango/core/buffer.hpp>
+#include <mango/core/compress.hpp>
+#include <mango/core/exception.hpp>
+#include <mango/core/pointer.hpp>
+#include <mango/core/print.hpp>
 #include <mango/import3d/import_fbx.hpp>
 
 /*

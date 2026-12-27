@@ -7,13 +7,11 @@
 #include <map>
 #include <memory>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 #include <mango/core/configure.hpp>
 #include <mango/core/memory.hpp>
-#include <mango/filesystem/filesystem.hpp>
-#include <mango/math/math.hpp>
+#include <mango/filesystem/path.hpp>
 
 namespace mango::import3d::usd
 {

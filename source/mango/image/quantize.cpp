@@ -6,7 +6,7 @@
     Original NeuQuant implementation (C) 1994 Anthony Becker
     Based on Self Organizing Map (SOM) neural network algorithm by Kohonen
 */
-#include <mango/math/math.hpp>
+#include <mango/math/vector.hpp>
 #include <mango/image/quantize.hpp>
 #include <algorithm>
 

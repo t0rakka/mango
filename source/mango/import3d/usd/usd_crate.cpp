@@ -9,6 +9,7 @@
 
 #include <cstring>
 #include <limits>
+#include <unordered_map>
 
 #if defined(MANGO_IMPORT3D_LZ4)
     #include <lz4.h>

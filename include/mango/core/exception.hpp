@@ -8,7 +8,7 @@
 #include <string>
 #include <exception>
 #include <mango/core/configure.hpp>
-#include <mango/core/string.hpp>
+#include <mango/core/format.hpp>
 
 namespace mango
 {

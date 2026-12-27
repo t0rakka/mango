@@ -4,7 +4,7 @@
 */
 #pragma once
 
-#include <mango/image/image.hpp>
+#include <mango/image/surface.hpp>
 #include <mango/vulkan/vulkan.hpp>
 
 namespace mango::vulkan

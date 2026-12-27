@@ -6,7 +6,7 @@
 
 #include <cassert>
 #include <cmath>
-#include <mango/math/math.hpp>
+#include <mango/math/matrix.hpp>
 
 namespace mango::math
 {

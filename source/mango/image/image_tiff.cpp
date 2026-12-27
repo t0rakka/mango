@@ -6,7 +6,7 @@
 #include <mango/core/system.hpp>
 #include <mango/core/buffer.hpp>
 #include <mango/image/image.hpp>
-#include <mango/math/math.hpp>
+#include <mango/math/vector.hpp>
 #include <mango/core/compress.hpp>
 #include <mango/core/cpuinfo.hpp>
 #include <vector>

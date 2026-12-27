@@ -7,9 +7,10 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
-#include <map>
-#include <unordered_map>
-#include <mango/core/core.hpp>
+#include <mango/core/hash.hpp>
+#include <mango/core/hash_map.hpp>
+#include <mango/image/surface.hpp>
+#include <mango/math/spline.hpp>
 #include <mango/import3d/mesh.hpp>
 
 namespace
@@ -65,14 +66,7 @@ namespace
     {
         size_t operator () (const FrameKey& key) const
         {
-            u32 hash = 2166136261u;
-            const auto* bytes = reinterpret_cast<const u8*>(&key);
-            for (size_t i = 0; i < sizeof(key); ++i)
-            {
-                hash ^= bytes[i];
-                hash *= 16777619u;
-            }
-            return hash;
+            return size_t(xx3hash64(0, { reinterpret_cast<const u8*>(&key), sizeof(key) }));
         }
     };
 
@@ -150,7 +144,7 @@ namespace mango::import3d
 
         // Opposite UV orientations stay in separate bins so a mirrored shell
         // does not cancel the tangent. The later weld keeps those vertices apart.
-        std::unordered_map<FrameKey, FrameAccum, FrameHash> accumulated;
+        FlatHashMap<FrameKey, FrameAccum, FrameHash> accumulated;
         accumulated.reserve(triangles.size());
 
         for (const Triangle& triangle : triangles)
@@ -833,7 +827,9 @@ namespace mango::import3d
 
         for (int level = 0; level < subdivisions; ++level)
         {
-            std::map<std::pair<u32, u32>, u32> midpointCache;
+            // Each edge of this closed mesh belongs to two triangles.
+            FlatHashMap<u64, u32> midpointCache;
+            midpointCache.reserve(indices.size() / 2);
 
             auto midpoint = [&](u32 i0, u32 i1) -> u32
             {
@@ -842,18 +838,13 @@ namespace mango::import3d
                     std::swap(i0, i1);
                 }
 
-                const auto key = std::make_pair(i0, i1);
-                const auto it = midpointCache.find(key);
-                if (it != midpointCache.end())
+                const u64 key = (u64(i0) << 32) | i1;
+                const auto [it, inserted] = midpointCache.try_emplace(key, u32(positions.size()));
+                if (inserted)
                 {
-                    return it->second;
+                    positions.push_back(normalize(positions[i0] + positions[i1]) * r);
                 }
-
-                const float32x3 mid = normalize(positions[i0] + positions[i1]) * r;
-                const u32 index = u32(positions.size());
-                positions.push_back(mid);
-                midpointCache.emplace(key, index);
-                return index;
+                return it->second;
             };
 
             std::vector<u32> next;

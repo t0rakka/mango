@@ -10,7 +10,7 @@
 #include <mango/core/system.hpp>
 #include <mango/core/buffer.hpp>
 #include <mango/core/compress.hpp>
-#include <mango/math/math.hpp>
+#include <mango/math/matrix.hpp>
 #include <mango/image/image.hpp>
 
 namespace

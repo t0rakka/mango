@@ -4,6 +4,7 @@
 */
 #include "usd_layer.hpp"
 
+#include <mango/core/string.hpp>
 #include <mango/core/exception.hpp>
 #include <mango/core/print.hpp>
 #include <mango/import3d/mesh.hpp>

@@ -162,8 +162,24 @@ namespace
         return true;
     }
 
+    bool test_parse_float()
+    {
+        CHECK(parseFloat("12.5px") == 12.5f);
+        CHECK(parseFloat("invalid") == 0.0f);
+        CHECK(parseFloat({}) == 0.0f);
+
+        float value = 0.0f;
+        CHECK(tryParseFloat("-1.25e2", value) && value == -125.0f);
+        CHECK(tryParseFloat(".5", value) && value == 0.5f);
+        CHECK(!tryParseFloat("12.5px", value));
+        CHECK(!tryParseFloat("1e1000", value));
+        CHECK(!tryParseFloat({}, value));
+        return true;
+    }
+
     const Case g_cases [] =
     {
+        { "float parsing",             test_parse_float },
         { "is_utf8 valid",              test_is_utf8_valid },
         { "is_utf8 invalid",            test_is_utf8_invalid },
         { "utf32 roundtrip",            test_utf32_roundtrip },

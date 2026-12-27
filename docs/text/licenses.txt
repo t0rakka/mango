@@ -1,5 +1,20 @@
 
 ------------------------------------------------------------------------------------
+fast_float 9.0.0
+------------------------------------------------------------------------------------
+
+https://github.com/fastfloat/fast_float
+MIT License. See include/mango/core/external/fast_float/LICENSE-MIT.
+
+------------------------------------------------------------------------------------
+Greg's Template Library (GTL)
+------------------------------------------------------------------------------------
+
+https://github.com/greg7mdp/gtl
+Apache License 2.0 and Boost Software License 1.0 (parts of phmap_utils.hpp).
+See LICENSE and LICENSE_1_0.txt in include/mango/core/external/gtl.
+
+------------------------------------------------------------------------------------
 concurrentqueue
 ------------------------------------------------------------------------------------
 

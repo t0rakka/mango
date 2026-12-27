@@ -11,7 +11,9 @@
 #include <thread>
 #include <mango/core/endian.hpp>
 #include <mango/core/cpuinfo.hpp>
+#include <mango/core/print.hpp>
 #include <mango/core/thread.hpp>
+#include <mango/core/timer.hpp>
 #include "jpeg.hpp"
 
 namespace mango::image::jpeg

@@ -1,24 +1,15 @@
 /*
     MANGO Multimedia Development Platform
-    Copyright (C) 2012-2025 Twilight Finland 3D Oy Ltd. All rights reserved.
+    Copyright (C) 2012-2026 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
 #pragma once
 
 #include <string>
 #include <string_view>
 #include <vector>
-#include <cstdarg>
+#include <system_error>
 #include <mango/core/configure.hpp>
-
-#ifdef _MSC_VER
-    // Respect a consumer that configured fmt (or included it) first.
-    #ifndef FMT_UNICODE
-        #define FMT_UNICODE 0
-    #endif
-    #pragma warning(disable : 5045)
-#endif
-#include <fmt/format.h>
-#include <fmt/color.h>
+#include <mango/core/external/fast_float/fast_float.h>
 
 namespace mango
 {
@@ -55,10 +46,27 @@ namespace mango
     std::vector<std::string_view> split(std::string_view s, std::string_view delimiter) noexcept;
     const u8* memchr(const u8* p, u8 value, size_t count) noexcept;
     size_t stringLength(const char* s, size_t maxlen) noexcept;
-    float parseFloat(std::string_view str) noexcept;
     int parseInt(std::string_view str) noexcept;
     bool tryParseInt(std::string_view str, int& value) noexcept;
-    bool tryParseFloat(std::string_view str, float& value) noexcept;
     bool parseSize2D(std::string_view str, int& width, int& height) noexcept;
+
+    // Accept a numeric prefix. Use tryParseFloat to require the entire token.
+    inline float parseFloat(std::string_view str) noexcept
+    {
+        float value = 0.0f;
+        fast_float::from_chars(str.data(), str.data() + str.size(), value);
+        return value;
+    }
+
+    inline bool tryParseFloat(std::string_view str, float& value) noexcept
+    {
+        if (str.empty())
+        {
+            return false;
+        }
+
+        const auto result = fast_float::from_chars(str.data(), str.data() + str.size(), value);
+        return result.ec == std::errc() && result.ptr == str.data() + str.size();
+    }
 
 } // namespace mango

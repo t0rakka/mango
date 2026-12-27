@@ -3,9 +3,17 @@
     Copyright (C) 2012-2026 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
 #include <cstring>
-#include <mango/core/core.hpp>
-#include <mango/image/image.hpp>
-#include <mango/math/math.hpp>
+#include <mango/core/adler32.hpp>
+#include <mango/core/buffer.hpp>
+#include <mango/core/compress.hpp>
+#include <mango/core/cpuinfo.hpp>
+#include <mango/core/crc32.hpp>
+#include <mango/core/pointer.hpp>
+#include <mango/core/string.hpp>
+#include <mango/core/system.hpp>
+#include <mango/image/inspect.hpp>
+#include <mango/image/surface.hpp>
+#include <mango/math/vector.hpp>
 
 #if defined(MANGO_ENABLE_ZLIB)
     #include <zlib.h>

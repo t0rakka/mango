@@ -4,7 +4,8 @@
 */
 #include <atomic>
 
-#include <mango/core/core.hpp>
+#include <mango/core/print.hpp>
+#include <mango/core/thread.hpp>
 #include <mango/image/compression.hpp>
 #include <mango/image/surface.hpp>
 #include <mango/image/color.hpp>

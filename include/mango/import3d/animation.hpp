@@ -8,7 +8,7 @@
 #include <string>
 #include <optional>
 #include <mango/core/configure.hpp>
-#include <mango/math/math.hpp>
+#include <mango/math/matrix.hpp>
 
 namespace mango::import3d
 {

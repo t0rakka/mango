@@ -28,6 +28,7 @@ set(MANGO_TESTS
     core_aligned
     core_compress
     core_half
+    core_hash_map
     core_string
     core_checksum
     core_commandline

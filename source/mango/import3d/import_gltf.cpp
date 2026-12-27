@@ -2,7 +2,8 @@
     MANGO Multimedia Development Platform
     Copyright (C) 2012-2026 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
-#include <mango/core/core.hpp>
+#include <mango/core/print.hpp>
+#include <mango/core/timer.hpp>
 #include <mango/import3d/import_gltf.hpp>
 #include <mango/math/quaternion.hpp>
 

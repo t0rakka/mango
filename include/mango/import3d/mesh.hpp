@@ -9,14 +9,16 @@
 #include <string_view>
 #include <optional>
 #include <memory>
-#include <algorithm>
 #include <utility>
-#include <unordered_map>
-#include <mango/core/buffer.hpp>
-#include <mango/math/math.hpp>
-#include <mango/image/image.hpp>
-#include <mango/filesystem/filesystem.hpp>
+#include <mango/core/memory.hpp>
+#include <mango/filesystem/file.hpp>
+#include <mango/math/geometry.hpp>
 #include <mango/import3d/animation.hpp>
+
+namespace mango::image
+{
+    class Bitmap;
+}
 
 namespace mango::import3d
 {

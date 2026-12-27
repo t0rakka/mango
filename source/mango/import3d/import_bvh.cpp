@@ -5,7 +5,9 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
-#include <mango/core/core.hpp>
+#include <mango/core/exception.hpp>
+#include <mango/core/print.hpp>
+#include <mango/core/timer.hpp>
 #include <mango/math/quaternion.hpp>
 #include <mango/import3d/import_bvh.hpp>
 

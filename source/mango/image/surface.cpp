@@ -7,7 +7,7 @@
 #include <mango/core/system.hpp>
 #include <mango/core/cpuinfo.hpp>
 #include <mango/core/endian.hpp>
-#include <mango/math/math.hpp>
+#include <mango/math/srgb.hpp>
 #include <mango/image/image.hpp>
 
 namespace

@@ -2,12 +2,14 @@
     MANGO Multimedia Development Platform
     Copyright (C) 2012-2026 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <vector>
-#include <mango/core/core.hpp>
-#include <mango/image/image.hpp>
+#include <mango/core/buffer.hpp>
+#include <mango/image/inspect.hpp>
+#include <mango/image/surface.hpp>
 
 #ifndef __ANSI__
 #define __ANSI__

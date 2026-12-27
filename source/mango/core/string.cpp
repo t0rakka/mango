@@ -8,9 +8,25 @@
 #include <locale>
 #include <cstring>
 #include <charconv>
+#include <string_view>
+#include <mango/core/configure.hpp>
+
+// Retain the former shared-library entry points for already linked clients.
+#if defined(MANGO_SHARED)
+namespace mango
+{
+#if defined(_WIN32)
+    MANGO_API inline float parseFloat(std::string_view) noexcept;
+    MANGO_API inline bool tryParseFloat(std::string_view, float&) noexcept;
+#elif defined(__GNUC__)
+    [[gnu::used]] inline float parseFloat(std::string_view) noexcept;
+    [[gnu::used]] inline bool tryParseFloat(std::string_view, float&) noexcept;
+#endif
+}
+#endif
+
 #include <mango/core/string.hpp>
 #include <mango/core/bits.hpp>
-#include "../../external/fast_float/fast_float.h"
 
 namespace
 {
@@ -732,13 +748,6 @@ namespace mango
         return p1 ? p1 - p0 : maxlen;
     }
 
-    float parseFloat(std::string_view s) noexcept
-    {
-        float value = 0.0f;
-        fast_float::from_chars(s.data(), s.data() + s.size(), value);
-        return value;
-    }
-
     int parseInt(std::string_view str) noexcept
     {
         int value = 0;
@@ -754,17 +763,6 @@ namespace mango
         }
 
         const auto result = std::from_chars(str.data(), str.data() + str.size(), value);
-        return result.ec == std::errc() && result.ptr == str.data() + str.size();
-    }
-
-    bool tryParseFloat(std::string_view str, float& value) noexcept
-    {
-        if (str.empty())
-        {
-            return false;
-        }
-
-        const auto result = fast_float::from_chars(str.data(), str.data() + str.size(), value);
         return result.ec == std::errc() && result.ptr == str.data() + str.size();
     }
 

@@ -787,8 +787,10 @@ set(CORE_HEADERS
     ${MANGO_INCLUDE_DIR}/core/crc32.hpp
     ${MANGO_INCLUDE_DIR}/core/endian.hpp
     ${MANGO_INCLUDE_DIR}/core/exception.hpp
+    ${MANGO_INCLUDE_DIR}/core/format.hpp
     ${MANGO_INCLUDE_DIR}/core/half.hpp
     ${MANGO_INCLUDE_DIR}/core/hash.hpp
+    ${MANGO_INCLUDE_DIR}/core/hash_map.hpp
     ${MANGO_INCLUDE_DIR}/core/library.hpp
     ${MANGO_INCLUDE_DIR}/core/memory.hpp
     ${MANGO_INCLUDE_DIR}/core/pointer.hpp
@@ -1514,6 +1516,14 @@ if (MANGO_INSTALL)
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
         FILES_MATCHING PATTERN "*.h*"
     )
+
+    install(FILES ${MANGO_INCLUDE_DIR}/core/external/fast_float/LICENSE-MIT
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/mango/core/external/fast_float)
+
+    install(FILES
+        ${MANGO_INCLUDE_DIR}/core/external/gtl/LICENSE
+        ${MANGO_INCLUDE_DIR}/core/external/gtl/LICENSE_1_0.txt
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/mango/core/external/gtl)
 
     set(MANGO_INSTALL_BINDIR "$<IF:$<CONFIG:Debug>,debug/${CMAKE_INSTALL_BINDIR},${CMAKE_INSTALL_BINDIR}>")
     set(MANGO_INSTALL_LIBDIR "$<IF:$<CONFIG:Debug>,debug/${CMAKE_INSTALL_LIBDIR},${CMAKE_INSTALL_LIBDIR}>")

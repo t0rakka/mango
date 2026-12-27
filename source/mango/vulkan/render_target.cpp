@@ -2,7 +2,7 @@
     MANGO Multimedia Development Platform
     Copyright (C) 2012-2026 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
-#include <mango/math/math.hpp>
+#include <mango/math/vector.hpp>
 #include <mango/vulkan/vulkan.hpp>
 #include <mango/vulkan/render_target.hpp>
 

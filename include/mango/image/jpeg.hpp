@@ -7,9 +7,8 @@
 #include <memory>
 #include <string>
 #include <vector>
-#include <mango/core/core.hpp>
+#include <mango/core/memory.hpp>
 #include <mango/image/decoder.hpp>
-#include <mango/image/surface.hpp>
 
 namespace mango::image::jpeg
 {

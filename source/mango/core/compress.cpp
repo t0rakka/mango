@@ -14,7 +14,6 @@
 #include <mango/core/bits.hpp>
 #include <mango/core/endian.hpp>
 #include <mango/core/pointer.hpp>
-#include <mango/math/math.hpp>
 
 #include <mango/core/adler32.hpp>
 
@@ -396,7 +395,7 @@ namespace zstd
 
     static int compressionLevel(int level)
     {
-        return math::clamp(level, 0, ZSTD_maxCLevel());
+        return std::clamp(level, 0, ZSTD_maxCLevel());
     }
 
     static void encode(Output& out, ConstMemory source, int level)
@@ -628,7 +627,7 @@ namespace bzip2
     {
         Buffer scratch(out.commit ? 128 * 1024 : 0);
         bz_stream stream {};
-        if (BZ2_bzCompressInit(&stream, math::clamp(level, 1, 9), 0, 30) != BZ_OK)
+        if (BZ2_bzCompressInit(&stream, std::clamp(level, 1, 9), 0, 30) != BZ_OK)
         {
             out.status.setError("[bzip2] encoder initialization failed");
             return;
@@ -751,7 +750,7 @@ namespace zlib
     {
         Buffer scratch(out.commit ? 128 * 1024 : 0);
         z_stream stream {};
-        if (deflateInit(&stream, math::clamp(level, 0, 9)) != Z_OK)
+        if (deflateInit(&stream, std::clamp(level, 0, 9)) != Z_OK)
         {
             out.status.setError("[zlib] encoder initialization failed");
             return;
@@ -908,7 +907,7 @@ namespace lzma
 
     static void configure(CLzmaEncProps& props, int level, size_t size)
     {
-        props.level = math::clamp(level, 0, 9);
+        props.level = std::clamp(level, 0, 9);
         props.reduceSize = size;
         LzmaEncProps_Normalize(&props);
         props.dictSize = std::min<UInt32>(props.dictSize, 64u << 20);
@@ -1181,7 +1180,7 @@ namespace ppmd8
 
     static void encode(Output& out, ConstMemory source, int level)
     {
-        const u16 order = u16(math::clamp(level, 2, 16));
+        const u16 order = u16(std::clamp(level, 2, 16));
         const u16 memory = (order - 1) * 8;
         const u16 header = ((memory - 1) << 4) | (order - 1);
         const u8 bytes[] = {u8(header), u8(header >> 8)};
@@ -1382,7 +1381,7 @@ namespace deflate
 
     CompressionStatus compress(Memory dest, ConstMemory source, int level)
     {
-        level = math::clamp(level, 0, 12);
+        level = std::clamp(level, 0, 12);
 
         libdeflate_compressor* compressor = libdeflate_alloc_compressor(level);
         size_t bytes_out = libdeflate_deflate_compress(compressor, source, source.size, dest, dest.size);
@@ -1462,7 +1461,7 @@ namespace deflate_zlib
 
     CompressionStatus compress(Memory dest, ConstMemory source, int level)
     {
-        level = math::clamp(level, 0, 12);
+        level = std::clamp(level, 0, 12);
 
         libdeflate_compressor* compressor = libdeflate_alloc_compressor(level);
         size_t bytes_out = libdeflate_zlib_compress(compressor, source, source.size, dest, dest.size);
@@ -1618,7 +1617,7 @@ namespace deflate_gzip
 
     CompressionStatus compress(Memory dest, ConstMemory source, int level)
     {
-        level = math::clamp(level, 0, 12);
+        level = std::clamp(level, 0, 12);
 
         libdeflate_compressor* compressor = libdeflate_alloc_compressor(level);
         size_t bytes_out = libdeflate_gzip_compress(compressor, source, source.size, dest, dest.size);

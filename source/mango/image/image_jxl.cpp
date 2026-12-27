@@ -2,8 +2,10 @@
     MANGO Multimedia Development Platform
     Copyright (C) 2012-2024 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
-#include <mango/core/core.hpp>
-#include <mango/image/image.hpp>
+#include <algorithm>
+#include <mango/core/buffer.hpp>
+#include <mango/image/inspect.hpp>
+#include <mango/image/surface.hpp>
 
 #include "jxl/decode.h"
 #include "jxl/decode_cxx.h"

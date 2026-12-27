@@ -3,8 +3,9 @@
     Copyright (C) 2012-2026 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
 #include <map>
-#include <mango/core/core.hpp>
-#include <mango/image/image.hpp>
+#include <mango/core/thread.hpp>
+#include <mango/image/compression.hpp>
+#include <mango/image/surface.hpp>
 
 namespace mango::image
 {

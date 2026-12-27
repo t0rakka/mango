@@ -2,8 +2,9 @@
     MANGO Multimedia Development Platform
     Copyright (C) 2012-2025 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
-#include <mango/core/core.hpp>
-#include <mango/image/image.hpp>
+#include <mango/core/memory.hpp>
+#include <mango/image/inspect.hpp>
+#include <mango/image/surface.hpp>
 
 // Camera RAW decoder backed by LibRaw (https://www.libraw.org/).
 //
