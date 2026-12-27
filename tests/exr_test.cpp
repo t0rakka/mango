@@ -123,6 +123,13 @@ namespace
             filesystem::File file("data/exr/" + mode + ".exr");
             ImageDecoder decoder(file, ".exr");
             auto h = decoder.header();
+#if !defined(IMAGE_FORMAT_HTJ2K)
+            if (mode != "zstd")
+            {
+                CORE_CHECK(!h);
+                continue;
+            }
+#endif
 #if !defined(MANGO_ENABLE_ZSTD)
             if (mode == "zstd")
             {

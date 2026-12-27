@@ -285,6 +285,13 @@ namespace
 
     bool test_jpeg2000_decode()
     {
+#if defined(IMAGE_FORMAT_HTJ2K)
+        const bool ht = isImageDecoder(".jp2");
+#else
+        const bool ht = false;
+#endif
+        CHECK(isImageDecoder(".jhc") == ht);
+        CHECK(isImageDecoder(".jph") == ht);
         if (!isImageDecoder(".jp2"))
             return true;
 
@@ -295,6 +302,12 @@ namespace
             filesystem::File file("data/jp2/" + filename);
             ImageDecoder decoder(file, "");
             auto h = decoder.header();
+            if (!ht && filename != "classic.jp2")
+            {
+                CHECK(!h);
+                CHECK(!ImageDecoder(file, ".jp2").header());
+                continue;
+            }
             CHECK(h && h.width == 64 && h.height == 32);
             const bool wide = filename == "16.jph";
             auto info = decoder.inspect();

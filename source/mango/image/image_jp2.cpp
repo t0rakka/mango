@@ -10,7 +10,10 @@
 #include <mango/image/surface.hpp>
 
 #include <openjpeg.h>
+
+#if defined(IMAGE_FORMAT_HTJ2K)
 #include "htj2k.hpp"
+#endif
 
 namespace
 {
@@ -1116,6 +1119,7 @@ namespace
         }
     };
 
+#if defined(IMAGE_FORMAT_HTJ2K)
     // Keep JP2 palette, ICC, channel mapping and YCbCr handling with OpenJPEG.
     // OpenJPH consumes raw codestreams, so unwrap only simple RGB/gray JPH.
     static bool nextBox(ConstMemory& data, u32& type, ConstMemory& payload)
@@ -1302,8 +1306,11 @@ namespace
         }
     };
 
+#endif
+
     ImageDecodeInterface* createInterface(ConstMemory memory)
     {
+#if defined(IMAGE_FORMAT_HTJ2K)
         const auto stream = htCodestream(memory);
         if (stream.size)
         {
@@ -1318,6 +1325,7 @@ namespace
                 // OpenJPEG can handle some layouts unsupported by OpenJPH.
             }
         }
+#endif
         return new Interface(memory);
     }
 
@@ -1453,8 +1461,10 @@ namespace mango::image
         registerImageDecoder(createInterface, ".j2k");
         registerImageDecoder(createInterface, ".j2c");
         registerImageDecoder(createInterface, ".jpc");
+#if defined(IMAGE_FORMAT_HTJ2K)
         registerImageDecoder(createInterface, ".jph");
         registerImageDecoder(createInterface, ".jhc");
+#endif
 
         registerImageEncoder(imageEncode, ".jp2",
             ImageEncoderCapability::ALPHA |

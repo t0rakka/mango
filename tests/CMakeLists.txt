@@ -98,6 +98,13 @@ foreach(test IN LISTS MANGO_TESTS)
     set_tests_properties(${test} PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()
 
+if (IMAGE_FORMAT_HTJ2K)
+    target_compile_definitions(image_inspect_test PRIVATE IMAGE_FORMAT_HTJ2K)
+    if (TARGET exr_test)
+        target_compile_definitions(exr_test PRIVATE IMAGE_FORMAT_HTJ2K)
+    endif ()
+endif ()
+
 if (WIN32 AND BUILD_SHARED_LIBS)
     set(_mango_test_path_dirs "${CMAKE_CURRENT_BINARY_DIR}")
     if (VCPKG_INSTALLED_DIR AND VCPKG_TARGET_TRIPLET)

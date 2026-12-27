@@ -8,7 +8,6 @@
 #include <cctype>
 #include <climits>
 #include <cfloat>
-#include "htj2k.hpp"
 #include <cmath>
 #include <cstring>
 #include <vector>
@@ -18,6 +17,10 @@
 #include <mango/core/compress.hpp>
 #include <mango/math/matrix.hpp>
 #include <mango/image/image.hpp>
+
+#if defined(IMAGE_FORMAT_HTJ2K)
+#include "htj2k.hpp"
+#endif
 
 namespace
 {
@@ -2009,6 +2012,16 @@ ContextEXR::ContextEXR(ConstMemory memory)
 
     switch (m_attributes.compression)
     {
+        case HTJ2K32_COMPRESSION:
+        case HTJ2K256_COMPRESSION:
+        case LJ2K_COMPRESSION:
+#if defined(IMAGE_FORMAT_HTJ2K)
+            m_scanLinesPerBlock = m_attributes.compression == HTJ2K32_COMPRESSION ? 32 : 256;
+            break;
+#else
+            m_header.setError("EXR HTJ2K/LJ2K support is disabled.");
+            return;
+#endif
         case ZSTD_COMPRESSION:
 #if !defined(MANGO_ENABLE_ZSTD)
             m_header.setError("EXR ZSTD support is disabled.");
@@ -2028,13 +2041,10 @@ ContextEXR::ContextEXR(ConstMemory memory)
         case PIZ_COMPRESSION:
         case B44_COMPRESSION:
         case B44A_COMPRESSION:
-        case HTJ2K32_COMPRESSION:
         case DWAA_COMPRESSION:
             m_scanLinesPerBlock = 32;
             break;
 
-        case HTJ2K256_COMPRESSION:
-        case LJ2K_COMPRESSION:
         case DWAB_COMPRESSION:
             m_scanLinesPerBlock = 256;
             break;
@@ -2126,6 +2136,7 @@ ContextEXR::~ContextEXR()
 {
 }
 
+#if defined(IMAGE_FORMAT_HTJ2K)
 // EXR's HT and HL prefixes carry the codestream-to-file channel permutation.
 // The wavelet codec operates on sample bit patterns, including signed HALF
 // and FLOAT data. Do not normalize these samples as standalone JPEG 2000.
@@ -2261,6 +2272,8 @@ catch (const std::exception&)
 {
     return nullptr;
 }
+
+#endif
 
 #if defined(MANGO_ENABLE_ZSTD)
 const u8* ContextEXR::decompress_zstd(Memory dest, ConstMemory source, int width, int height, int y0)
@@ -3980,11 +3993,13 @@ bool ContextEXR::decodeBlock(const Surface& surface, const Layer& layer, ConstMe
         buffer.resize(bytes);
         switch (m_attributes.compression)
         {
+#if defined(IMAGE_FORMAT_HTJ2K)
             case HTJ2K256_COMPRESSION:
             case HTJ2K32_COMPRESSION:
             case LJ2K_COMPRESSION:
                 src = decompress_ht(buffer, memory, width, height);
                 break;
+#endif
 #if defined(MANGO_ENABLE_ZSTD)
             case ZSTD_COMPRESSION:
                 src = decompress_zstd(buffer, memory, width, height, y0);
