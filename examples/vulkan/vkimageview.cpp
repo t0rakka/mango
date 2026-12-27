@@ -577,7 +577,17 @@ protected:
         m_allocator->invalidate(buffer.allocation, 0, bytes);
 
         filesystem::File file(filename);
-        image::Bitmap reference(file, image::Format(32, image::Format::UNORM, image::Format::RGBA, 8, 8, 8, 8));
+        image::ImageDecoder decoder(file, filename);
+        const auto header = decoder.header();
+        image::Bitmap reference(int(info.width), int(info.height),
+            image::Format(32, image::Format::UNORM, image::Format::RGBA, 8, 8, 8, 8));
+        if (!decoder.decode(reference) || (result.report.icc_applied &&
+            !image::transformToSRGB(reference, decoder.icc(), header.premultiplied || header.format.isPreMultiplied())))
+        {
+            m_allocator->destroyBuffer(buffer);
+            printLine("  verify    : CPU reference unavailable");
+            return;
+        }
 
         const u8* gpu = static_cast<const u8*>(buffer.mapped);
         int maxdiff = 0;

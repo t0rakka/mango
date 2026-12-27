@@ -328,6 +328,10 @@ namespace mango::image
     // ColorManager
     // ------------------------------------------------------------------
 
+    // Opt-in conversion of decoded RGBA8/16, half or float pixels. Returns
+    // false without modifying the surface if the profile cannot be applied.
+    bool transformToSRGB(const Surface& target, ConstMemory icc, bool associated = false);
+
     class ColorProfile : public NonCopyable
     {
     protected:

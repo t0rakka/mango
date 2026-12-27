@@ -2,6 +2,9 @@
     MANGO Multimedia Development Platform
     Copyright (C) 2012-2026 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
+#include "icc.hpp"
+#include <cstring>
+#include <vector>
 #include <cmath>
 #include <mango/core/exception.hpp>
 #include <mango/image/image.hpp>
@@ -470,6 +473,8 @@ namespace mango::image
 
     ColorProfile ColorManager::create(ConstMemory icc)
     {
+        if (!icc.address || !icc.size || icc.size > 0xffffffffu)
+            return ColorProfile(nullptr);
         cmsContext context = reinterpret_cast<cmsContext>(m_context);
         cmsHPROFILE profile = cmsOpenProfileFromMemTHR(context, icc.address, cmsUInt32Number(icc.size));
         if (!profile)
@@ -563,7 +568,130 @@ namespace mango::image
         cmsDeleteTransform(transform);
     }
 
+    detail::IccMode detail::buildIccTable(IccTable& table, ConstMemory icc)
+    {
+        ColorManager manager;
+        ColorProfile input = manager.create(icc);
+        if (!input)
+            return IccMode::Unavailable;
+        if (cmsGetColorSpace(input) != cmsSigRgbData ||
+            cmsGetPCS(input) != cmsSigXYZData || !cmsIsMatrixShaper(input) ||
+            cmsIsCLUT(input, INTENT_PERCEPTUAL, LCMS_USED_AS_INPUT) ||
+            cmsIsTag(input, cmsSigAToB0Tag) || cmsIsTag(input, cmsSigDToB0Tag))
+            return IccMode::Cpu;
+
+        // A matrix/TRC transform is additive in linear output space. Ask LCMS
+        // for its three basis ramps, including chromatic adaptation. Preserve
+        // negative and out-of-gamut contributions until after summation.
+        const cmsCIExyY white = { 0.3127, 0.3290, 1 };
+        const cmsCIExyYTRIPLE primaries = { { 0.64, 0.33, 1 }, { 0.30, 0.60, 1 }, { 0.15, 0.06, 1 } };
+        cmsContext context = cmsGetProfileContextID(input);
+        cmsToneCurve* linear = cmsBuildGamma(context, 1.0);
+        if (!linear)
+            return IccMode::Cpu;
+        cmsToneCurve* curves[] = { linear, linear, linear };
+        ColorProfile output(cmsCreateRGBProfileTHR(context, &white, &primaries, curves));
+        cmsFreeToneCurve(linear);
+        if (!output)
+            return IccMode::Cpu;
+        auto transform = cmsCreateTransformTHR(context, input, TYPE_RGB_FLT, output, TYPE_RGB_FLT,
+            INTENT_PERCEPTUAL, cmsFLAGS_NOOPTIMIZE | cmsFLAGS_BLACKPOINTCOMPENSATION);
+        if (!transform)
+            return IccMode::Cpu;
+
+        for (int c = 0; c < 3; ++c)
+        {
+            float ramp[256][3] {};
+            for (int i = 0; i < 256; ++i)
+                ramp[i][c] = i / 255.0f;
+            cmsDoTransform(transform, ramp, ramp, 256);
+            for (int i = 0; i < 256; ++i)
+            {
+                for (int j = 0; j < 3; ++j)
+                    table.rgb[c][i][j] = ramp[i][j] - (c ? ramp[0][j] : 0.0f);
+                table.rgb[c][i][3] = 0;
+            }
+        }
+        cmsDeleteTransform(transform);
+        for (const auto& channel : table.rgb)
+            for (const auto& entry : channel)
+                for (float v : entry)
+                    if (!std::isfinite(v))
+                        return IccMode::Cpu;
+        return IccMode::Compute;
+    }
+
+    bool transformToSRGB(const Surface& target, ConstMemory icc, bool associated)
+    {
+        if (!icc.size || !target.image || target.width <= 0 || target.height <= 0)
+            return false;
+        ColorManager manager;
+        ColorProfile input = manager.create(icc);
+        if (!input)
+            return false;
+        const bool gray = cmsGetColorSpace(input) == cmsSigGrayData;
+        if (!gray && cmsGetColorSpace(input) != cmsSigRgbData)
+            return false;
+
+        cmsUInt32Number type;
+        if (target.format == Format(32, Format::UNORM, Format::RGBA, 8, 8, 8, 8))
+            type = TYPE_RGBA_8;
+        else if (target.format == Format(64, Format::UNORM, Format::RGBA, 16, 16, 16, 16))
+            type = TYPE_RGBA_16;
+        else if (target.format == Format(64, Format::FLOAT16, Format::RGBA, 16, 16, 16, 16))
+            type = TYPE_RGBA_HALF_FLT;
+        else if (target.format == Format(128, Format::FLOAT32, Format::RGBA, 32, 32, 32, 32))
+            type = TYPE_RGBA_FLT;
+        else
+            return false;
+
+#if defined(PREMUL_SH)
+        if (associated)
+            type |= PREMUL_SH(1);
 #else
+        if (associated)
+            return false;
+#endif
+        const int bytes = target.format.bytes() / 4;
+        std::vector<u8> row(gray ? size_t(target.width) * bytes * 2 : 0);
+        ColorProfile output = manager.createSRGB();
+        if (!output)
+            return false;
+        const auto grayType = (type & ~(COLORSPACE_SH(31) | CHANNELS_SH(15))) |
+            COLORSPACE_SH(PT_GRAY) | CHANNELS_SH(1);
+        auto transform = cmsCreateTransformTHR(cmsGetProfileContextID(input), input, gray ? grayType : type,
+            output, type, INTENT_PERCEPTUAL, cmsFLAGS_COPY_ALPHA | cmsFLAGS_BLACKPOINTCOMPENSATION);
+        if (!transform)
+            return false;
+        for (int y = 0; y < target.height; ++y)
+        {
+            u8* pixels = target.address(0, y);
+            if (gray)
+            {
+                // The decoder expanded gray to RGB. Repack gray + alpha for LCMS.
+                for (size_t x = 0; x < size_t(target.width); ++x)
+                {
+                    std::memcpy(row.data() + x * 2 * bytes, pixels + x * 4 * bytes, bytes);
+                    std::memcpy(row.data() + (x * 2 + 1) * bytes, pixels + (x * 4 + 3) * bytes, bytes);
+                }
+            }
+            cmsDoTransform(transform, gray ? row.data() : pixels, pixels, target.width);
+        }
+        cmsDeleteTransform(transform);
+        return true;
+    }
+
+#else
+
+    detail::IccMode detail::buildIccTable(IccTable&, ConstMemory)
+    {
+        return IccMode::Unavailable;
+    }
+
+    bool transformToSRGB(const Surface&, ConstMemory, bool)
+    {
+        return false;
+    }
 
     // LIBRARY_LCMS2=OFF: profiles are null handles and transform() leaves the pixels unchanged.
 

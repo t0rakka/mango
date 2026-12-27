@@ -67,6 +67,10 @@ namespace mango::vulkan
     //
     // Decodes any image format mango can read into a sampled VkImage.
     //
+    // TextureDecoder applies embedded ICC before generating mipmaps. RGBA8
+    // matrix/TRC profiles use compute when possible, including CPU uploads.
+    // Other profiles fall back to CPU color management or unchanged pixels.
+    // ImageDecoder remains opt-in for color management.
     // decode() returns the planned format. The callback delivers the image and
     // its actual format after any fallback. Sampleable blocks upload directly.
     // BC, ETC/EAC and 2D ASTC use compute when sampling is unavailable or
@@ -147,6 +151,8 @@ namespace mango::vulkan
         bool downscaled = false;
 
         bool icc_present = false;
+        bool icc_applied = false;
+        bool icc_compute = false;       // independent of the file decode path
         std::string icc_description;    // profile 'desc' tag
         std::string icc_handling;       // what was done with the profile
 
@@ -159,7 +165,7 @@ namespace mango::vulkan
         double image_ms = 0.0;          // decode(): VkImage creation
         double prepare_ms = 0.0;        // JPEG preparation or block extraction/transcoding
         double decode_ms = 0.0;         // cpu: ImageDecoder::decode
-        double convert_ms = 0.0;        // cpu: linearize()
+        double convert_ms = 0.0;        // cpu: ICC conversion and linearize()
         double downscale_ms = 0.0;      // cpu: downscale
         double staging_ms = 0.0;        // cpu: copy into the staging buffer
         double compile_ms = 0.0;        // compute: pipelines this decode had to build first

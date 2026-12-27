@@ -57,6 +57,19 @@ namespace
     // NeuQuant
     // ------------------------------------------------------------
 
+    template <typename Vector>
+    auto minimumLane(const Vector& v)
+    {
+        // A hardware vector need not contain an aliasable array of scalars.
+        // Store to actual scalar objects before reducing the lanes.
+        typename Vector::ScalarType lanes[Vector::VectorSize];
+        Vector::ustore(lanes, v);
+        auto result = lanes[0];
+        for (int i = 1; i < Vector::VectorSize; ++i)
+            result = std::min(result, lanes[i]);
+        return result;
+    }
+
     int sampleFactor(float quality)
     {
         if (!std::isfinite(quality))
@@ -125,14 +138,10 @@ namespace
             int32x4::ustore(bias + i, p + (decay << gammashift));
         }
 
-        auto winner = [](int32x4 v)
-        {
-            return std::min({v[0], v[1], v[2], v[3]}) & 255;
-        };
-        const int index = winner(best);
+        const int index = minimumLane(best) & 255;
         freq[index] += beta;
         bias[index] -= betagamma;
-        return winner(adjusted);
+        return minimumLane(adjusted) & 255;
     }
 
     void NeuQuant::alterSingle(int alpha, int i, int r, int g, int b)
@@ -535,10 +544,6 @@ namespace mango::image
                    abs(int16x8::uload(m_channels[1] + i) - s16(g)) +
                    abs(int16x8::uload(m_channels[2] + i) - s16(b));
         };
-        auto minimum = [](const int16x8& v)
-        {
-            return *std::min_element(v.data(), v.data() + 8);
-        };
 
         const int lookup = int(m_palette.size);
         if (lookup < NETSIZE)
@@ -550,9 +555,9 @@ namespace mango::image
             {
                 codes = min(codes, (distances(i) << 5) + s16(i >> 3));
             }
-            const s16 best = minimum(codes);
-            const int16x8 lanes(0, 1, 2, 3, 4, 5, 6, 7);
-            return (best & 31) * 8 + minimum(select(codes == int16x8(best), lanes, int16x8(8)));
+            const s16 best = minimumLane(codes);
+            const int16x8 lanes = select(codes == int16x8(best), int16x8::ascend(), int16x8(8));
+            return (best & 31) * 8 + minimumLane(lanes);
         }
 
         // Search outwards from the green index. The old scalar traversal
@@ -577,7 +582,7 @@ namespace mango::image
                 codes = (distances(hi + 8) << 4) + right;
             if (below)
                 codes = min(codes, (distances(lo) << 4) + left);
-            const int code = minimum(codes);
+            const int code = minimumLane(codes);
             if ((code >> 4) < best)
             {
                 best = code >> 4;

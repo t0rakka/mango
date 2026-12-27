@@ -29,6 +29,7 @@
 #include <mango/vulkan/vulkan_api.hpp>
 
 #include "jpeg_compute.hpp"
+#include "icc_compute.hpp"
 #include "decompress/block_compute.hpp"
 #include "queue_submitter.hpp"
 
@@ -39,6 +40,7 @@ namespace
 {
 
 using image::Bitmap;
+using image::detail::IccMode;
 using image::ColorInfo;
 using image::ColorPrimaries;
 using image::Format;
@@ -111,8 +113,8 @@ struct ColorPlan
 
 // Fast paths keep BT.709 sRGB/linear content in a format the sampler decodes;
 // everything else (other primaries, exact chromaticities, PQ/HLG, explicit
-// gamma) is baked to scene-linear BT.709 fp16. ICC-tagged images stay on the
-// sRGB path.
+// gamma) is baked to scene-linear BT.709 fp16. ICC conversion targets
+// sRGB codes for RGBA8 and precedes linearization for high precision.
 ColorPlan classifyColor(const ImageHeader& header, bool has_icc)
 {
     const ColorInfo& color = header.color;
@@ -329,7 +331,7 @@ std::string iccDescription(ConstMemory icc)
 
         const size_t offset = readBE32(base + entry + 4);
         const size_t size = readBE32(base + entry + 8);
-        if (offset + size > icc.size || size < 12)
+        if (offset > icc.size || size > icc.size - offset || size < 12)
             return {};
 
         const u8* tag = base + offset;
@@ -348,7 +350,7 @@ std::string iccDescription(ConstMemory icc)
             {
                 const size_t length = readBE32(tag + 20);
                 const size_t start = readBE32(tag + 24);
-                if (start + length <= size)
+                if (start <= size && length <= size - start)
                 {
                     for (size_t k = 0; k + 1 < length; k += 2)
                     {
@@ -577,6 +579,8 @@ struct TextureDecoder::Impl
         // JPEG compute path
         std::unique_ptr<detail::JpegComputeJob> compute;
         VkImageView storage_view = VK_NULL_HANDLE;
+        detail::IccBinding icc;
+        IccMode icc_mode = IccMode::Pending;
 
         // owner thread
         VkCommandBuffer cmd = VK_NULL_HANDLE;
@@ -590,6 +594,7 @@ struct TextureDecoder::Impl
     using JobPtr = std::shared_ptr<Job>;
 
     std::unique_ptr<detail::BlockCompute> m_blocks;
+    std::unique_ptr<detail::IccCompute> m_icc;
     u32 m_max_storage_range = 0;
     VkPhysicalDevice m_physical_device;
     VkDevice m_device;
@@ -658,8 +663,14 @@ struct TextureDecoder::Impl
         vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, &family_count, families.data());
         m_graphics = family < family_count && (families[family].queueFlags & VK_QUEUE_GRAPHICS_BIT);
 
-        if (config.compute && family < family_count && (families[family].queueFlags & VK_QUEUE_COMPUTE_BIT))
+        const bool compute = config.compute && family < family_count &&
+            (families[family].queueFlags & VK_QUEUE_COMPUTE_BIT);
+        if (compute)
         {
+            VkFormatProperties format {};
+            vkGetPhysicalDeviceFormatProperties(physicalDevice, VK_FORMAT_R8G8B8A8_UNORM, &format);
+            if (format.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)
+                m_icc = std::make_unique<detail::IccCompute>(device, allocator);
             m_blocks = std::make_unique<detail::BlockCompute>(device);
             m_max_storage_range = props.limits.maxStorageBufferRange;
         }
@@ -672,7 +683,7 @@ struct TextureDecoder::Impl
         };
         vkCreateCommandPool(m_device, &pool_info, nullptr, &m_command_pool);
 
-        if (m_config.compute)
+        if (compute)
         {
             m_staging = std::make_unique<StagingArena>(allocator, m_config.staging);
             m_compute = std::make_unique<detail::JpegCompute>(physicalDevice, device, allocator,
@@ -819,7 +830,11 @@ struct TextureDecoder::Impl
 
         const ConstMemory icc = job->decoder->icc();
         ColorPlan& plan = job->plan;
-        plan = classifyColor(header, icc.size > 0);
+        // The UltraHDR profile belongs to the SDR base. Its decoded pixels
+        // already contain the gain map in the signalled linear primaries.
+        const bool avif = detected == ".avif" || (detected.empty() && job->extension == ".avif");
+        const bool gain_map = (job->jpeg || avif) && header.format.isFloat();
+        plan = classifyColor(header, icc.size > 0 && !gain_map);
 
         TextureReport& report = job->report;
         TextureInfo& info = job->info;
@@ -897,7 +912,7 @@ struct TextureDecoder::Impl
         if (report.icc_present)
         {
             report.icc_description = iccDescription(icc);
-            report.icc_handling = plan.convert ? "ignored, values baked by colour signalling" : "assumed sRGB (values used as-is)";
+            report.icc_handling = gain_map ? "SDR base profile, gain map already applied" : "unavailable";
         }
         report.color_transform = plan.convert;
         report.color_source = colorSourceName(header.color);
@@ -911,8 +926,7 @@ struct TextureDecoder::Impl
             (report.block_compression ? (report.block_compression & TextureCompression::FLOAT) != 0
                                       : header.format.isFloat());
 
-        // A JPEG decoded to float carries a gain map the CPU decoder applies.
-        report.ultrahdr = job->jpeg && header.format.isFloat();
+        report.ultrahdr = gain_map;
 
         if (job->jpeg)
         {
@@ -933,6 +947,8 @@ struct TextureDecoder::Impl
             info.storage = job->compute_reason.empty();
         }
 
+        if (report.icc_present && m_icc && info.format == VK_FORMAT_R8G8B8A8_SRGB)
+            info.storage = true;
         if (!job->jpeg)
             planBlocks(*job);
         report.header_ms = elapsedMs(t0);
@@ -1255,6 +1271,52 @@ struct TextureDecoder::Impl
         }
     }
 
+    // Called on a worker, before committing to GPU-only JPEG pixels or
+    // discarding CPU pixels. A failed binding must leave the CPU route open.
+    void prepareIcc(Job& job)
+    {
+        job.icc_mode = IccMode::Cpu;
+        if (!m_icc || job.info.format != VK_FORMAT_R8G8B8A8_SRGB ||
+            job.header.premultiplied || job.header.format.isPreMultiplied())
+            return;
+        try
+        {
+            job.icc_mode = m_icc->prepare(job.icc, job.decoder->icc());
+            if (job.icc_mode == IccMode::Unavailable)
+                job.report.icc_handling = "skipped, invalid profile or ICC support disabled";
+            if (job.icc_mode == IccMode::Compute)
+            {
+                job.info.storage = true;
+                return;
+            }
+        }
+        catch (const std::exception&)
+        {
+            // Profile or shader setup failed. The CPU still has the source.
+        }
+        m_icc->release(job.icc);
+    }
+
+    bool applyCpuIcc(Job& job, const Surface& surface)
+    {
+        const u64 start = Time::us();
+        bool applied = false;
+        try
+        {
+            applied = image::transformToSRGB(surface, job.decoder->icc(),
+                job.header.premultiplied || job.header.format.isPreMultiplied());
+        }
+        catch (const std::exception&)
+        {
+            // Color management is optional. Preserve the decoded image.
+        }
+        job.report.convert_ms += elapsedMs(start);
+        job.report.icc_applied = applied;
+        job.report.icc_compute = false;
+        job.report.icc_handling = applied ? "CPU to sRGB" : "skipped, no usable ICC transform";
+        return applied;
+    }
+
     void prepareJpeg(Job& job)
     {
         const u64 t0 = Time::us();
@@ -1286,6 +1348,16 @@ struct TextureDecoder::Impl
         }
         else
         {
+            if (report.icc_present)
+            {
+                prepareIcc(job);
+                if (job.icc_mode == IccMode::Cpu)
+                {
+                    report.fallback_reason = "ICC needs CPU pixels";
+                    report.prepare_ms = elapsedMs(t0);
+                    return;
+                }
+            }
             auto compute = std::make_unique<detail::JpegComputeJob>();
             std::string error;
             // Huge frames must not fall back to CPU while shaders compile: that
@@ -1465,15 +1537,44 @@ struct TextureDecoder::Impl
             report.downscale_ms = elapsedMs(t);
         }
 
-        if (plan.convert)
+        bool srgb = false;
+        if (report.icc_present && !report.ultrahdr)
+        {
+            // Some decoders consume a source-space profile (e.g. CMYK JPEG).
+            if (!job.decoder->icc().size)
+            {
+                report.icc_handling = "handled by file decoder";
+                if (m_icc)
+                    m_icc->release(job.icc);
+            }
+            else
+            {
+                if (job.icc_mode == IccMode::Pending)
+                    prepareIcc(job);
+                if (job.icc_mode == IccMode::Cpu)
+                    srgb = applyCpuIcc(job, *current);
+            }
+            if (!job.icc.set && !job.image)
+                job.info.storage = false;
+        }
+
+        if (plan.convert || (srgb && current->format.isFloat()))
         {
             t = Time::us();
             auto linear = std::make_unique<Bitmap>(current->width, current->height, formatF16());
             track(ptrdiff_t(surfaceBytes(*linear)));
-            image::linearize(*linear, *current, header.color);
+            ColorInfo color = header.color;
+            if (srgb)
+            {
+                color = {};
+                color.primaries = ColorPrimaries::BT709;
+                color.transfer = TransferFunction::sRGB;
+            }
+            image::linearize(*linear, *current, color);
+            report.color_transform = true;
             track(-ptrdiff_t(surfaceBytes(*current)));
             current = std::move(linear);
-            report.convert_ms = elapsedMs(t);
+            report.convert_ms += elapsedMs(t);
         }
 
         if (job.cancelled)
@@ -1673,10 +1774,28 @@ struct TextureDecoder::Impl
     // Record a primary command buffer; queue submit is batched in process().
     bool recordJob(Job& job)
     {
+        // A CPU upload may still lose storage support late (allocation or
+        // view creation). Its mapped staging buffer is the last CPU copy.
+        auto fallback = [&]
+        {
+            m_icc->release(job.icc);
+            const size_t stride = size_t(job.info.width) * 4;
+            Surface pixels(int(job.info.width), int(job.info.height), formatU8(), stride, job.staging.mapped);
+            if (applyCpuIcc(job, pixels))
+                m_allocator.flush(job.staging.allocation, 0, stride * job.info.height);
+        };
         if (!ensureImage(job))
-            return false;
+        {
+            if (job.path != Path::Cpu || !job.icc.set)
+                return false;
+            fallback();
+            job.info.storage = false;
+            job.error.clear();
+            if (!ensureImage(job))
+                return false;
+        }
 
-        if (job.path == Path::JpegCompute || job.pipeline)
+        if (job.path == Path::JpegCompute || job.pipeline || job.icc.set)
         {
             VkImageViewUsageCreateInfo usage =
             {
@@ -1694,8 +1813,13 @@ struct TextureDecoder::Impl
             };
             if (vkCreateImageView(m_device, &view_info, nullptr, &job.storage_view) != VK_SUCCESS)
             {
-                job.error = "storage view creation failed";
-                return false;
+                job.storage_view = VK_NULL_HANDLE;
+                if (job.path != Path::Cpu || !job.icc.set)
+                {
+                    job.error = "storage view creation failed";
+                    return false;
+                }
+                fallback();
             }
         }
 
@@ -1733,6 +1857,14 @@ struct TextureDecoder::Impl
         else
         {
             recordUpload(job.cmd, job);
+        }
+
+        if (job.icc.set)
+        {
+            m_icc->record(job.cmd, job.icc, job.image.image, job.storage_view, job.info.width, job.info.height);
+            job.report.icc_handling = "compute to sRGB";
+            job.report.icc_applied = true;
+            job.report.icc_compute = true;
         }
 
         if (job.info.levels > 1 && !generateTextureMipChain(m_device, job.cmd, job.image.image, job.info.image_format,
@@ -1778,6 +1910,8 @@ struct TextureDecoder::Impl
             job.cmd = VK_NULL_HANDLE;
         }
         job.mip_keep = {};
+        if (m_icc)
+            m_icc->release(job.icc);
         if (job.pool)
         {
             vkDestroyDescriptorPool(m_device, job.pool, nullptr);
@@ -1977,6 +2111,11 @@ struct TextureDecoder::Impl
                         vkResetCommandBuffer(job->cmd, 0);
                         m_free_cmds.push_back(job->cmd);
                         job->cmd = VK_NULL_HANDLE;
+                    }
+                    if (job->icc.set && !job->image)
+                    {
+                        m_icc->release(job->icc);
+                        job->icc_mode = IccMode::Cpu;
                     }
                     job->report.fallback_reason = job->error.empty()
                         ? "compute record failed" : job->error;

@@ -117,6 +117,137 @@ static std::vector<u8> readback(VkDevice device, VkQueue queue, Allocator& alloc
     return result;
 }
 
+// A small RGB matrix profile with linear TRCs, so treating the samples
+// as already sRGB is a large, measurable error. All offsets are big endian.
+static std::vector<u8> linearProfile()
+{
+    std::vector<u8> data(312);
+    auto put = [&](int pos, u32 v) { bigEndian::ustore32(data.data() + pos, v); };
+    put(0, u32(data.size()));
+    put(8, 0x02100000);
+    std::memcpy(data.data() + 12, "mntrRGB XYZ ", 12);
+    std::memcpy(data.data() + 36, "acsp", 4);
+    const u32 xyz[][3] =
+    {
+        { 63190, 65536, 54061 }, { 28579, 14582, 913 },
+        { 25236, 46981, 6364 }, { 9375, 3973, 46784 },
+    };
+    for (int c = 0; c < 3; ++c)
+        put(68 + 4 * c, xyz[0][c]);
+    put(128, 7);
+    constexpr char tags[] = "wtptrXYZgXYZbXYZrTRCgTRCbTRC";
+    for (int i = 0; i < 7; ++i)
+    {
+        const int entry = 132 + i * 12;
+        const int offset = 216 + std::min(i, 4) * 20;
+        std::memcpy(data.data() + entry, tags + 4 * i, 4);
+        put(entry + 4, offset);
+        put(entry + 8, i < 4 ? 20 : 12);
+        std::memcpy(data.data() + offset, i < 4 ? "XYZ " : "curv", 4);
+        if (i < 4)
+            for (int c = 0; c < 3; ++c)
+                put(offset + 8 + 4 * c, xyz[i][c]);
+    }
+    return data;
+}
+
+static void testIcc(VkPhysicalDevice physical, VkDevice device, VkQueue queue, u32 family,
+                    Allocator& allocator, VkCommandPool pool)
+{
+    using namespace mango::image;
+    constexpr int w = 137, h = 75;
+    const Format rgba(32, Format::UNORM, Format::RGBA, 8, 8, 8, 8);
+    Bitmap source(w, h, rgba);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x)
+            source.address<Color>(0, y)[x] = Color(u8(2*x), u8(y*3), u8(x+y), u8(x^y));
+
+    const auto profile = linearProfile();
+    const ConstMemory icc(profile.data(), profile.size());
+    const u8 invalid[140] {};
+    VkFormatProperties props;
+    vkGetPhysicalDeviceFormatProperties(physical, VK_FORMAT_R8G8B8A8_UNORM, &props);
+    for (bool compute : { false, true })
+    {
+        TextureDecoderConfig config;
+        config.compute = compute;
+        config.compute_min_pixels = 0;
+        config.wait_for_pipelines = true;
+        TextureDecoder decoder(physical, device, queue, family, allocator, config);
+        for (const char* ext : { ".png", ".jpg" })
+        {
+            ImageEncoder encoder(ext);
+            if (!encoder.isEncoder())
+                continue;
+            const bool png = !std::strcmp(ext, ".png");
+            auto decode = [&](ConstMemory tag, bool valid)
+            {
+                MemoryStream file;
+                ImageEncodeOptions options;
+                options.icc = tag;
+                CHECK(encoder.encode(file, source, options));
+                ImageDecoder raw(file, ext);
+                Bitmap pixels(w, h, rgba);
+                CHECK(raw.decode(pixels));
+                if (png)
+                    CHECK(!std::memcmp(pixels.image, source.image, w * h * 4));
+
+                TextureResult result;
+                auto mode = png && valid && textureFormatCanBlit(physical, VK_FORMAT_R8G8B8A8_UNORM)
+                    ? TextureMipmapMode::Clamp : TextureMipmapMode::None;
+                CHECK(decoder.decode(file, ext, [&](const TextureResult& value) { result = value; }, mode));
+                decoder.wait();
+                CHECK(result.status == TextureStatus::Ready);
+                CHECK(result.report.icc_present == bool(tag.size));
+                CHECK(result.report.icc_applied == valid);
+                CHECK(result.report.icc_compute == (valid && compute &&
+                    (props.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)));
+                VkBufferImageCopy region {
+                    .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+                    .imageExtent = { w, h, 1 },
+                };
+                std::vector<VkBufferImageCopy> regions { region };
+                size_t size = w * h * 4;
+                if (mode == TextureMipmapMode::Clamp)
+                {
+                    region.bufferOffset = size;
+                    region.imageSubresource.mipLevel = 1;
+                    region.imageExtent = { w / 2, h / 2, 1 };
+                    regions.push_back(region);
+                    size += (w / 2) * (h / 2) * 4;
+                }
+                auto bytes = readback(device, queue, allocator, pool, result.image.image, size, regions);
+                if (mode == TextureMipmapMode::Clamp)
+                {
+                    // R near x=32 starts around 64 and encodes to about 137.
+                    // The generated mip must contain the converted value too.
+                    CHECK(bytes[w * h * 4 + 16 * 4] > 120);
+                    bytes.resize(w * h * 4);
+                }
+                allocator.destroyImage(result.image);
+                return bytes;
+            };
+
+            // Compare both transforms on identical decoded pixels, isolating
+            // JPEG IDCT and chroma upsampling differences from color management.
+            auto bytes = decode({}, false);
+            if (png)
+                CHECK(decode(ConstMemory(invalid, sizeof(invalid)), false) == bytes);
+            Surface reference(w, h, rgba, w * 4, bytes.data());
+#if defined(MANGO_ENABLE_LCMS2)
+            CHECK(transformToSRGB(reference, icc));
+            CHECK(reference.address<Color>(0, 0)[32].r > 120);
+            auto tagged = decode(icc, true);
+            for (size_t i = 0; i < bytes.size(); ++i)
+                CHECK(std::abs(int(tagged[i]) - bytes[i]) <= (i % 4 == 3 ? 0 : 1));
+#else
+            CHECK(!transformToSRGB(reference, icc));
+            CHECK(decode(icc, false) == bytes);
+#endif
+        }
+    }
+}
+
 // One tightly packed KTX2 level, with the payload aligned to 16 bytes.
 static std::vector<u8> makeKtx2(VkFormat format, u32 width, u32 height, const std::vector<u8>& blocks)
 {
@@ -386,6 +517,7 @@ static void test(VkInstance instance, VkPhysicalDevice physical, VkDevice device
     VkCommandPoolCreateInfo poolInfo { .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = family };
     VkCommandPool pool;
     CHECK(vkCreateCommandPool(device, &poolInfo, nullptr, &pool) == VK_SUCCESS);
+    testIcc(physical, device, queue, family, allocator, pool);
     testBlocks(physical, device, queue, family, allocator, pool);
     VkPhysicalDeviceFeatures supported;
     vkGetPhysicalDeviceFeatures(physical, &supported);
