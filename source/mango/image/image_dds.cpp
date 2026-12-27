@@ -33,6 +33,7 @@ namespace
     {
         // chunks
         FOURCC_DDS          = u32_mask('D', 'D', 'S', ' '),
+        FOURCC_GLI1         = u32_mask('G', 'L', 'I', '1'),
         FOURCC_DX10         = u32_mask('D', 'X', '1', '0'),
 
         // unorm
@@ -484,6 +485,133 @@ namespace
         { 0, TextureCompression::ASTC_SRGB_12x12, Format(), true,  "ASTC_12X12_UNORM_SRGB" },
     };
 
+    // GLI's dxgi_format_gli uses a separate number space behind the GLI1 FourCC.
+    // https://github.com/g-truc/gli/blob/3542f883/gli/dx.hpp#L294-L427
+    // Scaled and integer channels share storage. Depth and stencil map to R and G.
+    const Format g_gli_pixels[] =
+    {
+        Format(),                                                        // 0: undefined
+        LinearFormat(64, Format::UINT, Format::R, 64),                   // 1: R64_UINT
+        LinearFormat(64, Format::SINT, Format::R, 64),                   // 2: R64_SINT
+        LinearFormat(64, Format::FLOAT64, Format::R, 64),                // 3: R64_FLOAT
+        LinearFormat(128, Format::UINT, Format::RG, 64, 64),             // 4: R64G64_UINT
+        LinearFormat(128, Format::SINT, Format::RG, 64, 64),             // 5: R64G64_SINT
+        LinearFormat(128, Format::FLOAT64, Format::RG, 64, 64),          // 6: R64G64_FLOAT
+        LinearFormat(192, Format::UINT, Format::RGB, 64, 64, 64),        // 7: R64G64B64_UINT
+        LinearFormat(192, Format::SINT, Format::RGB, 64, 64, 64),        // 8: R64G64B64_SINT
+        LinearFormat(192, Format::FLOAT64, Format::RGB, 64, 64, 64),     // 9: R64G64B64_FLOAT
+        LinearFormat(256, Format::UINT, Format::RGBA, 64, 64, 64, 64),   // 10: R64G64B64A64_UINT
+        LinearFormat(256, Format::SINT, Format::RGBA, 64, 64, 64, 64),   // 11: R64G64B64A64_SINT
+        LinearFormat(256, Format::FLOAT64, Format::RGBA, 64, 64, 64, 64), // 12: R64G64B64A64_FLOAT
+        LinearFormat(8, Format::UNORM, Format::RG, 4, 4),                // 13: RG4_UNORM
+        LinearFormat(16, Format::UNORM, Format::RGBA, 4, 4, 4, 4),       // 14: RGBA4_UNORM
+        LinearFormat(16, Format::UNORM, Format::RGB, 5, 6, 5),           // 15: R5G6B5_UNORM
+        LinearFormat(16, Format::UNORM, Format::RGBA, 5, 5, 5, 1),       // 16: R5G5B5A1_UNORM
+        LinearFormat(16, Format::UNORM, Format::BGRA, 5, 5, 5, 1),       // 17: A1B5G5R5_UNORM
+        Format(8, Format::UNORM, Format::R, 8),                          // 18: R8_SRGB
+        LinearFormat(8, Format::UINT, Format::R, 8),                     // 19: R8_USCALED
+        LinearFormat(8, Format::SINT, Format::R, 8),                     // 20: R8_SSCALED
+        Format(16, Format::UNORM, Format::RG, 8, 8),                     // 21: R8G8_SRGB
+        LinearFormat(16, Format::UINT, Format::RG, 8, 8),                // 22: R8G8_USCALED
+        LinearFormat(16, Format::SINT, Format::RG, 8, 8),                // 23: R8G8_SSCALED
+        LinearFormat(24, Format::UNORM, Format::RGB, 8, 8, 8),           // 24: R8G8B8_UNORM
+        LinearFormat(24, Format::SNORM, Format::RGB, 8, 8, 8),           // 25: R8G8B8_SNORM
+        LinearFormat(24, Format::UINT, Format::RGB, 8, 8, 8),            // 26: R8G8B8_USCALED
+        LinearFormat(24, Format::SINT, Format::RGB, 8, 8, 8),            // 27: R8G8B8_SSCALED
+        LinearFormat(24, Format::UINT, Format::RGB, 8, 8, 8),            // 28: R8G8B8_UINT
+        LinearFormat(24, Format::SINT, Format::RGB, 8, 8, 8),            // 29: R8G8B8_SINT
+        Format(24, Format::UNORM, Format::RGB, 8, 8, 8),                 // 30: R8G8B8_SRGB
+        LinearFormat(24, Format::UNORM, Format::BGR, 8, 8, 8),           // 31: B8G8R8_UNORM
+        LinearFormat(24, Format::SNORM, Format::BGR, 8, 8, 8),           // 32: B8G8R8_SNORM
+        LinearFormat(24, Format::UINT, Format::BGR, 8, 8, 8),            // 33: B8G8R8_USCALED
+        LinearFormat(24, Format::SINT, Format::BGR, 8, 8, 8),            // 34: B8G8R8_SSCALED
+        LinearFormat(24, Format::UINT, Format::BGR, 8, 8, 8),            // 35: B8G8R8_UINT
+        LinearFormat(24, Format::SINT, Format::BGR, 8, 8, 8),            // 36: B8G8R8_SINT
+        Format(24, Format::UNORM, Format::BGR, 8, 8, 8),                 // 37: B8G8R8_SRGB
+        LinearFormat(32, Format::UINT, Format::RGBA, 8, 8, 8, 8),        // 38: R8G8B8A8_USCALED
+        LinearFormat(32, Format::SINT, Format::RGBA, 8, 8, 8, 8),        // 39: R8G8B8A8_SSCALED
+        LinearFormat(32, Format::SNORM, Format::BGRA, 8, 8, 8, 8),       // 40: B8G8R8A8_SNORM
+        LinearFormat(32, Format::UINT, Format::BGRA, 8, 8, 8, 8),        // 41: B8G8R8A8_USCALED
+        LinearFormat(32, Format::SINT, Format::BGRA, 8, 8, 8, 8),        // 42: B8G8R8A8_SSCALED
+        LinearFormat(32, Format::UINT, Format::BGRA, 8, 8, 8, 8),        // 43: B8G8R8A8_UINT
+        LinearFormat(32, Format::SINT, Format::BGRA, 8, 8, 8, 8),        // 44: B8G8R8A8_SINT
+        LinearFormat(32, Format::UNORM, Format::RGBA, 8, 8, 8, 8),       // 45: R8G8B8A8_PACK_UNORM
+        LinearFormat(32, Format::SNORM, Format::RGBA, 8, 8, 8, 8),       // 46: R8G8B8A8_PACK_SNORM
+        LinearFormat(32, Format::UINT, Format::RGBA, 8, 8, 8, 8),        // 47: R8G8B8A8_PACK_USCALED
+        LinearFormat(32, Format::SINT, Format::RGBA, 8, 8, 8, 8),        // 48: R8G8B8A8_PACK_SSCALED
+        LinearFormat(32, Format::UINT, Format::RGBA, 8, 8, 8, 8),        // 49: R8G8B8A8_PACK_UINT
+        LinearFormat(32, Format::SINT, Format::RGBA, 8, 8, 8, 8),        // 50: R8G8B8A8_PACK_SINT
+        Format(32, Format::UNORM, Format::RGBA, 8, 8, 8, 8),             // 51: R8G8B8A8_PACK_SRGB
+        LinearFormat(32, Format::SNORM, Format::RGBA, 10, 10, 10, 2),    // 52: R10G10B10A2_SNORM
+        LinearFormat(32, Format::UINT, Format::RGBA, 10, 10, 10, 2),     // 53: R10G10B10A2_USCALED
+        LinearFormat(32, Format::SINT, Format::RGBA, 10, 10, 10, 2),     // 54: R10G10B10A2_SSCALED
+        LinearFormat(32, Format::SINT, Format::RGBA, 10, 10, 10, 2),     // 55: R10G10B10A2_SINT
+        LinearFormat(32, Format::UNORM, Format::BGRA, 10, 10, 10, 2),    // 56: B10G10R10A2_UNORM
+        LinearFormat(32, Format::SNORM, Format::BGRA, 10, 10, 10, 2),    // 57: B10G10R10A2_SNORM
+        LinearFormat(32, Format::UINT, Format::BGRA, 10, 10, 10, 2),     // 58: B10G10R10A2_USCALED
+        LinearFormat(32, Format::SINT, Format::BGRA, 10, 10, 10, 2),     // 59: B10G10R10A2_SSCALED
+        LinearFormat(32, Format::UINT, Format::BGRA, 10, 10, 10, 2),     // 60: B10G10R10A2_UINT
+        LinearFormat(32, Format::SINT, Format::BGRA, 10, 10, 10, 2),     // 61: B10G10R10A2_SINT
+        LinearFormat(16, Format::UINT, Format::R, 16),                   // 62: R16_USCALED
+        LinearFormat(16, Format::SINT, Format::R, 16),                   // 63: R16_SSCALED
+        LinearFormat(32, Format::UINT, Format::RG, 16, 16),              // 64: R16G16_USCALED
+        LinearFormat(32, Format::SINT, Format::RG, 16, 16),              // 65: R16G16_SSCALED
+        LinearFormat(48, Format::UNORM, Format::RGB, 16, 16, 16),        // 66: R16G16B16_UNORM
+        LinearFormat(48, Format::SNORM, Format::RGB, 16, 16, 16),        // 67: R16G16B16_SNORM
+        LinearFormat(48, Format::UINT, Format::RGB, 16, 16, 16),         // 68: R16G16B16_USCALED
+        LinearFormat(48, Format::SINT, Format::RGB, 16, 16, 16),         // 69: R16G16B16_SSCALED
+        LinearFormat(48, Format::UINT, Format::RGB, 16, 16, 16),         // 70: R16G16B16_UINT
+        LinearFormat(48, Format::SINT, Format::RGB, 16, 16, 16),         // 71: R16G16B16_SINT
+        LinearFormat(48, Format::FLOAT16, Format::RGB, 16, 16, 16),      // 72: R16G16B16_FLOAT
+        LinearFormat(64, Format::UINT, Format::RGBA, 16, 16, 16, 16),    // 73: R16G16B16A16_USCALED
+        LinearFormat(64, Format::SINT, Format::RGBA, 16, 16, 16, 16),    // 74: R16G16B16A16_SSCALED
+        LinearFormat(8, Format::UINT, Format::R, 8),                     // 75: S8_UINT
+        LinearFormat(24, Format::UNORM, Format::RG, 16, 8),              // 76: D16_UNORM_S8_UINT
+        LinearFormat(32, Format::UNORM, Format::R, 24),                  // 77: D24_UNORM
+        LuminanceFormat(8, Format::UNORM, 8, 0, Format::LINEAR),         // 78: L8_UNORM
+        LinearFormat(8, Format::UNORM, Format::A, 8),                    // 79: A8_UNORM
+        LuminanceFormat(16, Format::UNORM, 8, 8, Format::LINEAR),        // 80: LA8_UNORM
+        LuminanceFormat(16, Format::UNORM, 16, 0, Format::LINEAR),       // 81: L16_UNORM
+        LinearFormat(16, Format::UNORM, Format::A, 16),                  // 82: A16_UNORM
+        LuminanceFormat(32, Format::UNORM, 16, 16, Format::LINEAR),      // 83: LA16_UNORM
+        LinearFormat(8, Format::UNORM, Format::RGB, 3, 3, 2),            // 84: R3G3B2_UNORM
+    };
+
+    // The GLI enum names for PVRTC2 describe four words. Each word is 8 bytes.
+    constexpr u32 gli_block_first = 85;
+    constexpr u32 g_gli_blocks[] =
+    {
+        TextureCompression::BC1_UNORM,                       // 85: BC1_RGB_UNORM
+        TextureCompression::BC1_UNORM_SRGB,                  // 86: BC1_RGB_SRGB
+        TextureCompression::ETC2_RGB,                        // 87: RGB_ETC2_UNORM
+        TextureCompression::ETC2_SRGB,                       // 88: RGB_ETC2_SRGB
+        TextureCompression::ETC2_RGB_ALPHA1,                 // 89: RGBA_ETC2_A1_UNORM
+        TextureCompression::ETC2_SRGB_ALPHA1,                // 90: RGBA_ETC2_A1_SRGB
+        TextureCompression::ETC2_RGBA,                       // 91: RGBA_ETC2_UNORM
+        TextureCompression::ETC2_SRGB_ALPHA8,                // 92: RGBA_ETC2_SRGB
+        TextureCompression::EAC_R11,                         // 93: R11_EAC_UNORM
+        TextureCompression::EAC_SIGNED_R11,                  // 94: R11_EAC_SNORM
+        TextureCompression::EAC_RG11,                        // 95: RG11_EAC_UNORM
+        TextureCompression::EAC_SIGNED_RG11,                 // 96: RG11_EAC_SNORM
+        TextureCompression::PVRTC_RGB_4BPP,                  // 97: RGB_PVRTC1_8X8_UNORM
+        TextureCompression::PVRTC_SRGB_4BPP,                 // 98: RGB_PVRTC1_8X8_SRGB
+        TextureCompression::PVRTC_RGB_2BPP,                  // 99: RGB_PVRTC1_16X8_UNORM
+        TextureCompression::PVRTC_SRGB_2BPP,                 // 100: RGB_PVRTC1_16X8_SRGB
+        TextureCompression::PVRTC_RGBA_4BPP,                 // 101: RGBA_PVRTC1_8X8_UNORM
+        TextureCompression::PVRTC_SRGB_ALPHA_4BPP,           // 102: RGBA_PVRTC1_8X8_SRGB
+        TextureCompression::PVRTC_RGBA_2BPP,                 // 103: RGBA_PVRTC1_16X8_UNORM
+        TextureCompression::PVRTC_SRGB_ALPHA_2BPP,           // 104: RGBA_PVRTC1_16X8_SRGB
+        TextureCompression::PVRTC2_RGBA_4BPP,                // 105: RGBA_PVRTC2_8X8_UNORM
+        TextureCompression::PVRTC2_4BPP_SRGB_BLOCK_IMG,      // 106: RGBA_PVRTC2_8X8_SRGB
+        TextureCompression::PVRTC2_RGBA_2BPP,                // 107: RGBA_PVRTC2_16X8_UNORM
+        TextureCompression::PVRTC2_2BPP_SRGB_BLOCK_IMG,      // 108: RGBA_PVRTC2_16X8_SRGB
+        TextureCompression::ETC1_RGB,                        // 109: RGB_ETC_UNORM
+        TextureCompression::ATC_RGB,                         // 110: RGB_ATC_UNORM
+        TextureCompression::ATC_RGBA_EXPLICIT_ALPHA,         // 111: RGBA_ATCA_UNORM
+        TextureCompression::ATC_RGBA_INTERPOLATED_ALPHA,     // 112: RGBA_ATCI_UNORM
+    };
+    static_assert(std::size(g_gli_pixels) == gli_block_first);
+
     struct HeaderDX10
     {
         u32 dxgiFormat;
@@ -686,6 +814,7 @@ namespace
 
             switch (fourCC)
             {
+                case FOURCC_GLI1:
                 case FOURCC_DX10:
                     format = Format();
                     compression = TextureCompression::NONE;
@@ -915,6 +1044,28 @@ namespace
         const u8* data = nullptr;
         const u8* data_end = nullptr;
 
+        int gliPVRTC1Width = 0; // GLI groups PVRTC1 words in 8x8 or 16x8 tiles.
+
+        void processGLI1(u32 id)
+        {
+            pixelFormat.fourCC = 0;
+            if (id > 0 && id < gli_block_first)
+            {
+                pixelFormat.format = g_gli_pixels[id];
+                header.linear = pixelFormat.format.isLinear();
+            }
+            else if (id >= gli_block_first && id - gli_block_first < std::size(g_gli_blocks))
+            {
+                pixelFormat.compression = g_gli_blocks[id - gli_block_first];
+                if (id >= 97 && id <= 104)
+                    gliPVRTC1Width = (id == 99 || id == 100 || id == 103 || id == 104) ? 16 : 8;
+            }
+            else
+            {
+                header.setError("[ImageDecoder.DDS] Unsupported GLI1 format ({}).", id);
+            }
+        }
+
         void processDX10(const HeaderDX10& header10)
         {
             printLine(Print::Debug, "DXGI format: {}", header10.dxgiFormat);
@@ -927,12 +1078,6 @@ namespace
             else if (!header10.dxgiFormat)
             {
                 header.setError("[ImageDecoder.DDS] DX10 header specifies DXGI_FORMAT_UNKNOWN.");
-                return;
-            }
-
-            if (header10.arraySize > 1)
-            {
-                header.setError("[ImageDecoder.DDS] Arrays are not supported.");
                 return;
             }
 
@@ -1023,11 +1168,26 @@ namespace
 
             if (pixelFormat.flags & DDPF_FOURCC)
             {
-                if (pixelFormat.fourCC == FOURCC_DX10)
+                if (pixelFormat.fourCC == FOURCC_DX10 || pixelFormat.fourCC == FOURCC_GLI1)
                 {
+                    if (end - p < 20)
+                    {
+                        header.setError("[ImageDecoder.DDS] Truncated extended header.");
+                        return;
+                    }
                     HeaderDX10 header10;
                     p = header10.read(p);
-                    processDX10(header10);
+                    if (header10.arraySize > 1)
+                    {
+                        header.setError("[ImageDecoder.DDS] Arrays are not supported.");
+                        return;
+                    }
+                    if (pixelFormat.fourCC == FOURCC_GLI1)
+                        processGLI1(header10.dxgiFormat);
+                    else
+                        processDX10(header10);
+                    if (!header)
+                        return;
                 }
             }
 
@@ -1062,6 +1222,11 @@ namespace
                 header.compression = TextureCompression::NONE;
             }
 
+            if (gliPVRTC1Width && (!u32_is_power_of_two(width) || !u32_is_power_of_two(height)))
+            {
+                header.setError("[ImageDecoder.DDS] PVRTC1 requires power-of-two dimensions.");
+                return;
+            }
             header.premultiplied = pixelFormat.premultiplied;
 
             // Keep the transfer function consistent with the resolved linear flag (DXGI
@@ -1103,21 +1268,26 @@ namespace
             return depth > 0 ? depth : 1;
         }
 
-        int getLevelSize(int xsize, int ysize) const
+        size_t getLevelSize(int xsize, int ysize) const
         {
-            int pitch = 0;
+            size_t pitch = 0;
+            if (gliPVRTC1Width)
+            {
+                // GLI stores PVRTC1 in groups of 2x2 words, including tail mips.
+                return size_t(div_ceil(xsize, gliPVRTC1Width)) * div_ceil(ysize, 8) * 32;
+            }
 
             if (info.compression != TextureCompression::NONE)
             {
                 const int xblocks = info.getBlocksX(xsize);
                 const int yblocks = info.getBlocksY(ysize);
-                pitch = xblocks * info.bytes;
+                pitch = size_t(xblocks) * info.bytes;
                 ysize = yblocks;
             }
             else
             {
                 const int bytesPerPixel = div_ceil(pixelFormat.format.bits, 8);
-                pitch = xsize * bytesPerPixel;
+                pitch = size_t(xsize) * bytesPerPixel;
             }
 
             return ysize * pitch;
@@ -1128,6 +1298,9 @@ namespace
             const int maxFace = getFaceCount();
             const int maxLevel = getMipmapCount();
             const int maxDepth = getDepthCount();
+
+            if (!header || !data || maxLevel < 1 || maxLevel > 32)
+                return {};
 
             const u8* image = data;
             ConstMemory selected;
@@ -1142,9 +1315,9 @@ namespace
                     {
                         const int xsize = std::max(1, int(width) >> iLevel);
                         const int ysize = std::max(1, int(height) >> iLevel);
-                        const int bytes = getLevelSize(xsize, ysize);
+                        const size_t bytes = getLevelSize(xsize, ysize);
 
-                        if (image + bytes > data_end)
+                        if (!bytes || bytes > size_t(data_end - image))
                         {
                             return ConstMemory();
                         }
@@ -1169,12 +1342,60 @@ namespace
     // ImageDecoder
     // ------------------------------------------------------------
 
+    // GLI also carries numeric textures. Preserve their bytes on native reads.
+    // The regular blitter only converts UNORM and floating-point channels.
+    void blitNumeric(const Surface& dest, const Surface& source)
+    {
+        const Format& fmt = source.format;
+        Bitmap row(source.width, 1, Format(128, Format::FLOAT32, Format::RGBA, 32, 32, 32, 32));
+        for (int y = 0; y < source.height; ++y)
+        {
+            const u8* pixel = source.address(0, y);
+            float* out = row.address<float>(0, 0);
+            for (int x = 0; x < source.width; ++x, pixel += fmt.bytes())
+            {
+                for (int c = 0; c < 4; ++c)
+                {
+                    const int bits = fmt.size[c];
+                    if (!bits)
+                    {
+                        *out++ = c == 3 ? 1.0f : 0.0f;
+                        continue;
+                    }
+                    const int offset = fmt.offset[c];
+                    const u8* p = pixel + offset / 8;
+                    const int shift = offset % 8;
+                    u64 raw = 0;
+                    for (int i = 0; i < (shift + bits + 7) / 8; ++i)
+                        raw |= u64(p[i]) << (8 * i);
+                    raw = (raw >> shift) & (~u64(0) >> (64 - bits));
+                    if (fmt.type == Format::UINT)
+                    {
+                        *out++ = float(raw);
+                    }
+                    else
+                    {
+                        const u64 sign = u64(1) << (bits - 1);
+                        const float value = float(s64((raw ^ sign) - sign));
+                        *out++ = fmt.type == Format::SNORM ? std::max(-1.0f, value / float(sign - 1)) : value;
+                    }
+                }
+            }
+            dest.blit(0, y, row);
+        }
+    }
+
     struct Interface : ImageDecodeInterface
     {
         HeaderDDS m_dds_header;
 
         Interface(ConstMemory memory)
         {
+            if (memory.size < 128)
+            {
+                header.setError("[ImageDecoder.DDS] Truncated header.");
+                return;
+            }
             LittleEndianConstPointer p = memory.address;
             m_dds_header.read(p, memory.end());
             header = m_dds_header.header;
@@ -1248,6 +1469,11 @@ namespace
             }
 
             ConstMemory imageMemory = m_dds_header.getMemory(level, depth, face);
+            if (!imageMemory.size)
+            {
+                status.setError("[ImageDecoder.DDS] Missing image level.");
+                return status;
+            }
             u32 compression = header.compression;
 
             if (m_dds_header.pixelFormat.fourCC)
@@ -1262,6 +1488,20 @@ namespace
             else if (compression != TextureCompression::NONE)
             {
                 TextureCompression info = compression;
+                const int w = std::max(1, header.width >> level);
+                const int h = std::max(1, header.height >> level);
+                const int dw = std::max(w, m_dds_header.gliPVRTC1Width);
+                const int dh = m_dds_header.gliPVRTC1Width ? std::max(h, 8) : h;
+                if (dw != w || dh != h || dest.width != w || dest.height != h)
+                {
+                    Bitmap decoded(dw, dh, info.format);
+                    auto cs = info.decompress(decoded, imageMemory);
+                    status.info = cs.info;
+                    status.success = cs.success;
+                    if (cs.success)
+                        dest.blit(0, 0, Surface(decoded, 0, 0, w, h));
+                    return status;
+                }
                 TextureCompression::Status cs = info.decompress(dest, imageMemory);
 
                 status.info = cs.info;
@@ -1273,10 +1513,14 @@ namespace
                 Format format = header.format;
                 int width = std::max(1, header.width >> level);
                 int height = std::max(1, header.height >> level);
-                size_t stride = width * format.bytes();
+                size_t stride = size_t(width) * format.bytes();
 
                 Surface source(width, height, format, stride, imageMemory.address);
-                dest.blit(0, 0, source);
+                if (format != dest.format && (format.type == Format::SNORM ||
+                    format.type == Format::UINT || format.type == Format::SINT))
+                    blitNumeric(dest, source);
+                else
+                    dest.blit(0, 0, source);
             }
 
             return status;

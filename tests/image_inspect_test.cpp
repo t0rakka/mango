@@ -207,8 +207,85 @@ namespace
         return true;
     }
 
+    bool test_dds_gli1()
+    {
+        u8 file[148 + 8192] = { 'D', 'D', 'S', ' ' };
+        littleEndian::ustore32(file + 4, 124);
+        littleEndian::ustore32(file + 8, 0x21007);
+        file[12] = file[16] = 16;
+        file[28] = 5;
+        file[76] = 32;
+        file[80] = 4;
+        littleEndian::ustore32(file + 84, u32_mask('G', 'L', 'I', '1'));
+        littleEndian::ustore32(file + 108, 0x401008);
+        file[132] = 3;
+        file[140] = 1;
+        ConstMemory data(file, sizeof(file));
+        CHECK(!ImageDecoder(data, ".dds").header());
+        file[128] = 113;
+        CHECK(!ImageDecoder(data, ".dds").header());
+        file[128] = 107;
+        CHECK(!ImageDecoder(ConstMemory(file, 147), ".dds").header());
+        file[140] = 2;
+        CHECK(!ImageDecoder(data, ".dds").header());
+        file[140] = 1;
+
+        for (int id = 1; id <= 112; ++id)
+        {
+            file[128] = u8(id);
+            ImageDecoder decoder(data, ".dds");
+            auto header = decoder.header();
+            CHECK(header && header.format.bits && header.levels == 5);
+            CHECK(bool(header.compression) == (id >= 85));
+            const bool srgb = id == 18 || id == 21 || id == 30 || id == 37 || id == 51 ||
+                id == 86 || id == 88 || id == 90 || id == 92 || (id >= 98 && id <= 108 && id % 2 == 0);
+            CHECK(header.linear == !srgb);
+            CHECK(decoder.memory(0, 0, 0).address == file + 148);
+        }
+
+        // PVRTC2 has 8-byte tail mips. PVRTC1 uses 32-byte groups instead.
+        file[128] = 107;
+        ImageDecoder pvrtc(ConstMemory(file, 148 + 64 + 16 + 8 + 8 + 8), ".dds");
+        CHECK(pvrtc.header().compression == TextureCompression::PVRTC2_RGBA_2BPP);
+        CHECK(pvrtc.header().linear && pvrtc.memory(4, 0, 0).address == file + 148 + 96);
+        Bitmap linear(pvrtc.header());
+        CHECK(pvrtc.decode(linear));
+        file[128] = 108;
+        ImageDecoder srgb(data, ".dds");
+        CHECK(srgb.header().compression == TextureCompression::PVRTC2_2BPP_SRGB_BLOCK_IMG);
+        CHECK(!srgb.header().linear);
+        Bitmap encoded(srgb.header());
+        encoded.clear(1, 1, 1, 1);
+        CHECK(srgb.decode(encoded));
+        CHECK(*encoded.address<u32>(0, 0) == *linear.address<u32>(0, 0));
+        for (int id = 97; id <= 104; ++id)
+        {
+            file[128] = u8(id);
+            ImageDecoder first(data, ".dds");
+            const size_t base = id == 99 || id == 100 || id == 103 || id == 104 ? 64 : 128;
+            CHECK(first.memory(0, 0, 0).size == base);
+            CHECK(first.memory(4, 0, 0).address == file + 148 + base + 3 * 32);
+            CHECK(first.memory(4, 0, 0).size == 32);
+        }
+
+        file[128] = 25; // RGB8 SNORM
+        file[148] = 0x80;
+        file[149] = 0x7f;
+        Bitmap rgb(16, 16, Format(128, Format::FLOAT32, Format::RGBA, 32, 32, 32, 32));
+        CHECK(ImageDecoder(data, ".dds").decode(rgb));
+        const float* pixel = rgb.address<float>(0, 0);
+        CHECK(pixel[0] == -1 && pixel[1] == 1 && pixel[2] == 0 && pixel[3] == 1);
+
+        // Same numeric ID, different namespaces.
+        file[128] = 107;
+        littleEndian::ustore32(file + 84, u32_mask('D', 'X', '1', '0'));
+        CHECK(ImageDecoder(data, ".dds").header().compression == TextureCompression::YUY2);
+        return true;
+    }
+
     const Case cases[] =
     {
+        { "dds_gli1", test_dds_gli1 },
         { "dds_rgb9e5", test_dds_rgb9e5 },
         { "ktx_luminance", test_ktx_luminance },
         { "png_indexed_header_and_inspect", test_png_indexed_header_and_inspect },

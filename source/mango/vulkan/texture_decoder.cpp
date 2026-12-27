@@ -105,27 +105,13 @@ ColorPlan classifyColor(const ImageHeader& header, bool has_icc)
     TransferFunction transfer = color.transfer;
     if (transfer == TransferFunction::Unspecified)
     {
-        transfer = is_float ? TransferFunction::Linear : TransferFunction::sRGB;
+        // Containers such as PVR signal the transfer separately from the block layout.
+        const bool linear = is_float || (header.compression && TextureCompression(header.compression).isLinear());
+        transfer = linear ? TransferFunction::Linear : TransferFunction::sRGB;
     }
 
     const bool explicit_gamma = color.gamma != 0.0f;
     const bool bt709 = prim == ColorPrimaries::BT709;
-
-    if (header.compression != TextureCompression::NONE && !is_float)
-    {
-        TextureCompression info(header.compression);
-        plan.bitmap_format = decodeBitmapFormat(header);
-        if (!info.isLinear())
-        {
-            plan.convert = true;
-            plan.format = VK_FORMAT_R16G16B16A16_SFLOAT;
-        }
-        else
-        {
-            plan.format = VK_FORMAT_R8G8B8A8_UNORM;
-        }
-        return plan;
-    }
 
     if (bt709 && !has_icc && !explicit_gamma)
     {
@@ -991,6 +977,11 @@ struct TextureDecoder::Impl
         const size_t bytes = size_t(tc.getBlocksX(header.width)) * tc.getBlocksY(header.height) * tc.bytes;
         const bool srgb = !tc.isLinear() || source == VK_FORMAT_BC7_SRGB_BLOCK;
         const bool hdr = astc_hdr || source == VK_FORMAT_BC6H_UFLOAT_BLOCK || source == VK_FORMAT_BC6H_SFLOAT_BLOCK;
+        // Keep the CPU colour plan if the block view would apply the wrong transfer.
+        if (header.compression && !hdr && header.color.transfer != TransferFunction::Unspecified &&
+            srgb != (header.color.transfer == TransferFunction::sRGB))
+            return;
+
         VkFormat output = source;
         VkImageFormatProperties props;
         const auto usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;

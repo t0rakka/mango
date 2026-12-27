@@ -138,6 +138,28 @@ static void testBlocks(VkPhysicalDevice physical, VkDevice device, VkQueue queue
     VkPhysicalDeviceFeatures supported;
     vkGetPhysicalDeviceFeatures(physical, &supported);
     TextureDecoder decoder(physical, device, queue, family, allocator);
+
+    // PVR v3 uses the same PVRTC2 block layout for linear and sRGB data.
+    if (isImageDecoder(".pvr"))
+    {
+        for (u32 format : { 4u, 5u }) // PVRTC2 2 bpp, 4 bpp
+        for (u32 srgb : { 0u, 1u })
+        {
+            const u32 header[] = { 0x03525650, 0, format, 0, srgb, 0, 16, 16, 1, 1, 1, 1, 0 };
+            std::vector<u8> file(sizeof(header) + (format == 4 ? 64 : 128));
+            std::memcpy(file.data(), header, sizeof(header));
+            TextureResult result;
+            CHECK(decoder.decode(ConstMemory(file.data(), file.size()), ".pvr",
+                [&](const TextureResult& value) { result = value; }));
+            decoder.wait();
+            CHECK(result.status == TextureStatus::Ready);
+            CHECK(result.info.color.transfer == (srgb ? TransferFunction::sRGB : TransferFunction::Linear));
+            CHECK(result.info.format == (srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM));
+            CHECK(result.info.linear == !srgb);
+            allocator.destroyImage(result.image);
+        }
+    }
+
 #ifdef MANGO_KTX2_DATA
     for (const char* path : { "etc1s_red5.ktx2", "uastc_piwelflower.ktx2", "uastc_hdr_entrance.ktx2" })
     {

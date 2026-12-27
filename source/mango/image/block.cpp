@@ -1416,19 +1416,22 @@ namespace mango::image
     TextureCompression::TextureCompression(u32 compression)
         : compression(compression)
     {
-        const TextureCompression* info = &g_blockTable[0];
+        const TextureCompression* info = nullptr;
 
         for (const auto& node : g_blockTable)
         {
-            // ignore flags when comparing
-            if ((node.compression & ~MASK) == (compression & ~MASK))
+            // PVRTC2 shares the block index between linear and sRGB variants.
+            // Prefer an exact match, retaining the first layout as a fallback.
+            if (node.compression == compression)
             {
                 info = &node;
                 break;
             }
+            if (!info && (node.compression & ~MASK) == (compression & ~MASK))
+                info = &node;
         }
 
-        *this = *info;
+        *this = info ? *info : g_blockTable[0];
         this->compression = compression;
     }
 

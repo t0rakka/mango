@@ -1392,6 +1392,9 @@ namespace
                 TextureCompression info(desc.compression);
                 header.format = info.format;
                 header.linear = info.isLinear();
+                // A DFD can override the block transfer below. Without one,
+                // keep the CPU colour plan consistent with the Vulkan format.
+                header.color.transfer = header.linear ? TransferFunction::Linear : TransferFunction::sRGB;
             }
 
             printLine(Print::Debug, "");

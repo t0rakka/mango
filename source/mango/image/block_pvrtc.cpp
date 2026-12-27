@@ -381,6 +381,15 @@ namespace
         int i32NumXWords = (int)(ui32Width / ui32WordWidth);
         int i32NumYWords = (int)(ui32Height / ui32WordHeight);
 
+        // Interleave only the bits shared by both axes. Rectangular PVRTC1
+        // images store consecutive square tiles along the longer axis.
+        const u32 side = std::min(i32NumXWords, i32NumYWords);
+        const u32 mask = side - 1;
+        auto word = [=](u32 x, u32 y)
+        {
+            return pWordMembers + size_t((x | y) & ~mask) * side + u32_interleave_bits(y & mask, x & mask);
+        };
+
         // For each row of words
         for (int wordY = 0; wordY < i32NumYWords; wordY++)
         {
@@ -389,10 +398,10 @@ namespace
             int y0 = wrapWordIndex(i32NumYWords, wordY - 1);
             int y1 = wrapWordIndex(i32NumYWords, wordY);
 
-            PVRTCWord* P = pWordMembers + u32_interleave_bits(y0, x0);
-            PVRTCWord* Q = pWordMembers + u32_interleave_bits(y0, x1);
-            PVRTCWord* R = pWordMembers + u32_interleave_bits(y1, x0);
-            PVRTCWord* S = pWordMembers + u32_interleave_bits(y1, x1);
+            PVRTCWord* P = word(x0, y0);
+            PVRTCWord* Q = word(x1, y0);
+            PVRTCWord* R = word(x0, y1);
+            PVRTCWord* S = word(x1, y1);
 
             u8 i32ModulationValues[8][16];
 
@@ -431,8 +440,8 @@ namespace
  
                 P = Q;
                 R = S;
-                Q = pWordMembers + u32_interleave_bits(y0, x1);
-                S = pWordMembers + u32_interleave_bits(y1, x1);
+                Q = word(x1, y0);
+                S = word(x1, y1);
 
                 moveModulationValues(i32ModulationValues, ui32WordWidth, ui8Bpp);
                 unpackModulations(*Q, ui32WordWidth, 0,              i32ModulationValues, ui8Bpp);
@@ -1189,9 +1198,11 @@ namespace mango::image
         switch (info.compression)
         {
             case TextureCompression::PVRTC2_RGBA_2BPP:
+            case TextureCompression::PVRTC2_2BPP_SRGB_BLOCK_IMG:
                 pvrtc2_2bit_decompress(input, output.image, output.stride, output.width, output.height);
                 break;
             case TextureCompression::PVRTC2_RGBA_4BPP:
+            case TextureCompression::PVRTC2_4BPP_SRGB_BLOCK_IMG:
                 pvrtc2_4bit_decompress(input, output.image, output.stride, output.width, output.height);
                 break;
             default:
