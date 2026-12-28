@@ -1,12 +1,7 @@
 
 list(APPEND EXAMPLES
-    bitmap
-    concurrency
     compress
     container
-    endian
-    filesystem
-    memory
     particle
 )
 

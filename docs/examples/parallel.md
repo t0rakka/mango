@@ -91,6 +91,38 @@ the flag. Pending tasks can be skipped. Running tasks can check
 `isCancelled()` at suitable boundaries. Request cancellation from outside
 the queue so a task never ends up waiting for itself.
 
+### Keep data alive across jobs
+
+A helper can return while its work is still queued if the caller owns the
+queue. Capture a copy of the allocation owner in each job. Here each job
+fills a different row of the same buffer.
+
+```cpp
+#include <mango/core/memory.hpp>
+#include <mango/core/thread.hpp>
+#include <algorithm>
+
+mango::SharedMemory makeGradient(mango::ConcurrentQueue& jobs)
+{
+    mango::SharedMemory pixels(256 * 256);
+    for (int y = 0; y < 256; ++y)
+    {
+        jobs.enqueue([pixels, y]
+        {
+            mango::Memory image = pixels;
+            std::fill_n(image.address + y * 256, 256, mango::u8(y));
+        });
+    }
+    return pixels;
+}
+```
+
+Call `jobs.wait()` before reading the completed image. Copying
+`SharedMemory` keeps the bytes alive even if the caller discards the result
+early. It does nothing to order reads and writes. Capturing a
+[plain memory view](memory.md#who-owns-the-bytes) would copy only the
+address and size.
+
 ## Divide a range
 
 Here a flat grayscale image has one byte per pixel and no row padding. The

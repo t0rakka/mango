@@ -1,333 +1,212 @@
 /*
     MANGO Multimedia Development Platform
-    Copyright (C) 2012-2021 Twilight Finland 3D Oy Ltd. All rights reserved.
+    Copyright (C) 2012-2026 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
-#include <mango/mango.hpp>
-#include <algorithm>
+#include <mango/core/memory.hpp>
+#include <mango/core/timer.hpp>
+#include <mango/math/vector.hpp>
+#include <cstdio>
 #include <random>
 
 using namespace mango;
 using namespace mango::math;
 
-// ----------------------------------------------------------------------
-// helpers
-// ----------------------------------------------------------------------
-
 namespace
 {
+    constexpr size_t count = 1'000'000;
+    constexpr int frames = 60;
+    constexpr size_t lanes = float32x4::VectorSize;
+    constexpr size_t groups = count / lanes;
+    static_assert(count % lanes == 0);
 
-    std::random_device rd;
-    std::mt19937 mt(rd());
-    std::uniform_real_distribution<float> dist(-1.0, 1.0);
-
-    inline float32x4 random_float32x4(float w)
+    // Only the first layout interleaves these cold fields with the hot data.
+    struct Appearance
     {
-        float x = dist(mt);
-        float y = dist(mt);
-        float z = dist(mt);
-        return float32x4(x, y, z, w);
-    }
-
-} // namespace
-
-// ----------------------------------------------------------------------
-// method1: AoS - Array of Structures
-// ----------------------------------------------------------------------
-
-/*
-    This method wastes memory bandwidth for reading data which is not needed
-    and writing data that doesn't change.
-*/
-
-namespace method1
-{
-
-    struct Particle
-    {
-        float32x4 position; // this is the only mutable data in the transform() method
-        float32x4 velocity;
         u32 color;
         float radius;
         float rotation;
     };
 
-    struct Scene
+    struct Particle
     {
-        AlignedStorage<Particle> particles;
+        float32x4 position;
+        float32x4 velocity;
+        Appearance appearance;
+    };
 
-        Scene(int count)
-            : particles(count)
-        {
-            for (auto &particle : particles)
-            {
-                particle.position = random_float32x4(1.0f);
-                particle.velocity = random_float32x4(0.0f);
-            }
-        }
+    struct ArrayOfStructures
+    {
+        AlignedStorage<Particle> particles { count };
 
-        void transform()
+        void update()
         {
-            for (auto &particle : particles)
-            {
-                particle.position += particle.velocity;
-            }
+            for (auto& p : particles)
+                p.position += p.velocity;
         }
     };
 
-} // namespace
-
-// ----------------------------------------------------------------------
-// method2: SoA - Structure of Arrays
-// ----------------------------------------------------------------------
-
-/*
-    This method is slightly better as it writes to continuous memory w/o any holes.
-*/
-
-namespace method2
-{
-
-    struct Scene
+    struct SeparateVectors
     {
-        AlignedStorage<float32x4> positions;
-        AlignedStorage<float32x4> velocities;
-        std::vector<u32> colors;
-        std::vector<float> radiuses;
-        std::vector<float> rotations;
+        AlignedStorage<float32x4> positions { count };
+        AlignedStorage<float32x4> velocities { count };
 
-        Scene(int count)
-            : positions(count)
-            , velocities(count)
-            , colors(count)
-            , radiuses(count)
-            , rotations(count)
+        void update()
         {
-            for (auto &position : positions)
-            {
-                position = random_float32x4(1.0f);
-            }
-
-            for (auto &velocity : velocities)
-            {
-                velocity = random_float32x4(1.0f);
-            }
-        }
-
-        void transform()
-        {
-            const size_t count = positions.size();
             for (size_t i = 0; i < count; ++i)
-            {
                 positions[i] += velocities[i];
+        }
+    };
+
+    // Each SIMD lane holds the same coordinate of a different particle.
+    // Control the low address bits so both experiments use the same loop
+    // and differ only in where the six streams begin.
+    constexpr size_t spacing = 128 / sizeof(float32x4);
+
+    struct Axis
+    {
+        AlignedStorage<float32x4> storage { groups + 5 * spacing, 4096 };
+        float32x4* data;
+
+        explicit Axis(size_t offset)
+            : data(storage.data() + offset)
+        {
+        }
+    };
+
+    struct SeparateAxes
+    {
+        Axis x, y, z, vx, vy, vz;
+
+        explicit SeparateAxes(size_t step)
+            : x(0), y(step), z(2 * step), vx(3 * step), vy(4 * step), vz(5 * step)
+        {
+        }
+
+        void update()
+        {
+            for (size_t i = 0; i < groups; ++i)
+            {
+                x.data[i] += vx.data[i];
+                y.data[i] += vy.data[i];
+                z.data[i] += vz.data[i];
             }
         }
     };
 
-} // namespace
-
-// ----------------------------------------------------------------------
-// method3: SoA w/ 100% SIMD register utilization
-// ----------------------------------------------------------------------
-
-/*
-    This method does not waste 25% of ram for storing the w-coordinate which
-    is a constant value. It was stored in the earlier methods for alignment.
-*/
-
-namespace method3
-{
-
-    struct Scene
+    struct PackedAxes
     {
-        AlignedStorage<float32x4> xpositions;
-        AlignedStorage<float32x4> ypositions;
-        AlignedStorage<float32x4> zpositions;
-        AlignedStorage<float32x4> xvelocities;
-        AlignedStorage<float32x4> yvelocities;
-        AlignedStorage<float32x4> zvelocities;
+        // Keep the three SIMD vectors for each group of four particles together.
+        using XYZ = Vector<float32x4, 3>;
+        AlignedStorage<XYZ> positions { groups };
+        AlignedStorage<XYZ> velocities { groups };
 
-        std::vector<u32> colors;
-        std::vector<float> radiuses;
-        std::vector<float> rotations;
-
-        Scene(int count)
-            : xpositions(count / 4)
-            , ypositions(count / 4)
-            , zpositions(count / 4)
-            , xvelocities(count / 4)
-            , yvelocities(count / 4)
-            , zvelocities(count / 4)
-            , colors(count)
-            , radiuses(count)
-            , rotations(count)
+        void update()
         {
-            count /= 4;
-            for (int i = 0; i < count; ++i)
-            {
-                xpositions[i] = random_float32x4(1.0f);
-                ypositions[i] = random_float32x4(1.0f);
-                zpositions[i] = random_float32x4(2.0f);
-                xvelocities[i] = random_float32x4(1.0f);
-                yvelocities[i] = random_float32x4(2.0f);
-                zvelocities[i] = random_float32x4(5.0f);
-            }
-        }
-
-        void transform()
-        {
-            const size_t count = xpositions.size();
-            for (size_t i = 0; i < count; ++i)
-            {
-                xpositions[i] += xvelocities[i];
-                ypositions[i] += yvelocities[i];
-                zpositions[i] += zvelocities[i];
-            }
-        }
-    };
-
-} // namespace
-
-// ----------------------------------------------------------------------
-// method4: SoA with vector types
-// ----------------------------------------------------------------------
-
-namespace method4
-{
-
-    // configure SIMD vector type
-    using VectorType = float32x4;
-
-    // 3-dimensional vector of VectorType
-    using PackedVector = Vector<VectorType, 3>;
-
-    constexpr size_t N = VectorType::VectorSize;
-
-    VectorType vrandom()
-    {
-        VectorType v;
-        for (size_t i = 0; i < N; ++i)
-        {
-            v[i] = dist(mt);
-        }
-        return v;
-    }
-
-    struct Scene
-    {
-        AlignedStorage<PackedVector> positions;
-        AlignedStorage<PackedVector> velocities;
-        std::vector<u32> colors;
-        std::vector<float> radiuses;
-        std::vector<float> rotations;
-
-        Scene(size_t count)
-            : positions(count / N)
-            , velocities(count / N)
-            , colors(count)
-            , radiuses(count)
-            , rotations(count)
-        {
-            count /= N;
-            for (size_t i = 0; i < count; ++i)
-            {
-                positions[i].x = vrandom();
-                positions[i].y = vrandom();
-                positions[i].z = vrandom();
-                velocities[i].x = vrandom();
-                velocities[i].y = vrandom();
-                velocities[i].z = vrandom();
-            }
-        }
-
-        void transform()
-        {
-            const size_t count = positions.size();
-            for (size_t i = 0; i < count; ++i)
+            for (size_t i = 0; i < groups; ++i)
             {
                 positions[i].x += velocities[i].x;
                 positions[i].y += velocities[i].y;
                 positions[i].z += velocities[i].z;
             }
-
-            /* generated code with g++ 7.1
-
-            .L631:
-            movaps  (%rax), %xmm0
-            addq    $48, %rax
-            addq    $48, %rcx
-            addps   -48(%rcx), %xmm0
-            movaps  %xmm0, -48(%rax)
-            movaps  -32(%rax), %xmm0
-            addps   -32(%rcx), %xmm0
-            movaps  %xmm0, -32(%rax)
-            movaps  -16(%rax), %xmm0
-            addps   -16(%rcx), %xmm0
-            movaps  %xmm0, -16(%rax)
-            cmpq    %rax, %rsi
-            jne     .L631
-
-            */
         }
     };
 
-} // namespace
-
-// ----------------------------------------------------------------------
-// main()
-// ----------------------------------------------------------------------
-
-/*
-    Timings on i7 3770K processor using AVX instructions for 1,000,000 particles and 60 frames:
-
-    method1: 263 ms (228 fps)
-    method2: 151 ms (397 fps)
-    method3: 121 ms (495 fps)
-    method4: 110 ms (545 fps)
-
-    Conclusion: the effects of memory layout can double the performance.
-*/
-
-int main(int argc, const char* argv[])
-{
-    const int count = 1000 * 1000;
-
-    method1::Scene scene1(count);
-    method2::Scene scene2(count);
-    method3::Scene scene3(count);
-    method4::Scene scene4(count);
-
-    u64 time1 = 0;
-    u64 time2 = 0;
-    u64 time3 = 0;
-    u64 time4 = 0;
-
-    const int frames = 60;
-
-    for (int i = 0; i < frames; ++i)
+    template <typename Scene>
+    u64 measure(Scene& scene)
     {
-        u64 s0 = Time::ms();
-        scene1.transform();
-
-        u64 s1 = Time::ms();
-        scene2.transform();
-
-        u64 s2 = Time::ms();
-        scene3.transform();
-
-        u64 s3 = Time::ms();
-        scene4.transform();
-
-        u64 s4 = Time::ms();
-
-        time1 += (s1 - s0);
-        time2 += (s2 - s1);
-        time3 += (s3 - s2);
-        time4 += (s4 - s3);
+        const u64 start = Time::ns();
+        scene.update();
+        return Time::ns() - start;
     }
 
-    printf("Rendered %d frames in...\n", frames);
-    printf("time: %d ms (%d fps)\n", int(time1), int(frames * 1000 / time1));
-    printf("time: %d ms (%d fps)\n", int(time2), int(frames * 1000 / time2));
-    printf("time: %d ms (%d fps)\n", int(time3), int(frames * 1000 / time3));
-    printf("time: %d ms (%d fps)\n", int(time4), int(frames * 1000 / time4));
+    void report(const char* layout, u64 ns)
+    {
+        const double ms = ns / 1e6;
+        std::printf("%-42s %10.2f %10.3f %10.0f\n", layout, ms, ms / frames, frames * 1000 / ms);
+    }
+}
+
+int main()
+{
+    ArrayOfStructures aos;
+    SeparateVectors vectors;
+    SeparateAxes aligned(0);
+    SeparateAxes staggered(spacing);
+    PackedAxes packed;
+
+    // Give every layout identical inputs. Separate layouts omit unused appearance data.
+    std::mt19937 random(42);
+    std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+    for (size_t i = 0; i < count; ++i)
+    {
+        const size_t group = i / lanes;
+        const size_t lane = i % lanes;
+        auto& p = aos.particles[i];
+        p.position = float32x4(dist(random), dist(random), dist(random), 1.0f);
+        p.velocity = float32x4(dist(random), dist(random), dist(random), 0.0f);
+        vectors.positions[i] = p.position;
+        vectors.velocities[i] = p.velocity;
+
+        for (auto* axes : { &aligned, &staggered })
+        {
+            axes->x.data[group][lane] = p.position.x;
+            axes->y.data[group][lane] = p.position.y;
+            axes->z.data[group][lane] = p.position.z;
+            axes->vx.data[group][lane] = p.velocity.x;
+            axes->vy.data[group][lane] = p.velocity.y;
+            axes->vz.data[group][lane] = p.velocity.z;
+        }
+        auto& pos = packed.positions[group];
+        auto& vel = packed.velocities[group];
+        pos.x[lane] = p.position.x;
+        pos.y[lane] = p.position.y;
+        pos.z[lane] = p.position.z;
+        vel.x[lane] = p.velocity.x;
+        vel.y[lane] = p.velocity.y;
+        vel.z[lane] = p.velocity.z;
+    }
+
+    u64 t1 = 0, t2 = 0, t3 = 0, t3b = 0, t4 = 0;
+    for (int frame = 0; frame < frames; ++frame)
+    {
+        t1 += measure(aos);
+        t2 += measure(vectors);
+        t3 += measure(aligned);
+        t3b += measure(staggered);
+        t4 += measure(packed);
+    }
+
+    // Consume every updated position outside the timed region.
+    for (size_t i = 0; i < count; ++i)
+    {
+        const auto& p = aos.particles[i].position;
+        const auto& v = vectors.positions[i];
+        const size_t group = i / lanes;
+        const size_t lane = i % lanes;
+        const auto& q = packed.positions[group];
+        auto matches = [&](const SeparateAxes& axes)
+        {
+            return p.x == axes.x.data[group][lane] && p.y == axes.y.data[group][lane]
+                && p.z == axes.z.data[group][lane];
+        };
+        if (p.x != v.x || p.y != v.y || p.z != v.z || !matches(aligned) || !matches(staggered)
+            || p.x != q.x[lane] || p.y != q.y[lane] || p.z != q.z[lane])
+        {
+            std::fprintf(stderr, "Position mismatch at particle %zu\n", i);
+            return 1;
+        }
+    }
+
+    std::printf("Particle update: %zu particles x %d frames, single CPU thread\n", count, frames);
+    std::printf("Timing position += velocity only (no rendering)\n\n");
+    std::printf("%-42s %10s %10s %10s\n", "Memory layout", "Total ms", "ms/frame", "Frames/s");
+    report("1   AoS: position, velocity, appearance", t1);
+    report("2   SoA: separate XYZW vectors", t2);
+    report("3a  SoA: six XYZ arrays, aligned starts", t3);
+    report("3b  SoA: six XYZ arrays, staggered starts", t3b);
+    report("4   Packed XYZ: four particles per group", t4);
+    std::printf("\n3a and 3b use the same SIMD loop over X, Y, Z and their velocities.\n"
+                "3a starts all six arrays on 4 KiB boundaries. 3b offsets each successive\n"
+                "array by 128 bytes to test sensitivity to matching address bits.\n"
+                "All five layouts produced identical XYZ positions.\n");
 }

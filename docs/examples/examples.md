@@ -6,7 +6,7 @@
 
 | Source directory | Start with |
 | --- | --- |
-| [Core](../../examples/misc/) | [Concurrency](../../examples/misc/concurrency.cpp) · [Compression](../../examples/misc/compress.cpp) · [Filesystem](../../examples/misc/filesystem.cpp) |
+| [Core](../../examples/misc/) | [Compression](../../examples/misc/compress.cpp) · [Directory and archive listing](../../examples/misc/container.cpp) |
 | [Audio](audio.md) | [Play a track](../../examples/misc/audio_play.cpp) |
 | [Images](../../examples/image/) | [Asynchronous decoding](../../examples/image/async_decode.cpp) · [JPEG benchmark](../../examples/image/jpeg_benchmark/jpeg_benchmark.cpp) · [PNG benchmark](../../examples/image/png_benchmark/png_benchmark.cpp) |
 | [OpenGL](../../examples/opengl/) | [First window](../../examples/opengl/basic.cpp) · [Image viewer](../../examples/opengl/imageview.cpp) · [Bicubic resizing](../../examples/opengl/bicubic.cpp) |
@@ -18,12 +18,17 @@ From the repository root, configure the build and select a target by name.
 
 ```sh
 cmake -S . -B build -DMANGO_BUILD_EXAMPLES=ON
-cmake --build build --target concurrency
+cmake --build build --target container
+./build/examples/misc/container examples/misc
 ```
 
 With Ninja, the executable is in `build/examples/misc/`. Other targets include
 `compress`, `async_decode` and `jpeg_benchmark`. OpenGL examples require the
 OpenGL module. Vulkan examples require both Vulkan and window support.
+
+## Code examples
+
+[Memory and byte order](memory.md) · [Queue lifetimes](parallel.md#keep-data-alive-across-jobs) · [Directory traversal](filesystem.md#walk-a-directory-tree) · [Decoding into an atlas](image.md#format-conversion-and-target-surfaces)
 
 ## Follow one asset through Mango
 

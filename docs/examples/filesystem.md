@@ -55,6 +55,32 @@ Path pathB(pathA, "bar/");
 File file(pathB, "test.txt");
 ```
 
+### Walk a directory tree
+
+Pass the current `Path` into each recursive call to reuse the parent mapping.
+This counts files under a directory or inside an archive you opened explicitly.
+
+```cpp
+size_t countFiles(const Path& parent)
+{
+    size_t count = 0;
+    for (const auto& entry : parent)
+    {
+        if (!entry.isDirectory())
+            ++count;
+        else if (!entry.isContainer())
+            count += countFiles(Path(parent, entry.name));
+    }
+    return count;
+}
+```
+
+For example, `countFiles(Path("assets.zip/"))` descends into ordinary
+folders and skips the virtual directories for nested archives. Opening
+every nested container can keep several decompressed archives in memory
+at once. To read a file's contents directly, pass the `File` to a
+[binary record reader](memory.md#read-a-record) or an image decoder.
+
 ### Native Filesystem Integration
 
 Even when creating a `File` object without a container in the path, there's still an OS native data provider path created internally:

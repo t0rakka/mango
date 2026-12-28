@@ -8,6 +8,10 @@ Play effects, stream music and mix procedural audio with a device or an offline 
 
 ## Core
 
+### [Memory and byte order](examples/memory.md)
+
+Read a binary record from a mapped file or a buffer. Check the payload size, take a slice and choose how to keep the bytes alive.
+
 ### [Concurrency](examples/parallel.md)
 
 Choose how to distribute work and when to wait for results. Follow a PNG encoder from independent compression tasks to ordered writes.

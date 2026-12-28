@@ -108,21 +108,34 @@ if (decoder.isDecoder())
 
 ### Format Conversion and Target Surfaces
 
-Mango provides sophisticated format conversion through the `DecodeTargetBitmap` class, which handles cases where the target format differs from the source:
+A `Surface` can describe a rectangle inside another surface. To populate
+a texture atlas, give the decoder that rectangle as its destination.
+The rows keep the atlas stride, so each row starts at the right offset
+even when the tile is much narrower than the atlas.
 
 ```cpp
-// Target surface in different format
-Bitmap target(width, height, Format(32, Format::UNORM, Format::BGRA, 8, 8, 8, 8));
+bool decodeTile(const Surface& atlas, int x, int y,
+                ConstMemory bytes, const std::string& filename)
+{
+    ImageDecoder decoder(bytes, filename);
+    if (!decoder.isDecoder())
+        return false;
 
-// Create decode target that handles format conversion
-DecodeTargetBitmap decode_target(target, header.width, header.height, header.format);
+    const ImageHeader header = decoder.header();
+    if (!header || x < 0 || y < 0 || x >= atlas.width || y >= atlas.height ||
+        header.width > atlas.width - x || header.height > atlas.height - y)
+        return false;
 
-// Decode directly to target (with automatic conversion)
-ImageDecodeStatus status = decoder.decode(decode_target, options);
-
-// Resolve any temporary buffers
-decode_target.resolve();
+    Surface tile(atlas, x, y, header.width, header.height);
+    return decoder.decode(tile).success;
+}
 ```
+
+Matching the atlas format to `header.format` gives the codec a chance to
+write pixels directly. A different destination format can require a
+temporary bitmap and conversion. Check `ImageDecodeStatus::direct` if
+you need to know which happened. The bounds check rejects a partial tile
+before the surface constructor can clip it.
 
 ### Block-Compressed Texture Formats
 
