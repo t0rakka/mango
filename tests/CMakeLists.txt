@@ -39,6 +39,10 @@ set(MANGO_TESTS
     quantize_test
 )
 
+if (TARGET mango-audio)
+    list(APPEND MANGO_TESTS audio_test)
+endif ()
+
 if (IMAGE_FORMAT_EXR)
     list(APPEND MANGO_TESTS exr_test)
 endif ()

@@ -2,6 +2,10 @@
 
 [Installation](installation/setup.md) · [Examples](examples/examples.md) · [Project overview](../README.md)
 
+## [Stereo audio](examples/audio.md)
+
+Play effects, stream music and mix procedural audio with a device or an offline buffer.
+
 ## Core
 
 ### [Concurrency](examples/parallel.md)

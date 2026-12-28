@@ -10,6 +10,10 @@ list(APPEND EXAMPLES
     particle
 )
 
+if (TARGET mango-audio)
+    list(APPEND EXAMPLES audio_play)
+endif ()
+
 foreach(example IN LISTS EXAMPLES)
     add_executable(${example} ${example}.cpp)
     set_target_properties(${example} PROPERTIES FOLDER "examples/misc")

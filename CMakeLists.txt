@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.19)
 project(mango
-        VERSION 3.19.0
+        VERSION 3.19.1
         DESCRIPTION "C++ Graphics Library for the NÖRDS"
         LANGUAGES CXX C)
 
@@ -29,7 +29,7 @@ endif ()
 # MANGO_BUILD_<name> once, unless that is already set (a fresh -DMANGO_BUILD_<name> wins),
 # and the old cache entry is removed.
 if (MANGO_IS_TOP_LEVEL)
-    foreach (_name IN ITEMS WINDOW OPENGL VULKAN IMPORT3D EXAMPLES TOOLS TESTS)
+    foreach (_name IN ITEMS WINDOW OPENGL VULKAN IMPORT3D AUDIO EXAMPLES TOOLS TESTS)
         if (DEFINED CACHE{BUILD_${_name}})
             if (NOT DEFINED CACHE{MANGO_BUILD_${_name}})
                 set(MANGO_BUILD_${_name} "${BUILD_${_name}}" CACHE BOOL "Build ${_name} support")
@@ -45,6 +45,7 @@ endif ()
 OPTION(MANGO_BUILD_WINDOW   "Build mango-window (OpenGL and Vulkan presentation)" ${MANGO_IS_TOP_LEVEL})
 OPTION(MANGO_BUILD_OPENGL   "Build OpenGL support"                  ${MANGO_IS_TOP_LEVEL})
 OPTION(MANGO_BUILD_VULKAN   "Build the mango-vulkan library"        ${MANGO_IS_TOP_LEVEL})
+OPTION(MANGO_BUILD_AUDIO    "Build stereo audio support"            ${MANGO_IS_TOP_LEVEL})
 OPTION(MANGO_BUILD_IMPORT3D "Build Import3D support"                ${MANGO_IS_TOP_LEVEL})
 OPTION(MANGO_BUILD_EXAMPLES "Build examples"                        ${MANGO_IS_TOP_LEVEL})
 OPTION(MANGO_BUILD_TOOLS    "Build tools"                           ${MANGO_IS_TOP_LEVEL})
@@ -69,7 +70,7 @@ OPTION(MANGO_VMA_IMPLEMENTATION "Compile the vendored VMA implementation into ma
 
 # The rest of this file reads BUILD_<name> as plain variables set from the MANGO_ options,
 # so a parent's own BUILD_TESTS does not leak in.
-foreach (_name IN ITEMS WINDOW OPENGL VULKAN IMPORT3D EXAMPLES TOOLS TESTS)
+foreach (_name IN ITEMS WINDOW OPENGL VULKAN IMPORT3D AUDIO EXAMPLES TOOLS TESTS)
     set(BUILD_${_name} ${MANGO_BUILD_${_name}})
 endforeach ()
 
@@ -189,6 +190,7 @@ if (MANGO_IS_TOP_LEVEL AND BUILD_ALL)
     set(BUILD_WINDOW      ON)
     set(BUILD_OPENGL      ON)
     set(BUILD_VULKAN      ON)
+    set(BUILD_AUDIO       ON)
     set(BUILD_IMPORT3D    ON)
     set(BUILD_EXAMPLES    ON)
     set(BUILD_TOOLS       ON)
@@ -203,6 +205,7 @@ if (MANGO_IS_TOP_LEVEL AND BUILD_MINIMAL)
     set(BUILD_WINDOW     OFF)
     set(BUILD_OPENGL     OFF)
     set(BUILD_VULKAN     OFF)
+    set(BUILD_AUDIO      OFF)
     set(BUILD_IMPORT3D   OFF)
     set(BUILD_EXAMPLES   OFF)
     set(BUILD_TOOLS      OFF)
@@ -1513,6 +1516,7 @@ message("[Build Options]")
 message("    BUILD_WINDOW:             " ${BUILD_WINDOW})
 message("    BUILD_OPENGL:             " ${BUILD_OPENGL})
 message("    BUILD_VULKAN:             " ${BUILD_VULKAN})
+message("    BUILD_AUDIO:              " ${BUILD_AUDIO})
 message("    BUILD_IMPORT3D:           " ${BUILD_IMPORT3D})
 message("    BUILD_EXAMPLES:           " ${BUILD_EXAMPLES})
 message("    BUILD_TOOLS:              " ${BUILD_TOOLS})

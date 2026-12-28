@@ -9,3 +9,6 @@
 #include <mango/image/image.hpp>
 #include <mango/simd/simd.hpp>
 #include <mango/math/math.hpp>
+#if defined(MANGO_BUILD_AUDIO)
+#include <mango/audio/audio.hpp>
+#endif

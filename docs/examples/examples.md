@@ -7,6 +7,7 @@
 | Source directory | Start with |
 | --- | --- |
 | [Core](../../examples/misc/) | [Concurrency](../../examples/misc/concurrency.cpp) · [Compression](../../examples/misc/compress.cpp) · [Filesystem](../../examples/misc/filesystem.cpp) |
+| [Audio](audio.md) | [Play a track](../../examples/misc/audio_play.cpp) |
 | [Images](../../examples/image/) | [Asynchronous decoding](../../examples/image/async_decode.cpp) · [JPEG benchmark](../../examples/image/jpeg_benchmark/jpeg_benchmark.cpp) · [PNG benchmark](../../examples/image/png_benchmark/png_benchmark.cpp) |
 | [OpenGL](../../examples/opengl/) | [First window](../../examples/opengl/basic.cpp) · [Image viewer](../../examples/opengl/imageview.cpp) · [Bicubic resizing](../../examples/opengl/bicubic.cpp) |
 | [Vulkan](../../examples/vulkan/) | [First window](../../examples/vulkan/vkbasic.cpp) · [Image viewer](../../examples/vulkan/vkimageview.cpp) · [Color quantization](../../examples/vulkan/vkquantize.cpp) |
