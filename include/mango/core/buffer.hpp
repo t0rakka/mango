@@ -76,6 +76,8 @@ namespace mango
         operator u8* () const;
         u8* data() const;
 
+        void reserve(size_t bytes) { m_buffer.reserve(bytes); }
+
         // interface
         u64 size() const override;
         u64 offset() const override;

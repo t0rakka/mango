@@ -12,7 +12,7 @@
 #include <mango/core/endian.hpp>
 #include <mango/core/cpuinfo.hpp>
 #include <mango/core/print.hpp>
-#include <mango/core/thread.hpp>
+#include <mango/core/parallel.hpp>
 #include <mango/core/timer.hpp>
 #include "jpeg.hpp"
 
@@ -450,118 +450,107 @@ namespace mango::image::jpeg
         const float scaleX = float(gw) / float(width);
         const float scaleY = float(gh) / float(height);
 
-        ConcurrentQueue queue("jpeg.ultrahdr");
-
-        const int bandHeight = 64;
-
-        for (int y0 = 0; y0 < height; y0 += bandHeight)
+        parallel_for(0, height, [&](int y0, int y1)
         {
-            const int y1 = std::min(y0 + bandHeight, height);
-
-            queue.enqueue([&, y0, y1]
+            if (interface && interface->cancelled)
             {
-                if (interface && interface->cancelled)
+                return;
+            }
+
+            // bilinear sample of a gain map channel at fractional (fx, fy),
+            // returned in [0, 255]
+            auto sampleGain = [&] (float fx, float fy, int c) -> float
+            {
+                if (fx < 0.0f) fx = 0.0f;
+                if (fy < 0.0f) fy = 0.0f;
+                float maxX = float(gw - 1);
+                float maxY = float(gh - 1);
+                if (fx > maxX) fx = maxX;
+                if (fy > maxY) fy = maxY;
+
+                const int x0 = int(fx);
+                const int y0g = int(fy);
+                const int x1 = std::min(x0 + 1, gw - 1);
+                const int y1g = std::min(y0g + 1, gh - 1);
+                const float tx = fx - float(x0);
+                const float ty = fy - float(y0g);
+
+                const u8* r0 = gain.address(0, y0g);
+                const u8* r1 = gain.address(0, y1g);
+                const float a = float(r0[x0 * 4 + c]);
+                const float b = float(r0[x1 * 4 + c]);
+                const float cc = float(r1[x0 * 4 + c]);
+                const float d = float(r1[x1 * 4 + c]);
+                const float top = a + (b - a) * tx;
+                const float bot = cc + (d - cc) * tx;
+                return top + (bot - top) * ty;
+            };
+
+            // interpolate the gain factor LUT at a fractional 8-bit position
+            auto factorFromSample = [&] (float s255, int c) -> float
+            {
+                if (s255 < 0.0f) s255 = 0.0f;
+                if (s255 > 255.0f) s255 = 255.0f;
+                const int i0 = int(s255);
+                const int i1 = std::min(i0 + 1, 255);
+                const float t = s255 - float(i0);
+                return gainFactor[c][i0] + (gainFactor[c][i1] - gainFactor[c][i0]) * t;
+            };
+
+            for (int y = y0; y < y1; ++y)
+            {
+                const u8* baseRow = base.address(0, y);
+                float16* destRow = dest.address<float16>(0, y);
+                const float fy = sameSize ? float(y) : ((float(y) + 0.5f) * scaleY - 0.5f);
+
+                for (int x = 0; x < width; ++x)
                 {
-                    return;
-                }
+                    const u8* bp = baseRow + x * 4;
+                    const float fx = sameSize ? float(x) : ((float(x) + 0.5f) * scaleX - 0.5f);
 
-                // bilinear sample of a gain map channel at fractional (fx, fy),
-                // returned in [0, 255]
-                auto sampleGain = [&] (float fx, float fy, int c) -> float
-                {
-                    if (fx < 0.0f) fx = 0.0f;
-                    if (fy < 0.0f) fy = 0.0f;
-                    float maxX = float(gw - 1);
-                    float maxY = float(gh - 1);
-                    if (fx > maxX) fx = maxX;
-                    if (fy > maxY) fy = maxY;
-
-                    const int x0 = int(fx);
-                    const int y0g = int(fy);
-                    const int x1 = std::min(x0 + 1, gw - 1);
-                    const int y1g = std::min(y0g + 1, gh - 1);
-                    const float tx = fx - float(x0);
-                    const float ty = fy - float(y0g);
-
-                    const u8* r0 = gain.address(0, y0g);
-                    const u8* r1 = gain.address(0, y1g);
-                    const float a = float(r0[x0 * 4 + c]);
-                    const float b = float(r0[x1 * 4 + c]);
-                    const float cc = float(r1[x0 * 4 + c]);
-                    const float d = float(r1[x1 * 4 + c]);
-                    const float top = a + (b - a) * tx;
-                    const float bot = cc + (d - cc) * tx;
-                    return top + (bot - top) * ty;
-                };
-
-                // interpolate the gain factor LUT at a fractional 8-bit position
-                auto factorFromSample = [&] (float s255, int c) -> float
-                {
-                    if (s255 < 0.0f) s255 = 0.0f;
-                    if (s255 > 255.0f) s255 = 255.0f;
-                    const int i0 = int(s255);
-                    const int i1 = std::min(i0 + 1, 255);
-                    const float t = s255 - float(i0);
-                    return gainFactor[c][i0] + (gainFactor[c][i1] - gainFactor[c][i0]) * t;
-                };
-
-                for (int y = y0; y < y1; ++y)
-                {
-                    const u8* baseRow = base.address(0, y);
-                    float16* destRow = dest.address<float16>(0, y);
-                    const float fy = sameSize ? float(y) : ((float(y) + 0.5f) * scaleY - 0.5f);
-
-                    for (int x = 0; x < width; ++x)
+                    if (baseIsHDR)
                     {
-                        const u8* bp = baseRow + x * 4;
-                        const float fx = sameSize ? float(x) : ((float(x) + 0.5f) * scaleX - 0.5f);
-
-                        if (baseIsHDR)
-                        {
-                            destRow[x * 4 + 0] = float16(srgbLinear[bp[0]]);
-                            destRow[x * 4 + 1] = float16(srgbLinear[bp[1]]);
-                            destRow[x * 4 + 2] = float16(srgbLinear[bp[2]]);
-                            destRow[x * 4 + 3] = float16(1.0f);
-                            continue;
-                        }
-
-                        if (singleChannel)
-                        {
-                            const float s = sampleGain(fx, fy, 0);
-                            for (int c = 0; c < 3; ++c)
-                            {
-                                const float lin = srgbLinear[bp[c]];
-                                const float factor = factorFromSample(s, c);
-                                const float hdr = (lin + metadata.offsetSdr[c]) * factor - metadata.offsetHdr[c];
-                                destRow[x * 4 + c] = float16(hdr);
-                            }
-                        }
-                        else
-                        {
-                            for (int c = 0; c < 3; ++c)
-                            {
-                                const float lin = srgbLinear[bp[c]];
-                                const float s = sampleGain(fx, fy, c);
-                                const float factor = factorFromSample(s, c);
-                                const float hdr = (lin + metadata.offsetSdr[c]) * factor - metadata.offsetHdr[c];
-                                destRow[x * 4 + c] = float16(hdr);
-                            }
-                        }
-
+                        destRow[x * 4 + 0] = float16(srgbLinear[bp[0]]);
+                        destRow[x * 4 + 1] = float16(srgbLinear[bp[1]]);
+                        destRow[x * 4 + 2] = float16(srgbLinear[bp[2]]);
                         destRow[x * 4 + 3] = float16(1.0f);
+                        continue;
                     }
-                }
 
-                if (interface)
-                {
-                    const float progress = float(y1) / float(height);
-                    ImageDecodeRect rect { 0, y0, width, y1 - y0, progress };
-                    interface->clipAndDispatch(dest, rect);
-                }
-            });
-        }
+                    if (singleChannel)
+                    {
+                        const float s = sampleGain(fx, fy, 0);
+                        for (int c = 0; c < 3; ++c)
+                        {
+                            const float lin = srgbLinear[bp[c]];
+                            const float factor = factorFromSample(s, c);
+                            const float hdr = (lin + metadata.offsetSdr[c]) * factor - metadata.offsetHdr[c];
+                            destRow[x * 4 + c] = float16(hdr);
+                        }
+                    }
+                    else
+                    {
+                        for (int c = 0; c < 3; ++c)
+                        {
+                            const float lin = srgbLinear[bp[c]];
+                            const float s = sampleGain(fx, fy, c);
+                            const float factor = factorFromSample(s, c);
+                            const float hdr = (lin + metadata.offsetSdr[c]) * factor - metadata.offsetHdr[c];
+                            destRow[x * 4 + c] = float16(hdr);
+                        }
+                    }
 
-        queue.wait();
+                    destRow[x * 4 + 3] = float16(1.0f);
+                }
+            }
+
+            if (interface)
+            {
+                const float progress = float(y1) / float(height);
+                ImageDecodeRect rect { 0, y0, width, y1 - y0, progress };
+                interface->clipAndDispatch(dest, rect);
+            }
+        }, 32);
     }
 
     void applyAppleGainMap(const Surface& dest, const Surface& base, const Surface& gain,
@@ -586,79 +575,68 @@ namespace mango::image::jpeg
         const float scaleX = float(gw) / float(width);
         const float scaleY = float(gh) / float(height);
 
-        ConcurrentQueue queue("jpeg.ultrahdr.apple");
-
-        const int bandHeight = 64;
-
-        for (int y0 = 0; y0 < height; y0 += bandHeight)
+        parallel_for(0, height, [&](int y0, int y1)
         {
-            const int y1 = std::min(y0 + bandHeight, height);
-
-            queue.enqueue([&, y0, y1]
+            if (interface && interface->cancelled)
             {
-                if (interface && interface->cancelled)
+                return;
+            }
+
+            // the gain map is single channel (grayscale); sample channel 0
+            auto sampleGain = [&] (float fx, float fy) -> float
+            {
+                if (fx < 0.0f) fx = 0.0f;
+                if (fy < 0.0f) fy = 0.0f;
+                const float maxX = float(gw - 1);
+                const float maxY = float(gh - 1);
+                if (fx > maxX) fx = maxX;
+                if (fy > maxY) fy = maxY;
+
+                const int x0 = int(fx);
+                const int y0g = int(fy);
+                const int x1 = std::min(x0 + 1, gw - 1);
+                const int y1g = std::min(y0g + 1, gh - 1);
+                const float tx = fx - float(x0);
+                const float ty = fy - float(y0g);
+
+                const u8* r0 = gain.address(0, y0g);
+                const u8* r1 = gain.address(0, y1g);
+                const float a = float(r0[x0 * 4]);
+                const float b = float(r0[x1 * 4]);
+                const float cc = float(r1[x0 * 4]);
+                const float d = float(r1[x1 * 4]);
+                const float top = a + (b - a) * tx;
+                const float bot = cc + (d - cc) * tx;
+                return (top + (bot - top) * ty) / 255.0f;
+            };
+
+            for (int y = y0; y < y1; ++y)
+            {
+                const u8* baseRow = base.address(0, y);
+                float16* destRow = dest.address<float16>(0, y);
+                const float fy = sameSize ? float(y) : ((float(y) + 0.5f) * scaleY - 0.5f);
+
+                for (int x = 0; x < width; ++x)
                 {
-                    return;
+                    const u8* bp = baseRow + x * 4;
+                    const float fx = sameSize ? float(x) : ((float(x) + 0.5f) * scaleX - 0.5f);
+                    const float g = sampleGain(fx, fy);
+                    const float mult = 1.0f + boost * g;
+
+                    destRow[x * 4 + 0] = float16(toLinear[bp[0]] * mult);
+                    destRow[x * 4 + 1] = float16(toLinear[bp[1]] * mult);
+                    destRow[x * 4 + 2] = float16(toLinear[bp[2]] * mult);
+                    destRow[x * 4 + 3] = float16(1.0f);
                 }
+            }
 
-                // the gain map is single channel (grayscale); sample channel 0
-                auto sampleGain = [&] (float fx, float fy) -> float
-                {
-                    if (fx < 0.0f) fx = 0.0f;
-                    if (fy < 0.0f) fy = 0.0f;
-                    const float maxX = float(gw - 1);
-                    const float maxY = float(gh - 1);
-                    if (fx > maxX) fx = maxX;
-                    if (fy > maxY) fy = maxY;
-
-                    const int x0 = int(fx);
-                    const int y0g = int(fy);
-                    const int x1 = std::min(x0 + 1, gw - 1);
-                    const int y1g = std::min(y0g + 1, gh - 1);
-                    const float tx = fx - float(x0);
-                    const float ty = fy - float(y0g);
-
-                    const u8* r0 = gain.address(0, y0g);
-                    const u8* r1 = gain.address(0, y1g);
-                    const float a = float(r0[x0 * 4]);
-                    const float b = float(r0[x1 * 4]);
-                    const float cc = float(r1[x0 * 4]);
-                    const float d = float(r1[x1 * 4]);
-                    const float top = a + (b - a) * tx;
-                    const float bot = cc + (d - cc) * tx;
-                    return (top + (bot - top) * ty) / 255.0f;
-                };
-
-                for (int y = y0; y < y1; ++y)
-                {
-                    const u8* baseRow = base.address(0, y);
-                    float16* destRow = dest.address<float16>(0, y);
-                    const float fy = sameSize ? float(y) : ((float(y) + 0.5f) * scaleY - 0.5f);
-
-                    for (int x = 0; x < width; ++x)
-                    {
-                        const u8* bp = baseRow + x * 4;
-                        const float fx = sameSize ? float(x) : ((float(x) + 0.5f) * scaleX - 0.5f);
-                        const float g = sampleGain(fx, fy);
-                        const float mult = 1.0f + boost * g;
-
-                        destRow[x * 4 + 0] = float16(toLinear[bp[0]] * mult);
-                        destRow[x * 4 + 1] = float16(toLinear[bp[1]] * mult);
-                        destRow[x * 4 + 2] = float16(toLinear[bp[2]] * mult);
-                        destRow[x * 4 + 3] = float16(1.0f);
-                    }
-                }
-
-                if (interface)
-                {
-                    const float progress = float(y1) / float(height);
-                    ImageDecodeRect rect { 0, y0, width, y1 - y0, progress };
-                    interface->clipAndDispatch(dest, rect);
-                }
-            });
-        }
-
-        queue.wait();
+            if (interface)
+            {
+                const float progress = float(y1) / float(height);
+                ImageDecodeRect rect { 0, y0, width, y1 - y0, progress };
+                interface->clipAndDispatch(dest, rect);
+            }
+        }, 32);
     }
 
     // ----------------------------------------------------------------------------
@@ -4464,9 +4442,6 @@ namespace mango::image::jpeg
 
     void StreamDecoder::decodeSequentialMT(int N)
     {
-        std::vector<const u8*> rows;
-        ConcurrentQueue queue("jpeg.sequential");
-
         if (m_restart_offsets.empty() && restartInterval && restartInterval != xmcu)
         {
             // Restart intervals crossing row boundaries need the serial decoder.
@@ -4484,7 +4459,7 @@ namespace mango::image::jpeg
             const u8* p = decodeState.buffer.ptr;
             const u8* end = decodeState.buffer.end;
             u8* image = m_sink.surface->image;
-            rows.resize(ymcu + 1);
+            std::vector<const u8*> rows(ymcu + 1);
             rows[0] = p;
 
             // Precompute constants
@@ -4495,34 +4470,107 @@ namespace mango::image::jpeg
             const int xblock_last = xclip ? xclip : xblock;
             const int yblock_last = yclip ? yclip : yblock;
 
-            for (int y = 0; y < ymcu; y += N)
+            auto decodeRows = [&](int y0, int y1)
             {
-                if (m_interface->cancelled)
-                {
-                    queue.cancel();
-                    break;
-                }
+                std::vector<u8> scratch;
+                AlignedStorage<s16> data(JPEG_MCU_TILE * JPEG_MAX_SAMPLES_IN_MCU);
+                const int mcu_data_size = blocks_in_mcu * 64;
+                DecodeState state = decodeState;
 
-                int y0 = y;
-                int y1 = std::min(y + N, ymcu);
-
-                // Resolve each boundary once. Start workers while the owner
-                // continues walking the remaining DRI markers.
                 for (int i = y0; i < y1; ++i)
                 {
-                    if (!m_restart_offsets.empty())
-                    {
-                        if (size_t(i) >= m_restart_offsets.size() || m_restart_offsets[i] > m_memory.size ||
-                            m_memory.address + m_restart_offsets[i] <= p || m_memory.address + m_restart_offsets[i] > end)
-                        {
-                            queue.cancel();
-                            queue.wait();
-                            header.setError("Invalid Mango1 row offset.");
-                            return;
-                        }
-                        p = m_memory.address + m_restart_offsets[i];
-                    }
+                    if (m_interface->cancelled)
+                        return;
+
+                    if (state.is_arithmetic)
+                        state = decodeState;
                     else
+                    {
+                        state.huffman.restart();
+                        state.buffer.restart();
+                    }
+                    state.buffer.ptr = rows[i];
+                    state.buffer.end = state.is_arithmetic ? end : rows[i + 1];
+                    state.decode = decodeState.decode;
+#if defined(MANGO_CPU_64BIT) && !defined(JPEG_ENABLE_IGJ_HUFFMAN)
+                    const size_t bytes = size_t(state.buffer.end - state.buffer.ptr);
+                    if (state.decode == huff_decode_mcu && bytes >= 1024 && bytes <= 256 * 1024)
+                    {
+                        // A refill may advance five bytes beyond the last
+                        // entropy byte and then read eight bytes of zeroes.
+                        if (scratch.size() < bytes + 16)
+                            scratch.resize(bytes + 16);
+                        u8* out = scratch.data();
+                        unstuffToMarker(out, state.buffer.ptr, state.buffer.end);
+                        std::memset(out, 0, 16);
+                        state.buffer.ptr = scratch.data();
+                        state.buffer.end = out;
+                        state.decode = huff_decode_mcu_unstuffed;
+                    }
+#endif
+
+                    u8* dest = image + i * ystride;
+                    const int height = (i == ymcu_last) ? yblock_last : yblock;
+
+                    for (int x = 0; x < xmcu_last; )
+                    {
+                        const int n = std::min(JPEG_MCU_TILE, xmcu_last - x);
+                        for (int k = 0; k < n; ++k)
+                        {
+                            state.decode(data + k * mcu_data_size, &state);
+                        }
+                        process_span(dest, stride, data, n, xblock, height);
+                        dest += size_t(n) * xstride;
+                        x += n;
+                    }
+
+                    // last column
+                    state.decode(data, &state);
+                    process_and_clip(dest, stride, data, xblock_last, height);
+                }
+
+                ImageDecodeRect rect;
+
+                rect.x = 0;
+                rect.y = y0 * yblock;
+                rect.width = m_width;
+                rect.height = std::min(m_height, y1 * yblock) - y0 * yblock;
+                rect.progress = float(rect.height) / m_height;
+
+                blit_and_update(rect);
+            };
+
+            if (!m_restart_offsets.empty())
+            {
+                // Mango1 gives random access to every row. Validate the entire
+                // table before letting workers read arbitrary ranges.
+                for (int i = 0; i < ymcu; ++i)
+                {
+                    if (size_t(i) >= m_restart_offsets.size() || m_restart_offsets[i] > m_memory.size ||
+                        m_memory.address + m_restart_offsets[i] <= p || m_memory.address + m_restart_offsets[i] > end)
+                    {
+                        header.setError("Invalid Mango1 row offset.");
+                        return;
+                    }
+                    p = m_memory.address + m_restart_offsets[i];
+                    rows[i + 1] = p;
+                }
+                parallel_for(0, ymcu, decodeRows, 2);
+            }
+            else
+            {
+                // Plain DRI needs a serial marker walk. Overlap the scan with
+                // decoding the bands whose boundaries are already known.
+                ConcurrentQueue queue("jpeg.sequential");
+                for (int y = 0; y < ymcu; y += N)
+                {
+                    if (m_interface->cancelled)
+                    {
+                        queue.cancel();
+                        break;
+                    }
+                    const int y1 = std::min(y + N, ymcu);
+                    for (int i = y; i < y1; ++i)
                     {
                         p = seekMarker(p, end);
                         if (end - p >= 2 && isRestartMarker(p))
@@ -4530,90 +4578,19 @@ namespace mango::image::jpeg
                         else if (i + 1 != ymcu)
                         {
                             queue.cancel();
-                            queue.wait();
                             header.setError("Missing JPEG restart marker.");
                             return;
                         }
+                        rows[i + 1] = p;
                     }
-                    rows[i + 1] = p;
+                    queue.enqueue(decodeRows, y, y1);
                 }
-
-                queue.enqueue([=, &rows, this]
-                {
-                    std::vector<u8> scratch;
-                    AlignedStorage<s16> data(JPEG_MCU_TILE * JPEG_MAX_SAMPLES_IN_MCU);
-                    const int mcu_data_size = blocks_in_mcu * 64;
-                    DecodeState state = decodeState;
-
-                    for (int i = y0; i < y1; ++i)
-                    {
-                        if (m_interface->cancelled)
-                            return;
-
-                        if (state.is_arithmetic)
-                            state = decodeState;
-                        else
-                        {
-                            state.huffman.restart();
-                            state.buffer.restart();
-                        }
-                        state.buffer.ptr = rows[i];
-                        state.buffer.end = state.is_arithmetic ? end : rows[i + 1];
-                        state.decode = decodeState.decode;
-#if defined(MANGO_CPU_64BIT) && !defined(JPEG_ENABLE_IGJ_HUFFMAN)
-                        const size_t bytes = size_t(state.buffer.end - state.buffer.ptr);
-                        if (state.decode == huff_decode_mcu && bytes >= 1024 && bytes <= 256 * 1024)
-                        {
-                            // A refill may advance five bytes beyond the last
-                            // entropy byte and then read eight bytes of zeroes.
-                            if (scratch.size() < bytes + 16)
-                                scratch.resize(bytes + 16);
-                            u8* out = scratch.data();
-                            unstuffToMarker(out, state.buffer.ptr, state.buffer.end);
-                            std::memset(out, 0, 16);
-                            state.buffer.ptr = scratch.data();
-                            state.buffer.end = out;
-                            state.decode = huff_decode_mcu_unstuffed;
-                        }
-#endif
-
-                        u8* dest = image + i * ystride;
-                        const int height = (i == ymcu_last) ? yblock_last : yblock;
-
-                        for (int x = 0; x < xmcu_last; )
-                        {
-                            const int n = std::min(JPEG_MCU_TILE, xmcu_last - x);
-                            for (int k = 0; k < n; ++k)
-                            {
-                                state.decode(data + k * mcu_data_size, &state);
-                            }
-                            process_span(dest, stride, data, n, xblock, height);
-                            dest += size_t(n) * xstride;
-                            x += n;
-                        }
-
-                        // last column
-                        state.decode(data, &state);
-                        process_and_clip(dest, stride, data, xblock_last, height);
-                    }
-
-                    ImageDecodeRect rect;
-
-                    rect.x = 0;
-                    rect.y = y0 * yblock;
-                    rect.width = m_width;
-                    rect.height = std::min(m_height, y1 * yblock) - y0 * yblock;
-                    rect.progress = float(rect.height) / m_height;
-
-                    blit_and_update(rect);
-                });
-
             }
-            queue.wait();
             decodeState.buffer.ptr = p;
         }
         else
         {
+            ConcurrentQueue queue("jpeg.sequential");
             const int mcu_data_size = blocks_in_mcu * 64;
 
             for (int y = 0; y < ymcu; y += N)
@@ -4889,31 +4866,12 @@ namespace mango::image::jpeg
         int n = getTaskSize(ymcu);
         if (n)
         {
-            ConcurrentQueue queue("jpeg.progressive.finish");
-
-            size_t mcu_stride = size_t(xmcu) * blocks_in_mcu * 64;
-
-            for (int y = 0; y < ymcu; y += n)
+            const size_t mcu_stride = size_t(xmcu) * blocks_in_mcu * 64;
+            parallel_for(0, ymcu, [&](int y0, int y1)
             {
-                if (m_interface->cancelled)
-                {
-                    queue.cancel();
-                    break;
-                }
-
-                const int y0 = y;
-                const int y1 = std::min(y + n, ymcu);
-
-                s16* data = blockVector + y0 * mcu_stride;
-
-                printLine(Print::Debug, "  Process: [{}, {}] --> ThreadPool.", y0, y1 - 1);
-
-                // enqueue task
-                queue.enqueue([=, this]
-                {
-                    process_range(y0, y1, data);
-                });
-            }
+                if (!m_interface->cancelled)
+                    process_range(y0, y1, blockVector + y0 * mcu_stride);
+            }, 2);
         }
         else
         {

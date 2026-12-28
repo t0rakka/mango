@@ -12,6 +12,7 @@ set(MANGO_TESTS
     cache
     ring_buffer
     threads
+    core_parallel
     pathtest
     filesystem_path
     mathtest

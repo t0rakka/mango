@@ -81,6 +81,67 @@ namespace
         return true;
     }
 
+    bool test_parallel_png()
+    {
+        // Odd height leaves a short final segment. Check both the per-chunk
+        // CRCs and the zlib stream seen by readers that ignore pLLD.
+        const Format rgba(32, Format::UNORM, Format::RGBA, 8, 8, 8, 8);
+        const Format formats[] =
+        {
+            rgba,
+#if defined(MANGO_ENABLE_ZLIB)
+            LuminanceFormat(8, Format::UNORM, 8, 0),
+#endif
+        };
+        for (const Format& format : formats)
+        {
+            Bitmap pixels(2051, 1031, format);
+            const size_t row = pixels.width * format.bytes();
+            for (int y = 0; y < pixels.height; ++y)
+            {
+                u8* scan = pixels.address(0, y);
+                for (size_t x = 0; x < row; ++x)
+                    scan[x] = u8(x * 13 + y * 7 + (x >> 5));
+            }
+            MemoryStream stream;
+            CHECK(pixels.save(stream, ".png"));
+            ConstMemory png = stream;
+            Buffer compressed;
+            int chunks = 0;
+            for (size_t i = 8; i < png.size; )
+            {
+                CHECK(png.size - i >= 12);
+                const u8* p = png.address + i;
+                const size_t size = bigEndian::uload32(p);
+                CHECK(size <= png.size - i - 12);
+                CHECK(crc32(0, ConstMemory(p + 4, size + 4)) == bigEndian::uload32(p + 8 + size));
+                if (!std::memcmp(p + 4, "IDAT", 4))
+                {
+                    compressed.append(p + 8, size);
+                    ++chunks;
+                }
+                i += 12 + size;
+            }
+#if !defined(MANGO_PLATFORM_EMSCRIPTEN)
+            CHECK(chunks > 1);
+#endif
+            Buffer raw((row + 1) * pixels.height);
+            auto result = deflate_zlib::decompress(raw, compressed);
+            CHECK(result && result.size == raw.size());
+            CHECK(adler32(1, raw) == bigEndian::uload32(compressed.data() + compressed.size() - 4));
+            for (bool threaded : { false, true })
+            {
+                ImageDecodeOptions options;
+                options.multithread = threaded;
+                Bitmap copy(pixels.width, pixels.height, format);
+                CHECK(ImageDecoder(png, ".png").decode(copy, options));
+                for (int y = 0; y < pixels.height; ++y)
+                    CHECK(!std::memcmp(copy.address(0, y), pixels.address(0, y), row));
+            }
+        }
+        return true;
+    }
+
     bool test_frames()
     {
         CHECK(isImageDecoder("animation.apng"));
@@ -125,6 +186,7 @@ namespace
 int main(int argc, char* argv[])
 {
     static const Case cases[] = {
+        { "PNG parallel segments", test_parallel_png },
         { "PNG native levels", test_png_levels },
         { "frames", test_frames },
         { "default_image", test_default_image },

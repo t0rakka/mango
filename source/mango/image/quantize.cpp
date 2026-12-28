@@ -8,7 +8,7 @@
 */
 #include <mango/math/vector.hpp>
 #include <mango/image/quantize.hpp>
-#include <mango/core/thread.hpp>
+#include <mango/core/parallel.hpp>
 #include <mango/core/timer.hpp>
 #include <algorithm>
 #include <climits>
@@ -460,13 +460,7 @@ namespace mango::image
                 ThreadPool::getHardwareConcurrency() > 1)
             {
                 status.parallel = true;
-                ConcurrentQueue queue;
-                for (int y = 0; y < height; y += rows)
-                {
-                    const int end = std::min(y + rows, height);
-                    queue.enqueue([&, y, end] { mapRows(y, end); });
-                }
-                queue.wait();
+                parallel_for(0, height, mapRows, rows);
             }
             else
             {

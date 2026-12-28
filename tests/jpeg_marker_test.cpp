@@ -88,6 +88,11 @@ namespace
         options.quality = 0.96f;
         CHECK(encoder.encode(encoded, bitmap, options));
         ConstMemory jpg = encoded;
+        MemoryStream serial_stream;
+        options.multithread = false;
+        CHECK(encoder.encode(serial_stream, bitmap, options));
+        CHECK(serial_stream.size() == jpg.size);
+        CHECK(std::memcmp(serial_stream.data(), jpg.address, jpg.size) == 0);
 
         // Compare direct reads with independently unstuffed restart rows.
         Bitmap serial(bitmap.width, bitmap.height, rgba);

@@ -388,10 +388,63 @@ namespace
         return true;
     }
 
+    bool test_qoi_runs()
+    {
+        // Runs cross scanlines and end on partial tiles. The gradient hits
+        // the LUMA opcode with different red and green predictors.
+        Bitmap source(263, 137, Format(32, Format::UNORM, Format::RGBA, 8, 8, 8, 8));
+        source.clear(0xff445566);
+        for (int x = 0; x < source.width; ++x)
+            *source.address<Color>(x, 1) = Color(u8(5 * x), u8(5 * x + 17), u8(5 * x + 9), 255);
+        for (const char* ext : { ".qoi", ".toi" })
+        {
+            MemoryStream encoded;
+            CHECK(source.save(encoded, ext));
+            Bitmap copy(source.width, source.height, source.format);
+            CHECK(ImageDecoder(encoded, ext).decode(copy));
+            for (int y = 0; y < source.height; ++y)
+                CHECK(!std::memcmp(copy.address(0, y), source.address(0, y), source.width * 4));
+        }
+        return true;
+    }
+
+    bool test_block_rows()
+    {
+        for (auto format : { TextureCompression::BC1_UNORM, TextureCompression::BC3_UNORM })
+        {
+            TextureCompression codec(format);
+            constexpr int width = 260;
+            constexpr int height = 268;
+            const size_t stride = width * codec.format.bytes() + 16;
+            Bitmap image(width, height, codec.format, stride);
+            Bitmap reference(width, height, codec.format, stride);
+            Buffer data(codec.getBlockBytes(width, height));
+            for (size_t i = 0; i < data.size(); ++i)
+                data.data()[i] = u8(i * 23 + (i >> 8));
+
+            const u8* block = data.data();
+            for (int y = 0; y < height; y += codec.height)
+            {
+                for (int x = 0; x < width; x += codec.width)
+                {
+                    codec.decodeBlock(codec, reference.address(x, y), block, stride);
+                    block += codec.bytes;
+                }
+            }
+
+            CHECK(codec.decompress(image, data));
+            for (int y = 0; y < height; ++y)
+                CHECK(std::memcmp(image.address(0, y), reference.address(0, y), width * codec.format.bytes()) == 0);
+        }
+        return true;
+    }
+
     const Case cases[] =
     {
         { "jpeg2000_decode", test_jpeg2000_decode },
         { "jpeg2000_signatures", test_jpeg2000_signatures },
+        { "qoi_runs", test_qoi_runs },
+        { "block_rows", test_block_rows },
         { "dds_gli1", test_dds_gli1 },
         { "dds_rgb9e5", test_dds_rgb9e5 },
         { "ktx_luminance", test_ktx_luminance },

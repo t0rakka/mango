@@ -3,7 +3,7 @@
     Copyright (C) 2012-2026 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
 #include <map>
-#include <mango/core/thread.hpp>
+#include <mango/core/parallel.hpp>
 #include <mango/image/compression.hpp>
 #include <mango/image/surface.hpp>
 
@@ -1337,33 +1337,17 @@ namespace
         size_t xstride = info.width * surface.format.bytes();
         size_t ystride = info.height * surface.stride;
 
-        size_t concurrency = ThreadPool::getHardwareConcurrency();
-        bool multithread = concurrency > 1;
-
-        if (multithread)
+        // Group cheap block rows to amortize dispatch on small textures.
+        const size_t rowBytes = size_t(info.bytes) * xblocks;
+        const bool dxt = (info.compression & 0xff) == TextureCompression::DXT;
+        const int grain = dxt ? std::max(1, 256 / std::max(1, xblocks)) : 1;
+        parallel_for(0, yblocks, [&](int begin, int end)
         {
-            ConcurrentQueue queue;
-
-            for (int y = 0; y < yblocks; ++y)
+            for (int y = begin; y < end; ++y)
             {
-                queue.enqueue([=, &info]
-                {
-                    scanBlockDecode(info, image, data, stride, xblocks, xstride);
-                });
-
-                image += ystride;
-                data += info.bytes * xblocks;
+                scanBlockDecode(info, image + y * ystride, data + y * rowBytes, stride, xblocks, xstride);
             }
-        }
-        else
-        {
-            for (int y = 0; y < yblocks; ++y)
-            {
-                scanBlockDecode(info, image, data, stride, xblocks, xstride);
-                image += ystride;
-                data += info.bytes * xblocks;
-            }
-        }
+        }, grain);
     }
 
 } // namespace
@@ -1540,13 +1524,10 @@ namespace mango::image
         }
         else
         {
-            ConcurrentQueue queue;
-
             u8* address = memory.address;
-
-            for (int y = 0; y < yblocks; ++y)
+            parallel_for(0, yblocks, [&](int begin, int end)
             {
-                queue.enqueue([=, this]
+                for (int y = begin; y < end; ++y)
                 {
                     Bitmap temp(compressed_width, height, format);
 
@@ -1566,8 +1547,8 @@ namespace mango::image
                         data += bytes;
                         image += step;
                     }
-                });
-            }
+                }
+            });
         }
 
         return status;

@@ -2,7 +2,9 @@
     MANGO Multimedia Development Platform
     Copyright (C) 2012-2026 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
+#include <algorithm>
 #include <cstring>
+#include <optional>
 #include <mango/core/adler32.hpp>
 #include <mango/core/buffer.hpp>
 #include <mango/core/compress.hpp>
@@ -11,6 +13,7 @@
 #include <mango/core/pointer.hpp>
 #include <mango/core/string.hpp>
 #include <mango/core/system.hpp>
+#include <mango/core/taskgraph.hpp>
 #include <mango/image/inspect.hpp>
 #include <mango/image/surface.hpp>
 #include <mango/math/vector.hpp>
@@ -1987,8 +1990,8 @@ namespace
         ColorState m_color_state;
         DecodeTargetBitmap* m_decode_target = nullptr;
 
-        u64 m_filter_time = 0;
-        u64 m_color_time = 0;
+        std::atomic<u64> m_filter_time { 0 };
+        std::atomic<u64> m_color_time { 0 };
 
         // IHDR
         int m_width;
@@ -2460,7 +2463,7 @@ namespace
             return m_icc;
         }
 
-        void decode_plld(const Surface& target);
+        bool decode_plld(const Surface& target, bool multithread, ImageDecodeStatus& status);
         void decode_idot(const Surface& target);
         bool decode_std(const Surface& target, ImageDecodeStatus& status);
 
@@ -3224,24 +3227,28 @@ namespace
 
         u8* image = target.image + y0 * target.stride;
 
+        const bool timing = isEnable(Print::Debug);
+        u64 filter_time = 0;
+        u64 color_time = 0;
         for (int y = y0; y < y1; ++y)
         {
-            u64 time0 = Time::us();
-
-            // filtering
+            const u64 time0 = timing ? Time::us() : 0;
             filter(buffer, buffer - bytes_per_line, int(bytes_per_line));
-
-            u64 time1 = Time::us();
-            m_filter_time += (time1 - time0);
-
-            // color conversion
+            const u64 time1 = timing ? Time::us() : 0;
             convert(m_color_state, target.width, image, buffer + PNG_FILTER_BYTE);
 
-            u64 time2 = Time::us();
-            m_color_time += (time2 - time1);
-
+            if (timing)
+            {
+                filter_time += time1 - time0;
+                color_time += Time::us() - time1;
+            }
             buffer += bytes_per_line;
             image += target.stride;
+        }
+        if (timing)
+        {
+            m_filter_time.fetch_add(filter_time, std::memory_order_relaxed);
+            m_color_time.fetch_add(color_time, std::memory_order_relaxed);
         }
 
         ImageDecodeRect rect
@@ -3339,72 +3346,60 @@ namespace
         }
     }
 
-    void ParserPNG::decode_plld(const Surface& target)
+    bool ParserPNG::decode_plld(const Surface& target, bool multithread, ImageDecodeStatus& status)
     {
+        Trace trace("decode", "png.decode");
         const size_t bytes_per_line = getBytesPerLine(target.width) + PNG_FILTER_BYTE;
-
-        Trace trace1("decode", "enqueue");
-
-        ConcurrentQueue q("png.decode");
-
-        u32 y = 0;
-
-        // skip zlib header
-        size_t first = 2;
-
-        auto decompress = getCompressor(Compressor::DEFLATE).decompress;
-
-        for (ConstMemory memory : m_parallel_segments)
+        const size_t count = 1 + (m_height - 1) / m_parallel_height;
+        if (m_parallel_segments.size() != count || m_parallel_segments.front().size < 2)
         {
-            if (m_interface->cancelled)
-            {
-                q.cancel();
-                break;
-            }
-
-            memory = memory.slice(first, memory.size - first);
-            first = 0;
-
-            int h = std::min(m_parallel_height, m_height - y);
-
-            q.enqueue([=, this]
-            {
-                if (m_interface->cancelled)
-                {
-                    return;
-                }
-
-                const size_t extra = bytes_per_line + PNG_SIMD_PADDING;
-                Buffer temp(bytes_per_line * h + extra);
-
-                // zero scanline for filters at the beginning
-                std::memset(temp, 0, bytes_per_line);
-
-                Memory buffer = temp;
-                buffer.address += bytes_per_line;
-                buffer.size -= bytes_per_line;
-
-                CompressionStatus result = decompress(buffer, memory);
-                if (!result)
-                {
-                    // NOTE: decompressors complain here that out of data
-                    //printLine(Print::Error, "  {} y: {}", result.info, y);
-                }
-
-                if (m_interface->cancelled)
-                {
-                    return;
-                }
-
-                process_range(target, buffer, y, y + h);
-            });
-
-            y += m_parallel_height;
+            status.setError("Invalid PNG segment table.");
+            return false;
         }
 
-        trace1.stop();
-        Trace trace2("decode", "decompress");
-        q.wait();
+        // A larger IDAT generally has more entropy work. Start those
+        // segments first so the last worker gets a cheaper tail.
+        std::vector<size_t> order(count);
+        for (size_t i = 0; i < count; ++i)
+            order[i] = i;
+        if (multithread)
+        {
+            std::sort(order.begin(), order.end(), [&](size_t a, size_t b)
+            {
+                return m_parallel_segments[a].size > m_parallel_segments[b].size;
+            });
+        }
+
+        auto decompress = getCompressor(Compressor::DEFLATE).decompress;
+        auto decode = [&](size_t begin, size_t end)
+        {
+            Buffer temp;
+            for (size_t j = begin; j < end && !m_interface->cancelled; ++j)
+            {
+                const size_t i = order[j];
+                ConstMemory memory = m_parallel_segments[i];
+                if (!i)
+                    memory = memory.slice(2, memory.size - 2); // skip zlib header
+
+                const int y = int(i * m_parallel_height);
+                const int h = int(std::min(m_parallel_height, u32(m_height - y)));
+                temp.resize(bytes_per_line * (h + 1) + PNG_SIMD_PADDING);
+                std::memset(temp.data(), 0, bytes_per_line);
+                Memory buffer(temp.data() + bytes_per_line, temp.size() - bytes_per_line);
+
+                // Intermediate segments end with a sync flush, so a raw
+                // DEFLATE decoder may report a missing end-of-stream marker.
+                decompress(buffer, memory);
+                if (!m_interface->cancelled)
+                    process_range(target, buffer, y, y + h);
+            }
+        };
+
+        if (multithread)
+            parallel_for(size_t(0), count, decode);
+        else
+            decode(0, count);
+        return true;
     }
 
     void ParserPNG::decode_idot(const Surface& target)
@@ -3467,11 +3462,11 @@ namespace
         ConstMemory top_memory = compressed_top;
         ConstMemory bottom_memory = compressed_bottom;
 
-        auto future = std::async(std::launch::async, [=]
+        size_t bytes_out_bottom = 0;
+        ConcurrentQueue queue("png.idot");
+        queue.enqueue([&]
         {
-            // Apple uses raw deflate format for iDOT extended IDAT chunks
-            CompressionStatus result = deflate::decompress(bottom_buffer, bottom_memory);
-            return result.size;
+            bytes_out_bottom = deflate::decompress(bottom_buffer, bottom_memory).size;
         });
 
         if (!m_iphoneOptimized)
@@ -3485,7 +3480,7 @@ namespace
         CompressionStatus result = decompress(top_buffer, top_memory);
 
         size_t bytes_out_top = result.size;
-        size_t bytes_out_bottom = future.get();
+        queue.wait();
 
         printLine(Print::Debug, "  output top bytes:     {}", bytes_out_top);
         printLine(Print::Debug, "  output bottom bytes:  {}", bytes_out_bottom);
@@ -3678,6 +3673,7 @@ namespace
         ImageDecodeStatus status;
 
         m_idat.clear();
+        m_parallel_segments.clear();
         m_idot_index = 0;
 
         parse();
@@ -3738,7 +3734,8 @@ namespace
 
             if (plld)
             {
-                decode_plld(target);
+                if (!decode_plld(target, multithread, status))
+                    return status;
             }
             else if (m_idot_address && multithread)
             {
@@ -3790,7 +3787,8 @@ namespace
 
         if (plld)
         {
-            decode_plld(target);
+            if (!decode_plld(target, multithread, status))
+                return status;
         }
         else if (m_idot_address && multithread)
         {
@@ -3993,22 +3991,30 @@ namespace
 #endif
 
     static
-    void write_chunk(Stream& stream, u32 chunk_id, ConstMemory memory)
+    u32 chunk_crc(u32 chunk_id, ConstMemory memory)
     {
-        BigEndianStream s(stream);
-
         u8 temp[4];
         bigEndian::ustore32(temp, chunk_id);
 
-        u32 crc = crc32(0, Memory(temp, 4));
-        crc = crc32(crc, memory);
+        return crc32(crc32(0, Memory(temp, 4)), memory);
+    }
 
+    static
+    void write_chunk(Stream& stream, u32 chunk_id, ConstMemory memory, u32 crc)
+    {
+        BigEndianStream s(stream);
         u32 chunk_size = u32(memory.size);
 
         s.write32(chunk_size);
         s.write32(chunk_id);
         s.write(memory);
         s.write32(crc);
+    }
+
+    static
+    void write_chunk(Stream& stream, u32 chunk_id, ConstMemory memory)
+    {
+        write_chunk(stream, chunk_id, memory, chunk_crc(chunk_id, memory));
     }
 
     static
@@ -4266,8 +4272,6 @@ namespace
         const size_t bpp = surface.format.bytes();
         const size_t bytes_per_scan = size_t(surface.width) * bpp + PNG_FILTER_BYTE;
 
-        Buffer buffer(bytes_per_scan * surface.height);
-
         const int N = div_ceil(surface.height, segment_height);
 #if defined(MANGO_ENABLE_ZLIB)
         // Parallel non-fpng segments use zlib, even in libdeflate builds.
@@ -4287,39 +4291,42 @@ namespace
 
         u32 cumulative_adler = 1;
 
-        ConcurrentQueue q("png.compress");
-        TicketQueue tk;
-
+        // Compression is independent. A second chain commits IDATs and
+        // combines the segment checksums in file order as they become ready.
+        constexpr u32 idat = u32_mask_rev('I', 'D', 'A', 'T');
+        struct Segment
+        {
+            Buffer compressed;
+            u32 adler = 0;
+            u32 crc = 0;
+            Memory payload;
+        };
+        std::vector<Segment> segments(N);
         std::atomic<bool> encoding_failure { false };
+        TaskGraph graph;
+        std::optional<TaskGraph::Task> previous;
 
         for (int i = 0; i < N; ++i)
         {
-            int y = i * segment_height;
-            int h = std::min(segment_height, surface.height - y);
-
-            Memory source;
-            source.address = buffer.data() + y * bytes_per_scan;
-            source.size = h * bytes_per_scan;
-
-            bool is_first = (i == 0);
-            bool is_last = (i == N - 1);
-
-            auto ticket = tk.acquire();
-
-            q.enqueue([=, &encoding_failure, &surface, &stream, &cumulative_adler]
+            const int y = i * segment_height;
+            const int h = std::min(segment_height, surface.height - y);
+            const bool is_first = i == 0;
+            const bool is_last = i == N - 1;
+            Segment& segment = segments[i];
+            auto encode = graph.add([&, y, h, is_first, is_last]
             {
+                Buffer filtered(h * bytes_per_scan);
+                Memory source = filtered;
                 filter_range(source.address, surface, color_bits, y, y + h);
 
-                Memory segment_memory;
-                u32 segment_adler = 0;
-                u32 segment_length = u32(source.size);
+                Buffer& compressed = segment.compressed;
 
                 if (fpng_factor)
                 {
                     // fpng per pLLD segment: non-last clears BFINAL + sync flush,
                     // non-first strips zlib header, last reserves Adler for combine.
                     constexpr size_t guardband = 4096;
-                    Buffer compressed(source.size + guardband);
+                    compressed.resize(source.size + guardband);
 
                     size_t bytes_out = fpng::pixel_deflate_dyn_4_rle_one_pass(
                         source.address,
@@ -4346,7 +4353,7 @@ namespace
                         return;
                     }
 
-                    // reserve Adler slot on the final segment (filled in ticket order)
+                    // reserve Adler slot on the final segment (filled in file order)
                     if (is_last)
                     {
                         if (bytes_out + 4 > compressed.size())
@@ -4359,104 +4366,89 @@ namespace
                     }
 
                     compressed.resize(bytes_out);
-                    segment_memory = compressed.acquire();
-                    segment_adler = adler32(1, source);
+                    segment.adler = adler32(1, source);
                 }
                 else
                 {
 #if defined(MANGO_ENABLE_ZLIB)
 
-                constexpr size_t TEMP_SIZE = 128 * 1024;
-                Buffer temp(TEMP_SIZE);
-
-                z_stream strm;
-
-                strm.zalloc = 0;
-                strm.zfree = 0;
-                strm.next_in = source.address;
-                strm.avail_in = uInt(source.size);
-                strm.next_out = temp;
-                strm.avail_out = TEMP_SIZE;
-
-                ::deflateInit(&strm, level);
-
-                Buffer compressed;
-
-                while (strm.avail_in != 0)
-                {
-                    int res = ::deflate(&strm, Z_NO_FLUSH);
-                    if (res != Z_OK)
+                    z_stream strm {};
+                    if (::deflateInit(&strm, level) != Z_OK)
                     {
                         encoding_failure = true;
                         return;
                     }
-
-                    if (strm.avail_out == 0)
+                    struct EndStream
                     {
-                        compressed.append(temp, TEMP_SIZE);
-                        strm.next_out = temp;
-                        strm.avail_out = TEMP_SIZE;
+                        z_stream& strm;
+                        ~EndStream() { ::deflateEnd(&strm); }
+                    } cleanup { strm };
+
+                    // Leave room for the full flush marker between segments.
+                    const size_t capacity = ::deflateBound(&strm, uLong(source.size)) + 16;
+                    compressed.resize(capacity);
+                    strm.next_in = source.address;
+                    strm.avail_in = uInt(source.size);
+                    strm.next_out = compressed.data();
+                    strm.avail_out = uInt(capacity);
+                    const int result = ::deflate(&strm, is_last ? Z_FINISH : Z_FULL_FLUSH);
+                    if (result != (is_last ? Z_STREAM_END : Z_OK) || strm.avail_in || !strm.avail_out)
+                    {
+                        encoding_failure = true;
+                        return;
                     }
+                    compressed.resize(strm.total_out);
+                    segment.adler = strm.adler;
+#else
+                    // write_png selects serial encoding for these formats.
+                    encoding_failure = true;
+                    return;
+#endif
                 }
 
-                compressed.append(temp, TEMP_SIZE - strm.avail_out);
-                strm.next_out = temp;
-                strm.avail_out = TEMP_SIZE;
-
-                int flush = is_last ? Z_FINISH : Z_FULL_FLUSH;
-                int res = ::deflate(&strm, flush);
-                if (res != Z_STREAM_END && res != Z_OK)
+                // Only the final four Adler bytes depend on earlier segments.
+                // Compute the rest of the IDAT CRC on the compression worker.
+                Memory c = compressed;
+                if (c.size < 2 + (is_last ? 4u : 0u))
                 {
                     encoding_failure = true;
                     return;
                 }
+                if (!is_first)
+                {
+                    c.address += 2;
+                    c.size -= 2;
+                }
+                segment.payload = c;
+                if (is_last)
+                    c.size -= 4;
+                segment.crc = chunk_crc(idat, c);
+            });
 
-                ::deflateEnd(&strm);
+            auto write = graph.add([&, h, is_last]
+            {
+                if (encoding_failure)
+                    return;
 
-                compressed.append(temp, TEMP_SIZE - strm.avail_out);
-
-                segment_memory = compressed.acquire();
-                segment_adler = strm.adler;
-
-#else
-
-                // not reached: write_png() selects the serial encoder (no MANGO_ENABLE_ZLIB)
-                encoding_failure = true;
-                return;
-
-#endif
+                cumulative_adler = mango::adler32_combine(cumulative_adler, segment.adler, u32(h * bytes_per_scan));
+                Memory c = segment.payload;
+                u32 crc = segment.crc;
+                if (is_last)
+                {
+                    u8* tail = c.address + c.size - 4;
+                    bigEndian::ustore32(tail, cumulative_adler);
+                    crc = crc32(crc, ConstMemory(tail, 4));
                 }
 
-                ticket.consume([=, &cumulative_adler, &stream]
-                {
-                    cumulative_adler = mango::adler32_combine(cumulative_adler, segment_adler, segment_length);
-
-                    Memory c = segment_memory;
-
-                    if (!is_first)
-                    {
-                        // trim zlib header
-                        c.address += 2;
-                        c.size -= 2;
-                    }
-
-                    if (is_last)
-                    {
-                        // 4 last bytes is adler, overwrite it with cumulative adler
-                        bigEndian::ustore32(c.address + c.size - 4, cumulative_adler);
-                    }
-
-                    // write chunkdID + compressed data
-                    write_chunk(stream, u32_mask_rev('I', 'D', 'A', 'T'), c);
-
-                    // free compressed memory
-                    Buffer::release(segment_memory);
-                });
+                write_chunk(stream, idat, c, crc);
+                segment.compressed.reset();
             });
+            encode.precede(write);
+            if (previous)
+                previous->precede(write);
+            previous = write;
         }
-
-        q.wait();
-        tk.wait();
+        graph.run();
 
         if (encoding_failure)
         {

@@ -17,7 +17,7 @@
 
 #include <mango/core/half.hpp>
 #include <mango/core/print.hpp>
-#include <mango/core/thread.hpp>
+#include <mango/core/parallel.hpp>
 #include <mango/core/timer.hpp>
 #include <mango/image/bicubic.hpp>
 #include <mango/image/decoder.hpp>
@@ -432,67 +432,58 @@ void areaDownscale(const Surface& dest, const Surface& source)
     const double sx = double(source.width) / double(dest.width);
     const double sy = double(source.height) / double(dest.height);
 
-    ConcurrentQueue q;
-
-    const int block = 16;
-    for (int y0 = 0; y0 < dest.height; y0 += block)
+    parallel_for(0, dest.height, [&](int y0, int y1)
     {
-        const int y1 = std::min(dest.height, y0 + block);
-        q.enqueue([=, &dest, &source]
+        std::vector<float> acc(size_t(dest.width) * 4);
+
+        for (int y = y0; y < y1; ++y)
         {
-            std::vector<float> acc(size_t(dest.width) * 4);
+            const double fy0 = y * sy;
+            const double fy1 = (y + 1) * sy;
+            const int iy0 = int(fy0);
+            const int iy1 = std::min(source.height, int(std::ceil(fy1)));
 
-            for (int y = y0; y < y1; ++y)
+            std::fill(acc.begin(), acc.end(), 0.0f);
+
+            for (int iy = iy0; iy < iy1; ++iy)
             {
-                const double fy0 = y * sy;
-                const double fy1 = (y + 1) * sy;
-                const int iy0 = int(fy0);
-                const int iy1 = std::min(source.height, int(std::ceil(fy1)));
+                const float wy = float(std::min(fy1, double(iy + 1)) - std::max(fy0, double(iy)));
+                const T* src = reinterpret_cast<const T*>(source.address(0, iy));
 
-                std::fill(acc.begin(), acc.end(), 0.0f);
-
-                for (int iy = iy0; iy < iy1; ++iy)
+                for (int x = 0; x < dest.width; ++x)
                 {
-                    const float wy = float(std::min(fy1, double(iy + 1)) - std::max(fy0, double(iy)));
-                    const T* src = reinterpret_cast<const T*>(source.address(0, iy));
+                    const double fx0 = x * sx;
+                    const double fx1 = (x + 1) * sx;
+                    const int ix0 = int(fx0);
+                    const int ix1 = std::min(source.width, int(std::ceil(fx1)));
 
-                    for (int x = 0; x < dest.width; ++x)
+                    float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
+                    for (int ix = ix0; ix < ix1; ++ix)
                     {
-                        const double fx0 = x * sx;
-                        const double fx1 = (x + 1) * sx;
-                        const int ix0 = int(fx0);
-                        const int ix1 = std::min(source.width, int(std::ceil(fx1)));
-
-                        float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
-                        for (int ix = ix0; ix < ix1; ++ix)
-                        {
-                            const float wx = float(std::min(fx1, double(ix + 1)) - std::max(fx0, double(ix)));
-                            const T* p = src + size_t(ix) * 4;
-                            r += loadComponent(p[0]) * wx;
-                            g += loadComponent(p[1]) * wx;
-                            b += loadComponent(p[2]) * wx;
-                            a += loadComponent(p[3]) * wx;
-                        }
-
-                        float* o = acc.data() + size_t(x) * 4;
-                        o[0] += r * wy;
-                        o[1] += g * wy;
-                        o[2] += b * wy;
-                        o[3] += a * wy;
+                        const float wx = float(std::min(fx1, double(ix + 1)) - std::max(fx0, double(ix)));
+                        const T* p = src + size_t(ix) * 4;
+                        r += loadComponent(p[0]) * wx;
+                        g += loadComponent(p[1]) * wx;
+                        b += loadComponent(p[2]) * wx;
+                        a += loadComponent(p[3]) * wx;
                     }
-                }
 
-                const float scale = float(1.0 / (sx * sy));
-                T* dst = reinterpret_cast<T*>(dest.address(0, y));
-                for (int i = 0; i < dest.width * 4; ++i)
-                {
-                    dst[i] = storeComponent<T>(acc[i] * scale);
+                    float* o = acc.data() + size_t(x) * 4;
+                    o[0] += r * wy;
+                    o[1] += g * wy;
+                    o[2] += b * wy;
+                    o[3] += a * wy;
                 }
             }
-        });
-    }
 
-    q.wait();
+            const float scale = float(1.0 / (sx * sy));
+            T* dst = reinterpret_cast<T*>(dest.address(0, y));
+            for (int i = 0; i < dest.width * 4; ++i)
+            {
+                dst[i] = storeComponent<T>(acc[i] * scale);
+            }
+        }
+    }, 16);
 }
 
 void downscaleSurface(const Surface& dest, const Surface& source)

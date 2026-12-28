@@ -27,15 +27,15 @@ namespace mango
         Bounded thread pool shared by all ConcurrentQueue instances. Worker count is
         fixed; each running task occupies one slot until it returns.
 
-        The pool is for parallelizing independent work units, not for building flow
-        graphs where tasks wait on other tasks. An unbounded worker model would suit
-        the latter; this one does not.
+        Submit only ready work. TaskGraph releases successors as their prerequisites
+        finish so workers never have to block on dependency edges.
     */
 
     class ThreadPool : private NonCopyable
     {
     private:
         friend class ConcurrentQueue;
+        friend class TaskGraph;
 
         struct Queue
         {
@@ -194,6 +194,8 @@ namespace mango
 
         void enqueue_bulk(const std::vector<std::function<void()>>& functions);
         void enqueue_bulk(std::vector<std::function<void()>>&& functions);
+
+        bool isNested() const { return bool(m_nested); }
 
         bool isCancelled() const
         {

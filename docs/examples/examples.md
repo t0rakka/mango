@@ -3,3 +3,5 @@
 
 ## [mango::filesystem](filesystem.md)
 ## [mango::image](image.md)
+
+## [Parallel ranges and task graphs](parallel.md)

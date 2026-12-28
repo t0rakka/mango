@@ -12,6 +12,7 @@
 #include <cstring>
 #include <vector>
 #include <mango/core/pointer.hpp>
+#include <mango/core/parallel.hpp>
 #include <mango/core/system.hpp>
 #include <mango/core/buffer.hpp>
 #include <mango/core/compress.hpp>
@@ -4062,55 +4063,48 @@ bool ContextEXR::decodeImage(const Surface& surface, const Layer& layer, int lev
         return false;
 
     std::atomic<bool> failed = false;
-    ConcurrentQueue queue;
-    LittleEndianConstPointer offsets = m_pointer + first * 8;
     const size_t headerSize = is_tiled ? 20 : 8;
-    for (size_t i = 0; i < count && !failed.load(); ++i)
+    auto decode = [&](size_t i)
     {
-        const u64 offset = offsets.read64();
+        const u64 offset = littleEndian::uload64(m_pointer + (first + i) * 8);
         if (offset > total || total - offset < headerSize)
-        {
-            failed = true;
-            break;
-        }
+            return false;
         LittleEndianConstPointer ptr = base + offset;
         const int x = int(i % nx) * dx;
         const int y = int(i / nx) * dy;
         // The offset table is in coordinate order even for decreasing or
-        // random storage order. Check coordinates before scheduling writes.
+        // random storage order. Check coordinates before writing.
         if (is_tiled)
         {
             if (ptr.read32() != i % nx || ptr.read32() != i / nx ||
                 ptr.read32() != u32(level) || ptr.read32() != u32(level))
+                return false;
+        }
+        else if (ptr.read32() != u32(m_attributes.dataWindow.ymin) + u32(y))
+            return false;
+        const u32 size = ptr.read32();
+        if (size > total - offset - headerSize)
+            return false;
+        const int x1 = x + std::min(dx, surface.width - x);
+        const int y1 = y + std::min(dy, surface.height - y);
+        return decodeBlock(surface, layer, ConstMemory(ptr, size), x, y, x1, y1);
+    };
+
+    auto range = [&](size_t begin, size_t end)
+    {
+        for (size_t i = begin; i < end && !failed.load(std::memory_order_relaxed); ++i)
+        {
+            if (!decode(i))
             {
                 failed = true;
                 break;
             }
         }
-        else if (ptr.read32() != u32(m_attributes.dataWindow.ymin) + u32(y))
-        {
-            failed = true;
-            break;
-        }
-        const u32 size = ptr.read32();
-        if (size > total - offset - headerSize)
-        {
-            failed = true;
-            break;
-        }
-        const int x1 = x + std::min(dx, surface.width - x);
-        const int y1 = y + std::min(dy, surface.height - y);
-        auto task = [=, this, &surface, &failed, &layer]
-        {
-            if (!decodeBlock(surface, layer, ConstMemory(ptr, size), x, y, x1, y1))
-                failed = true;
-        };
-        if (multithread)
-            queue.enqueue(task);
-        else
-            task();
-    }
-    queue.wait();
+    };
+    if (multithread)
+        parallel_for(size_t(0), count, range);
+    else
+        range(0, count);
     return !failed;
 }
 

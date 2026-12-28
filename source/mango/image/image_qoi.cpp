@@ -65,15 +65,18 @@ namespace
 
         constexpr int channels = 4;
 
-        int max_size = width * height * (channels + 1) + QOI_PADDING;
+        const size_t pixels = size_t(width) * height;
+        if (pixels > (SIZE_MAX - QOI_PADDING) / (channels + 1))
+            return nullptr;
+
+        const size_t max_size = pixels * (channels + 1) + QOI_PADDING;
         u8* bytes = new u8[max_size];
         if (!bytes)
         {
             return nullptr;
         }
 
-        int p = 0;
-        int p_end = (width * height - 1) * channels;
+        size_t p = 0;
 
         Color cache[64] = { 0 };
 
@@ -92,7 +95,7 @@ namespace
                 if (color == prev)
                 {
                     run++;
-                    if (run == 62 || p == p_end)
+                    if (run == 62)
                     {
                         bytes[p++] = QOI_OP_RUN | (run - 1);
                         run = 0;
@@ -161,6 +164,9 @@ namespace
 
             image += stride;
         }
+
+        if (run)
+            bytes[p++] = QOI_OP_RUN | (run - 1);
 
         // padding
         bytes[p + 0] = 0;
@@ -242,17 +248,12 @@ namespace
                         int b2 = *data++;
                         int vg = (b1 & 0x3f) - 32;
                         color.r = u8(color.r + vg - 8 + ((b2 >> 4) & 0x0f));
-                        color.g = u8(color.r + vg);
+                        color.g = u8(color.g + vg);
                         color.b = u8(color.b + vg - 8 +  (b2       & 0x0f));
                     }
                     else if ((b1 & QOI_MASK_2) == QOI_OP_RUN)
                     {
                         run = (b1 & 0x3f);
-                        const int remaining = int(xend - dest) - 1;
-                        if (remaining >= 0 && run > remaining)
-                        {
-                            run = remaining;
-                        }
                     }
 
                     cache[QOI_COLOR_HASH(color) % 64] = color;

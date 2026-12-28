@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.19)
 project(mango
-        VERSION 3.18.1
+        VERSION 3.19.0
         DESCRIPTION "C++ Graphics Library for the NÖRDS"
         LANGUAGES CXX C)
 
@@ -745,6 +745,7 @@ set(CORE_SOURCES
     ${MANGO_SOURCE_DIR}/core/sha2.cpp
     ${MANGO_SOURCE_DIR}/core/string.cpp
     ${MANGO_SOURCE_DIR}/core/system.cpp
+    ${MANGO_SOURCE_DIR}/core/taskgraph.cpp
     ${MANGO_SOURCE_DIR}/core/thread.cpp
     ${MANGO_SOURCE_DIR}/core/timer.cpp
 )
@@ -802,6 +803,8 @@ set(CORE_HEADERS
     ${MANGO_INCLUDE_DIR}/core/stream.hpp
     ${MANGO_INCLUDE_DIR}/core/string.hpp
     ${MANGO_INCLUDE_DIR}/core/system.hpp
+    ${MANGO_INCLUDE_DIR}/core/parallel.hpp
+    ${MANGO_INCLUDE_DIR}/core/taskgraph.hpp
     ${MANGO_INCLUDE_DIR}/core/thread.hpp
     ${MANGO_INCLUDE_DIR}/core/timer.hpp
 )

@@ -4,7 +4,7 @@
 */
 #include <mango/core/cpuinfo.hpp>
 #include <mango/core/pointer.hpp>
-#include <mango/core/thread.hpp>
+#include <mango/core/parallel.hpp>
 #include <mango/math/vector.hpp>
 #include "jpeg.hpp"
 #include <algorithm>
@@ -3319,42 +3319,30 @@ namespace
 
         if (m_options.multithread)
         {
-            ConcurrentQueue queue;
-            TicketQueue tk;
-
-            for (int y = 0; y < vertical_mcus; y += N)
+            // Each restart interval is independent. Keep the entropy streams
+            // indexed by interval so assembly needs no ticket consumer thread.
+            const int count = div_ceil(vertical_mcus, N);
+            std::vector<Buffer> intervals(count);
+            parallel_for(0, count, [&](int begin, int end)
             {
-                auto ticket = tk.acquire();
-
-                queue.enqueue([this, &s, ticket, N, y, restartCounter, image, stride]
+                for (int i = begin; i < end; ++i)
                 {
-                    Buffer buffer;
-                    encodeInterval(buffer, y, std::min(vertical_mcus, y + N), restartCounter, image, stride);
+                    const int y = i * N;
+                    encodeInterval(intervals[i], y, std::min(vertical_mcus, y + N), i,
+                                   image + y * stride * mcu_height, stride);
+                }
+            });
 
-                    Memory memory = buffer.acquire();
-
-                    // tickets are consumed in acquired order
-                    ticket.consume([this, &s, memory]
-                    {
-                        // write encoded data
-                        s.write(memory);
-                        Buffer::release(memory);
-
-                        // store offset
-                        u64 offset = s.offset();
-                        restart_offsets.push_back(offset);
-                    });
-                });
-
-                ++restartCounter;
-                image += stride * mcu_height * N;
+            size_t bytes = size_t(temp.size());
+            for (const Buffer& buffer : intervals)
+                bytes += buffer.size();
+            temp.reserve(bytes);
+            restart_offsets.reserve(count);
+            for (const Buffer& buffer : intervals)
+            {
+                s.write(buffer);
+                restart_offsets.push_back(u32(s.offset()));
             }
-
-            // wait until all work has been submitted
-            queue.wait();
-
-            // wait until all tickets have been consumed (encoded data has been written)
-            tk.wait();
         }
         else
         {
