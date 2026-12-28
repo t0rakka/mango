@@ -1,32 +1,42 @@
 <h1><img src="../mango-logo.png" alt="logo" width="80"/> mango::filesystem</h1>
 
 
-The mango::filesystem provides an abstraction for containers, where a container is a file that contains files and folders. This allows you to access .zip files and other containers as if they were regular folders.
+[Documentation](../README.md) · [Examples](examples.md) · [Compression](compression.md) · [Images](image.md)
+
+![RAR, ZIP and ISO files opening onto memory-mapped data](../filesystem.png)
 
 ### Basic File Access
 
-Accessing a memory-mapped file:
+Open a file in a directory or inside an archive with the same interface.
+The examples use `<mango/filesystem/filesystem.hpp>` and the
+`mango::filesystem` namespace.
 
 ```cpp
-File file("test.txt");
-```
-
-Accessing a file inside a container:
-
-```cpp
-File file("foo.zip/test.txt");
+File local("test.txt");
+File archived("foo.zip/test.txt");
 ```
 
 ### How Container Access Works
 
-When a container is detected in the path, the system:
-1. Parses the path into two components: "foo.zip/" (container) and "test.txt" (file)
-2. Creates a data provider that indexes the container like a regular folder
-3. Makes the "test.txt" file visible through the File interface
-4. For uncompressed files: memory-maps a range and exposes it as a block of memory
-5. For compressed files: decompresses the data and exposes the buffer to the caller
+Mango separates the path from the leaf name. A mapper handles each layer
+of the path. For a ZIP entry the archive index tells the mapper where the
+payload starts and how it was stored.
 
-The container data provider is recursive, so you can have nested containers (e.g., a zip file inside an ISO file).
+```mermaid
+flowchart TB
+    A["foo.zip/test.txt"] --> B["Native filesystem opens foo.zip"]
+    B --> C["ZIP mapper looks up test.txt"]
+    C --> D{"Entry storage"}
+    D -->|Stored| E["View into archive bytes"]
+    D -->|Compressed| F["Decode entry into owned storage"]
+    E --> G["File exposes ConstMemory"]
+    F --> G
+```
+
+`ConstMemory bytes = archived;` borrows the result. Keep the `File` alive
+while reading that view. Nested paths such as `disc.iso/assets.zip/sky.png`
+repeat the lookup for each container. The final bytes can go straight to
+[an image decoder](image.md#low-level-decoding).
 
 ### Optimized Container Access with Path
 
@@ -37,7 +47,7 @@ Path path("foo.zip/");
 File file(path, "test.txt");
 ```
 
-Creating a `Path` enumerates the container contents only once, making subsequent file access lightweight. The `Path` serves as a new root for parsing paths and accessing files. Paths are fully recursive - internally, the data provider for a path is another path.
+Reuse the parent mapper and archive index when opening several entries. A child path can open another archive inside its parent.
 
 ```cpp
 Path pathA("foo.zip/");
@@ -54,7 +64,7 @@ File file("test.txt");
 
 // Equivalent to:
 Path path("./");
-File file(path, "test.txt");
+File same_file(path, "test.txt");
 ```
 
 Both work identically internally - a `File` always has a `Path` as its data provider. In these examples, the data provider is the OS native filesystem implementation.
@@ -90,7 +100,7 @@ for `minimum`, `maximum`, `fast`, `balanced` and `fastDecode`. See
 HBS encodes independent blocks with whole-buffer calls. Stored files stay
 contiguous and avoid the split-file trial pass. For incremental output use
 `compressChunks` and check `supportsIncrementalOutput()` before relying on
-bounded output buffering. The default callback span limit is 128 KiB.
+bounded output buffering. The default callback span limit is 128 KiB. See [how callbacks deliver bytes](compression.md#deliver-output-in-chunks).
 
 ### Historical performance benchmarks
 

@@ -1,7 +1,24 @@
 <h1><img src="../mango-logo.png" alt="logo" width="80"/> mango::image</h1>
 
 
-The mango::image system provides comprehensive image loading, decoding, and manipulation capabilities. It supports a wide range of formats from simple bitmaps to complex block-compressed textures, with advanced features like asynchronous decoding and format conversion.
+[Documentation](../README.md) · [Examples](examples.md) · [Filesystem](filesystem.md) · [Concurrency](parallel.md)
+
+![An image decoder assembling a gallery of photographs](../decoding.jpg)
+
+Use `Bitmap` to own decoded pixels and `Surface` to describe a view of
+existing storage. For control over allocation, output format and progress,
+use `ImageDecoder`. The short snippets assume `mango` and `mango::image`
+are in scope.
+
+```mermaid
+flowchart LR
+    F["File or ConstMemory"] --> D["ImageDecoder"]
+    D --> H["Inspect header"]
+    H --> B["Allocate Bitmap"]
+    H --> S["Wrap existing pixels in Surface"]
+    B --> R["Decode into destination"]
+    S --> R
+```
 
 ### Image Format System
 
@@ -51,7 +68,7 @@ The system automatically handles palette resolution when converting between inde
 
 ```cpp
 // Convert indexed to RGBA
-Surface rgba_surface(width, height, Format(32, Format::UNORM, Format::RGBA, 8, 8, 8, 8));
+Bitmap rgba_surface(width, height, Format(32, Format::UNORM, Format::RGBA, 8, 8, 8, 8));
 resolve(rgba_surface, indexed_surface); // Automatically applies palette
 ```
 
@@ -95,7 +112,7 @@ Mango provides sophisticated format conversion through the `DecodeTargetBitmap` 
 
 ```cpp
 // Target surface in different format
-Surface target(width, height, Format(32, Format::UNORM, Format::BGRA, 8, 8, 8, 8));
+Bitmap target(width, height, Format(32, Format::UNORM, Format::BGRA, 8, 8, 8, 8));
 
 // Create decode target that handles format conversion
 DecodeTargetBitmap decode_target(target, header.width, header.height, header.format);
@@ -120,8 +137,8 @@ Mango supports a wide range of block-compressed texture formats through the `Tex
 // - PVRTC
 
 // Decompress block-compressed texture
-TextureCompression compression(TextureCompression::BC1);
-Surface decompressed(width, height, Format(32, Format::UNORM, Format::RGBA, 8, 8, 8, 8));
+TextureCompression compression(TextureCompression::BC1_UNORM);
+Bitmap decompressed(width, height, Format(32, Format::UNORM, Format::RGBA, 8, 8, 8, 8));
 
 TextureCompression::Status status = compression.decompress(decompressed, compressed_data);
 if (status.success)
@@ -132,41 +149,66 @@ if (status.success)
 
 ### Asynchronous Decoding
 
-For large images or real-time applications, mango provides asynchronous decoding with progress callbacks:
+Use `launch()` to let the caller continue while decoding runs. The callback
+receives a rectangle in the destination. It can run on a decoding thread,
+and regions may arrive out of order. Here an atomic counter lets the caller
+observe notifications without sharing a mutable container between workers.
+
+```mermaid
+sequenceDiagram
+    participant A as Application
+    participant D as Async decode
+    participant W as Codec workers
+    participant C as Your callback
+    A->>D: launch(callback, bitmap)
+    D-->>A: Future
+    D->>W: Dispatch independent bands when available
+    W->>C: Completed region
+    W->>C: Another completed region
+    W-->>D: Bands finished
+    A->>D: future.get()
+    D-->>A: ImageDecodeStatus
+```
 
 ```cpp
-// Create decoder
-ImageDecoder decoder(file, filename);
+#include <mango/filesystem/filesystem.hpp>
+#include <mango/image/image.hpp>
+#include <atomic>
 
-if (decoder.isAsyncDecoder())
+int count_regions(const std::string& filename)
 {
-    // Allocate target bitmap
-    ImageHeader header = decoder.header();
-    Bitmap bitmap(header);
-    
-    // Progress callback
-    auto callback = [](const ImageDecodeRect& rect) {
-        float percent = rect.progress * 100.0f;
-        printLine("Decoding: {:.1f}% - region ({}, {}) {}x{}", 
-                  percent, rect.x, rect.y, rect.width, rect.height);
-    };
-    
-    // Launch async decoding
-    ImageDecodeFuture future = decoder.launch(callback, bitmap);
-    
-    // Do other work while decoding...
-    
-    // Wait for completion
-    ImageDecodeStatus status = future.get();
-    if (status.success)
+    mango::filesystem::File file(filename);
+    mango::image::ImageDecoder decoder(file, filename);
+    if (!decoder.isDecoder())
+        return -1;
+
+    auto header = decoder.header();
+    if (!header.success)
+        return -1;
+
+    mango::image::Bitmap bitmap(header);
+    std::atomic<int> regions { 0 };
+    auto future = decoder.launch([&](const mango::image::ImageDecodeRect&)
     {
-        printLine("Async decoding completed");
-    }
-    
-    // Optionally cancel if needed
-    // decoder.cancel();
+        ++regions;
+    }, bitmap);
+
+    // Independent work can run here. To request early exit, call decoder.cancel().
+    auto status = future.get();
+    return status.success ? regions.load() : -1;
 }
 ```
+
+`isAsyncDecoder()` reports whether the codec supplies its own region updates.
+For a codec without that support, Mango launches the decode and dispatches a
+whole-image notification afterward. Always check the returned status. Keep
+the input, destination and callback captures alive until the future finishes,
+even after requesting cancellation. To update a UI, copy region information
+into a thread-safe queue for the UI thread.
+
+The [thread pool guide](parallel.md#one-pool-many-submissions) explains how
+independent bands can share workers. Compare with [compression callbacks](compression.md#deliver-output-in-chunks),
+which carry borrowed encoded bytes and a cumulative input count.
 
 ### SIMD and Multi-threading Configuration
 
@@ -226,7 +268,7 @@ Mango provides specialized surface types for different use cases:
 
 ```cpp
 // TemporaryBitmap - automatic format conversion
-Surface source(width, height, some_format);
+Bitmap source("image.png");
 TemporaryBitmap temp(source, Format(32, Format::UNORM, Format::RGBA, 8, 8, 8, 8));
 // temp is now in RGBA format, conversion only happens if needed
 
@@ -239,7 +281,8 @@ QuantizedBitmap indexed(source, 0.8f, true); // quality, dithering
 
 ### Color Management and ICC Profiles
 
-Mango supports ICC color profiles for accurate color reproduction:
+With `ImageDecoder`, your application decides whether to apply an embedded profile.
+[Vulkan TextureDecoder](texture_decoder.md#color-and-icc) attempts the conversion automatically before generating mipmaps.
 
 ```cpp
 // Load ICC profile
@@ -252,7 +295,8 @@ encode_options.icc = icc_data;
 bitmap.save("output.jpg", encode_options);
 
 // Read ICC profile from image
-ImageDecoder decoder("image.png");
+filesystem::File file("image.png");
+ImageDecoder decoder(file, ".png");
 ConstMemory icc_profile = decoder.icc();
 if (icc_profile.size > 0)
 {
