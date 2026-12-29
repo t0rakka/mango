@@ -46,6 +46,27 @@
             }
         },
         {
+            "name": "webgpu",
+            "description": "Browser WebGPU examples with Emdawnwebgpu",
+            "inherits": ["emscripten"],
+            "binaryDir": "${sourceDir}/build-emscripten/webgpu",
+            "cacheVariables": {
+                "BUILD_ALL": "OFF",
+                "INTEL_DELUXE": "OFF",
+                "MANGO_BUILD_WEBGPU": "ON",
+                "fmt_DIR": "${sourceDir}/build-emscripten/deps/lib/cmake/fmt",
+                "LIBRARY_DISABLE": "ON",
+                "LIBRARY_ZLIB": "OFF",
+                "LIBRARY_ZSTD": "OFF",
+                "LIBRARY_LCMS2": "OFF",
+                "LIBRARY_DEFLATE": "OFF",
+                "MANGO_BUILD_EXAMPLES": "ON",
+                "MANGO_BUILD_AUDIO": "OFF",
+                "MANGO_BUILD_TESTS": "OFF",
+                "MANGO_BUILD_TOOLS": "OFF"
+            }
+        },
+        {
             "name": "emscripten-vcpkg",
             "description": "Ninja Release — Emscripten via vcpkg chainload (wasm32-emscripten)",
             "inherits": ["vcpkg-manifest"],
@@ -80,6 +101,11 @@
             "name": "emscripten",
             "configurePreset": "emscripten",
             "jobs": 0
+        },
+        {
+            "name": "webgpu",
+            "configurePreset": "webgpu",
+            "targets": ["wgpubasic", "wgpuwobble"]
         },
         {
             "name": "emscripten-vcpkg",

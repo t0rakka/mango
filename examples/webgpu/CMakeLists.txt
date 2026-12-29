@@ -1,0 +1,7 @@
+foreach (example IN ITEMS wgpubasic wgpuwobble)
+    add_executable(${example} ${example}.cpp)
+    target_link_libraries(${example} PRIVATE mango::webgpu)
+    set(output "${CMAKE_BINARY_DIR}/site/${example}")
+    set_target_properties(${example} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${output}")
+    configure_file(index.html.in "${output}/index.html" @ONLY)
+endforeach ()

@@ -8,6 +8,11 @@ else ()
     add_compile_options(-Wall)
 endif ()
 
+if (BUILD_WEBGPU)
+    add_subdirectory(webgpu)
+    return()
+endif ()
+
 link_libraries(mango::mango)
 
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)

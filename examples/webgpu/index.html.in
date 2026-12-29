@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mango · @example@</title>
+<style>
+    body { margin: 0; background: #1a243b; color: white; font: 16px system-ui; }
+    canvas { display: block; width: 100vw; height: 100vh; }
+    output { position: fixed; top: 1em; left: 1em; right: 1em; overflow-wrap: anywhere; }
+</style>
+<canvas id="canvas" width="1280" height="720"></canvas>
+<output role="alert"></output>
+<script>
+    const error = document.querySelector('output');
+    var Module = {
+        canvas: document.querySelector('canvas'),
+        printErr(message) {
+            console.error(message);
+            error.textContent = message;
+        }
+    };
+    window.addEventListener('error', event => { error.textContent = event.message; });
+    window.addEventListener('unhandledrejection', event => { error.textContent = event.reason; });
+</script>
+<script src="@example@.js"></script>
+</html>
