@@ -730,7 +730,21 @@ function (mango_link_libraries)
     if (LIBRARY_ZSTD)
         find_module(mango-core ZSTD ${INTERFACE} REQUIRED libzstd zstd zstd::libzstd 0)
     endif ()
-    find_module(mango-core FMT PUBLIC REQUIRED "" fmt fmt::fmt 8.0)
+    if (MANGO_FETCH_FMT AND NOT fmt_DIR AND NOT TARGET fmt::fmt)
+        include(FetchContent)
+        set(FMT_TEST OFF)
+        set(FMT_DOC OFF)
+        set(FMT_INSTALL OFF)
+        FetchContent_Declare(fmt
+            GIT_REPOSITORY https://github.com/fmtlib/fmt.git
+            GIT_TAG 12.1.0
+            GIT_SHALLOW TRUE
+        )
+        FetchContent_MakeAvailable(fmt)
+        target_link_libraries(mango-core PUBLIC fmt::fmt)
+    else ()
+        find_module(mango-core FMT PUBLIC REQUIRED "" fmt fmt::fmt 8.0)
+    endif ()
     if (LIBRARY_DEFLATE)
         find_libdeflate(mango-core ${INTERFACE} REQUIRED)
     endif ()

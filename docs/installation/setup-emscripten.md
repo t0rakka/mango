@@ -26,32 +26,36 @@ Preset overview also appears on [setup-windows.md](setup-windows.md#building).
 
 The experimental `webgpu` preset builds two C++20 examples with
 [Emdawnwebgpu](https://dawn.googlesource.com/dawn/+/refs/heads/main/src/emdawnwebgpu/README.md).
-It uses WebAssembly SIMD and the browser animation loop. The Node filesystem,
+The preset also builds the JPEG benchmark. It uses WebAssembly SIMD and the browser animation loop. The Node filesystem,
 pthread pool, native windows, OpenGL and Vulkan are disabled. The two
 `emscripten` presets above still target Node.
 
-### First build
-
-Activate the SDK in your shell and run the commands below from the Mango root.
-Tested with Emscripten 7.0.5, Ninja and fmt 12.1.0. The SDK fetches its own
-Emdawnwebgpu port on first use. Mango Core also needs fmt built for wasm.
-If you have it already, pass `-Dfmt_DIR=/path/to/wasm/lib/cmake/fmt` when
-configuring Mango and skip the following dependency build.
-
-```sh
-git clone --branch 12.1.0 --depth 1 https://github.com/fmtlib/fmt.git build-emscripten/fmt-src
-emcmake cmake -G Ninja -S build-emscripten/fmt-src -B build-emscripten/fmt-build \
-    -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=20 -DFMT_TEST=OFF -DFMT_DOC=OFF \
-    -DCMAKE_INSTALL_PREFIX="$PWD/build-emscripten/deps"
-cmake --build build-emscripten/fmt-build --target install
-```
-
 ### Build and serve
 
+From the Mango root, activate the SDK in your shell (adjust the path if
+needed). The first build needs internet access. CMake fetches fmt 12.1.0
+and builds it for WebAssembly, and Emscripten downloads Emdawnwebgpu and libjpeg.
+To reuse an existing wasm build of fmt, add
+`-Dfmt_DIR=/path/to/wasm/lib/cmake/fmt` to the configure command.
+
+Tested with Emscripten 7.0.5 and Ninja.
+
 ```sh
+source ../emsdk/emsdk_env.sh
 cmake --preset webgpu
-cmake --build --preset webgpu
-python3 -m http.server 8000 --bind 127.0.0.1 --directory build-emscripten/webgpu/site
+ninja -C build-webgpu server
+```
+
+From inside `build-webgpu`, run `ninja server`. The target builds
+all three programs and starts a local Python 3 HTTP server. Leave it running while
+using the examples and press Ctrl+C to stop it. To build without serving,
+run `cmake --build --preset webgpu` from the Mango root.
+
+On Arch Linux, start Chromium from a second terminal with the server running.
+Close existing Chromium windows first so the new process picks up the flag.
+
+```sh
+chromium --enable-features=Vulkan http://127.0.0.1:8000/
 ```
 
 * [wgpubasic](http://127.0.0.1:8000/wgpubasic/) draws the indexed cube from
@@ -60,10 +64,22 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory build-emscripten/webgpu
 * [wgpuwobble](http://127.0.0.1:8000/wgpuwobble/) runs the 360 × 200
   oscilloscope effect from `wobble` on the GPU. A compute pass updates the
   phosphor history in a storage buffer. A render pass draws the trace and grid.
+* [jpeg_benchmark](http://127.0.0.1:8000/jpeg_benchmark/) runs the CPU codecs
+  in a Web Worker without requiring a GPU. It embeds `conquer.jpg` and runs
+  `--nomt --count 10`. Mango reports ten decode and encode times, their mean
+  and their minimum. Each other codec runs once with its own settings.
+  Browser file I/O uses the in-memory filesystem. For a native comparison,
+  run the following from the repository root with a native build configured.
+  The benchmark writes its output JPEGs into the build directory.
+
+```sh
+cmake --build build --target jpeg_benchmark
+(cd build && ./examples/image/jpeg_benchmark --nomt --count 10 ../examples/image/blitter/conquer.jpg)
+```
 
 Each example directory is self-contained. Serve its HTML, JS and wasm files
 together over localhost or HTTPS with the wasm MIME type `application/wasm`.
-The browser needs a working WebGPU adapter. No cross-origin isolation headers
+The two graphics examples need a WebGPU adapter. No cross-origin isolation headers
 are needed for these single-threaded builds.
 
 ### Linux Chromium reports no adapter

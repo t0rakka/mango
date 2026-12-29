@@ -108,7 +108,12 @@ namespace mango
     Context::Context()
         : timer()
         , tracer()
+#if defined(MANGO_PLATFORM_EMSCRIPTEN) && !defined(__EMSCRIPTEN_PTHREADS__)
+        // ThreadPool::wait runs queued work on the calling thread.
+        , thread_pool(0)
+#else
         , thread_pool(ThreadPool::getHardwareConcurrency())
+#endif
     {
         // get first ID to main thread
         TraceThread th("MainThread");

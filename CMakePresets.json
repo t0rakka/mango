@@ -49,12 +49,13 @@
             "name": "webgpu",
             "description": "Browser WebGPU examples with Emdawnwebgpu",
             "inherits": ["emscripten"],
-            "binaryDir": "${sourceDir}/build-emscripten/webgpu",
+            "binaryDir": "${sourceDir}/build-webgpu",
             "cacheVariables": {
                 "BUILD_ALL": "OFF",
                 "INTEL_DELUXE": "OFF",
                 "MANGO_BUILD_WEBGPU": "ON",
-                "fmt_DIR": "${sourceDir}/build-emscripten/deps/lib/cmake/fmt",
+                "MANGO_INSTALL": "OFF",
+                "MANGO_FETCH_FMT": "ON",
                 "LIBRARY_DISABLE": "ON",
                 "LIBRARY_ZLIB": "OFF",
                 "LIBRARY_ZSTD": "OFF",
@@ -105,7 +106,7 @@
         {
             "name": "webgpu",
             "configurePreset": "webgpu",
-            "targets": ["wgpubasic", "wgpuwobble"]
+            "targets": ["wgpubasic", "wgpuwobble", "jpeg_benchmark"]
         },
         {
             "name": "emscripten-vcpkg",

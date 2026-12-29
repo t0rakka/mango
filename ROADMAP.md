@@ -15,16 +15,14 @@ has proved itself in an application and the API has had a review.
 1. From a Mango clone, run `git fetch origin` and `git switch experimental/webgpu`.
    Confirm the branch with `git status -sb`. The original development machine
    used a separate Git worktree. Its directory layout is optional.
-2. Activate Emscripten and follow the [first build instructions](docs/installation/setup-emscripten.md#first-build)
-   to build **fmt for wasm**. The tested versions are Emscripten 7.0.5 and
-   fmt 12.1.0. The SDK supplies Emdawnwebgpu. Generated files and the local
-   dependency build are ignored by Git.
-3. From the Mango root, build and serve both examples.
+2. Activate Emscripten 7.0.5 and follow the [build instructions](docs/installation/setup-emscripten.md#build-and-serve).
+   The preset fetches fmt 12.1.0 and the SDK supplies Emdawnwebgpu and libjpeg.
+3. From the Mango root, build and serve the graphics examples and the
+   [JPEG benchmark](http://127.0.0.1:8000/jpeg_benchmark/).
 
 ```sh
 cmake --preset webgpu
-cmake --build --preset webgpu
-python3 -m http.server 8000 --bind 127.0.0.1 --directory build-emscripten/webgpu/site
+ninja -C build-webgpu server
 ```
 
 Open [the cube](http://127.0.0.1:8000/wgpubasic/) and
@@ -32,7 +30,8 @@ Open [the cube](http://127.0.0.1:8000/wgpubasic/) and
 changing code. Resize to portrait, try a high-DPI display, and check the
 browser console for validation errors.
 
-**Arch Linux is the next verification host.** On Linux Mint, Chromium and
+On Arch Linux, Chromium worked with `chromium --enable-features=Vulkan`.
+On Linux Mint, Chromium and
 Flatpak Chrome 159 initially exposed `navigator.gpu` but returned no adapter.
 Both rendered on the RTX 2080 Ti with the switches below. Try normal launch
 first. If it fails, check `chrome://gpu` and try a fresh browser profile.

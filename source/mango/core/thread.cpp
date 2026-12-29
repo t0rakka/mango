@@ -712,31 +712,33 @@ namespace mango
     // ------------------------------------------------------------
 
     SerialQueue::SerialQueue()
-        : m_name("serial.default")
+        : SerialQueue("serial.default")
     {
-        m_thread = std::thread([this] {
-            thread();
-        });
     }
 
     SerialQueue::SerialQueue(const std::string& name)
         : m_name(name)
     {
+#if !defined(MANGO_PLATFORM_EMSCRIPTEN) || defined(__EMSCRIPTEN_PTHREADS__)
         m_thread = std::thread([this] {
             thread();
         });
+#endif
     }
 
     SerialQueue::~SerialQueue()
     {
-        wait();
+        if (m_thread.joinable())
+        {
+            wait();
 
-        std::unique_lock<std::mutex> queue_lock(m_queue_mutex);
-        m_stop = true;
-        queue_lock.unlock();
+            std::unique_lock<std::mutex> queue_lock(m_queue_mutex);
+            m_stop = true;
+            queue_lock.unlock();
 
-        m_task_condition.notify_one();
-        m_thread.join();
+            m_task_condition.notify_one();
+            m_thread.join();
+        }
     }
 
     void SerialQueue::thread()
