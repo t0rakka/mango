@@ -3,7 +3,7 @@
 
 [![CI](https://github.com/t0rakka/mango/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/t0rakka/mango/actions/workflows/ci.yml)
 
-#### [Installation](docs/installation/setup.md) · [Documentation](docs/README.md) · [Examples](docs/examples/examples.md)
+#### [Installation](docs/installation/setup.md) · [Documentation](docs/README.md) · [Examples](docs/examples/examples.md) · [Roadmap](ROADMAP.md)
 
 ---
 
