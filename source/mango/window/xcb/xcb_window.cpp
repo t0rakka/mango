@@ -1047,6 +1047,15 @@ namespace mango
 
     void XcbBackend::toggleFullscreen()
     {
+        // Apply the initial state before mapping a withdrawn window.
+        if (visibility != Visibility::Visible)
+        {
+            fullscreen = !fullscreen;
+            xcb_change_property(connection, XCB_PROP_MODE_REPLACE, window, atom_state,
+                XCB_ATOM_ATOM, 32, fullscreen ? 1 : 0, &atom_fullscreen);
+            return;
+        }
+
         xcb_client_message_event_t xevent = {0};
 
         xevent.response_type = XCB_CLIENT_MESSAGE;

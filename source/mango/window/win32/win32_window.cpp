@@ -762,6 +762,7 @@ namespace mango
 
     void WindowContext::toggleFullscreen()
     {
+        const LONG_PTR visible = ::GetWindowLongPtr(hwnd, GWL_STYLE) & WS_VISIBLE;
         if (!fullscreen)
         {
             ::GetWindowRect(hwnd, &rect);
@@ -794,12 +795,12 @@ namespace mango
                 screenHeight = ::GetSystemMetrics(SM_CYSCREEN);
             }
 
-            ::SetWindowLongPtr(hwnd, GWL_STYLE, WS_SYSMENU | WS_POPUP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | WS_VISIBLE);
+            ::SetWindowLongPtr(hwnd, GWL_STYLE, WS_SYSMENU | WS_POPUP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | visible);
             ::MoveWindow(hwnd, x, y, screenWidth, screenHeight + ANTI_EXCLUSIVE_MODE_PIXEL, TRUE);
         }
         else
         {
-            ::SetWindowLongPtr(hwnd, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE);
+            ::SetWindowLongPtr(hwnd, GWL_STYLE, WS_OVERLAPPEDWINDOW | visible);
             ::SetWindowPos(hwnd, HWND_TOP, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, 0);
         }
 

@@ -31,6 +31,19 @@ namespace mango
     {
         Window* owner = nullptr;
         bool busy = false;
+
+        enum class Visibility { Automatic, Hidden, Visible };
+        Visibility visibility = Visibility::Automatic;
+
+        // Only graphics windows opt into automatic display at loop startup.
+        void showOnStartup()
+        {
+            if (visibility == Visibility::Automatic)
+            {
+                owner->setVisible(true);
+            }
+        }
+
         GraphicsSurfaceHooks graphics_hooks;
 
         WindowBackend() = default;

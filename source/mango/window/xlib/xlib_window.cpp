@@ -801,6 +801,15 @@ namespace mango
         Display* dpy = x11Display();
         ::Window win = x11Window();
 
+        // Apply the initial state before mapping a withdrawn window.
+        if (visibility != Visibility::Visible)
+        {
+            fullscreen = !fullscreen;
+            XChangeProperty(dpy, win, atom_state, XA_ATOM, 32, PropModeReplace,
+                reinterpret_cast<const unsigned char*>(&atom_fullscreen), fullscreen ? 1 : 0);
+            return;
+        }
+
         XEvent event;
         std::memset(&event, 0, sizeof(event));
 
@@ -813,8 +822,6 @@ namespace mango
         event.xclient.data.l[2] = 0; // no second property to toggle
         event.xclient.data.l[3] = 1; // source indication: application
         event.xclient.data.l[4] = 0; // unused
-
-        XMapWindow(dpy, win);
 
         // send the event to the root window
         XSendEvent(dpy, DefaultRootWindow(dpy),

@@ -3,6 +3,7 @@
     Copyright (C) 2012-2026 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
 #include <mango/core/exception.hpp>
+#include "../window/window_backend.hpp"
 #include <mango/core/print.hpp>
 #include <mango/core/timer.hpp>
 #include <mango/vulkan/vulkan.hpp>
@@ -225,7 +226,7 @@ namespace mango::vulkan
             {
                 onDeviceReady();
                 presentInitialFrame();
-                setVisible(true);
+                backend()->showOnStartup();
             }
         }
     }

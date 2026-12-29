@@ -325,6 +325,8 @@ namespace mango
         void setWindowPosition(int x, int y);
         void setWindowSize(int width, int height);
         void setTitle(const std::string& title);
+        // OpenGL and Vulkan windows show automatically at event-loop startup
+        // unless the application explicitly sets visibility first.
         void setVisible(bool enable);
 
         // Drawable size in backing pixels (swapchain / GL viewport extent).

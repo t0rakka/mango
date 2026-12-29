@@ -4,6 +4,7 @@
 */
 
 #include <mango/core/exception.hpp>
+#include "../window/window_backend.hpp"
 #include <mango/core/system.hpp>
 #include <mango/opengl/opengl.hpp>
 #include <mango/window/registry.hpp>
@@ -361,7 +362,7 @@ namespace mango
         {
             m_context_ready = true;
             onContextReady();
-            setVisible(true);
+            backend()->showOnStartup();
         }
     }
 

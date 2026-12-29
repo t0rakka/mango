@@ -10,6 +10,10 @@
 #include <mango/window/event_loop.hpp>
 #include <mango/window/window.hpp>
 
+#if defined(MANGO_PLATFORM_WINDOWS)
+#include "../source/mango/window/win32/win32_window.hpp"
+#endif
+
 using namespace mango;
 using mango::test::Case;
 using mango::test::run_cases;
@@ -291,8 +295,34 @@ namespace
         }
     }
 
+#if defined(MANGO_PLATFORM_WINDOWS)
+    bool test_startup_visibility()
+    {
+        Window window(160, 120);
+        auto* backend = static_cast<WindowContext*>(window.backend());
+        HWND hwnd = backend->hwnd;
+        CHECK(hwnd && !IsWindowVisible(hwnd));
+        window.toggleFullscreen();
+        CHECK(window.isFullscreen() && !IsWindowVisible(hwnd));
+        window.toggleFullscreen();
+        CHECK(!window.isFullscreen() && !IsWindowVisible(hwnd));
+
+        backend->showOnStartup();
+        CHECK(IsWindowVisible(hwnd));
+        window.setVisible(false);
+        backend->showOnStartup();
+        CHECK(!IsWindowVisible(hwnd));
+        window.setVisible(true);
+        CHECK(IsWindowVisible(hwnd));
+        return true;
+    }
+#endif
+
     const Case cases[] =
     {
+#if defined(MANGO_PLATFORM_WINDOWS)
+        { "startup_visibility", test_startup_visibility },
+#endif
         { "continuous_default_schedules", test_continuous_default_schedules },
         { "wait_for_frame_blocks_while_in_flight", test_wait_for_frame_blocks_while_in_flight },
         { "wait_for_frame_disabled_ignores_in_flight", test_wait_for_frame_disabled_ignores_in_flight },

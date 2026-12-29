@@ -366,6 +366,8 @@ namespace mango
 
     void Window::setVisible(bool enable)
     {
+        using Visibility = WindowBackend::Visibility;
+        m_backend->visibility = enable ? Visibility::Visible : Visibility::Hidden;
         m_backend->setVisible(enable);
     }
 
