@@ -6,7 +6,7 @@
 <style>
     body { margin: 0; background: #1a243b; color: white; font: 16px system-ui; }
     canvas { display: block; width: 100vw; height: 100vh; }
-    output { position: fixed; top: 1em; left: 1em; right: 1em; overflow-wrap: anywhere; }
+    output { position: fixed; top: 1em; left: 1em; right: 1em; overflow-wrap: anywhere; white-space: pre-line; }
 </style>
 <canvas id="canvas" width="1280" height="720"></canvas>
 <output role="alert"></output>
@@ -17,6 +17,11 @@
         printErr(message) {
             console.error(message);
             error.textContent = message;
+            if (/requestAdapter returned null/i.test(message) &&
+                /Linux/.test(navigator.platform) && /Chrome/.test(navigator.userAgent) &&
+                !/Android/.test(navigator.userAgent)) {
+                error.textContent += '\n\nCheck chrome://gpu for a WebGPU adapter. On Linux, try launching a separate browser profile with --enable-features=Vulkan --use-angle=vulkan.';
+            }
         }
     };
     window.addEventListener('error', event => { error.textContent = event.message; });

@@ -66,6 +66,30 @@ together over localhost or HTTPS with the wasm MIME type `application/wasm`.
 The browser needs a working WebGPU adapter. No cross-origin isolation headers
 are needed for these single-threaded builds.
 
+### Linux Chromium reports no adapter
+
+If the page loads but `requestAdapter` returns null, check `chrome://gpu`
+for the active WebGPU adapter. On Linux Mint with NVIDIA we verified these
+launch options in Chromium and Flatpak Chrome 159. They select Vulkan for
+the browser and ANGLE. Use a separate profile so a running browser cannot
+silently reuse its existing process and ignore the options.
+
+With the server running, choose one of the following in a second terminal.
+The Mint Chromium launcher provides `--temp-profile`.
+
+```sh
+chromium --temp-profile --enable-features=Vulkan --use-angle=vulkan \
+    http://127.0.0.1:8000/wgpubasic/ http://127.0.0.1:8000/wgpuwobble/
+
+flatpak run com.google.Chrome --user-data-dir=/tmp/mango-webgpu \
+    --enable-features=Vulkan --use-angle=vulkan \
+    http://127.0.0.1:8000/wgpubasic/ http://127.0.0.1:8000/wgpuwobble/
+```
+
+These settings apply to that browser process only. See the
+[Chrome WebGPU troubleshooting guide](https://developer.chrome.com/docs/web-platform/webgpu/troubleshooting-tips)
+for other platforms and diagnostics.
+
 ### C++ integration
 
 With the Emscripten toolchain, enable `MANGO_BUILD_WEBGPU`, include
