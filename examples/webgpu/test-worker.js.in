@@ -1,0 +1,8 @@
+var Module = {
+    arguments: [@arguments@],
+    print: line => postMessage({ line }),
+    printErr: line => postMessage({ line }),
+    onAbort: reason => postMessage({ error: String(reason || "WebAssembly aborted") }),
+    onExit: code => postMessage({ code })
+};
+importScripts('@name@.js');

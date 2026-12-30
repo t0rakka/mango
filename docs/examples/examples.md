@@ -12,6 +12,10 @@
 | [OpenGL](../../examples/opengl/) | [First window](../../examples/opengl/basic.cpp) · [Image viewer](../../examples/opengl/imageview.cpp) · [Bicubic resizing](../../examples/opengl/bicubic.cpp) |
 | [Vulkan](../../examples/vulkan/) | [First window](../../examples/vulkan/vkbasic.cpp) · [Image viewer](../../examples/vulkan/vkimageview.cpp) · [Color quantization](../../examples/vulkan/vkquantize.cpp) |
 
+## Experimental WebGPU examples
+
+[Browser setup](../installation/setup-emscripten.md#webgpu-browser-examples) · [Indexed cube](../../examples/webgpu/wgpubasic.cpp) · [Wobble](../../examples/webgpu/wgpuwobble.cpp) · [Sky Harbor](../../examples/webgpu/wgpuquads.cpp) · [Compute JPEG](../installation/setup-emscripten.md#standalone-compute-jpeg-comparison)
+
 ## Build an example
 
 From the repository root, configure the build and select a target by name.

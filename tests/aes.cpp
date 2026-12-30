@@ -141,7 +141,9 @@ void test_aes(int bits, u64 buffer_size, int iterations)
 int main()
 {
     const bool hw_aes = has_aes_hw();
-    const u64 buffer_size = hw_aes ? FULL_BUFFER_SIZE : FULL_BUFFER_SIZE / 10;
+    // ECB round trips require complete 16-byte ciphertext blocks.
+    constexpr u64 software_size = FULL_BUFFER_SIZE / 10 / 16 * 16;
+    const u64 buffer_size = hw_aes ? FULL_BUFFER_SIZE : software_size;
     const int iterations = FULL_ITERATIONS;
 
     printLine(getPlatformInfo());

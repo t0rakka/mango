@@ -55,6 +55,8 @@ install_manifest.txt
 Makefile
 build
 build-emscripten
+build-webgpu
+build-webgpu-threads
 .ninja_deps
 .ninja_log
 build.ninja

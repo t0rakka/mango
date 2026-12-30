@@ -1,0 +1,53 @@
+:root {
+    color-scheme: dark;
+    --ink: #f3f5f9;
+    --dim: #acb7c8;
+    --line: #2a3241;
+    --card: #161e2a;
+    --mint: #78ebcf;
+    --orange: #ffb260;
+    --mono: ui-monospace, 'Cascadia Code', monospace;
+    font: 16px/1.5 system-ui, sans-serif;
+    background: #0e131c;
+    color: var(--ink);
+}
+* { box-sizing: border-box }
+body { margin: auto; width: min(1120px, 91%); padding-bottom: 4rem }
+header, .bar { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap }
+header { padding: 1.15rem 0; border-bottom: 1px solid var(--line); margin-bottom: 2rem }
+.brand { display: inline-flex; gap: .6rem; align-items: center; font-weight: 750; font-size: 1.25rem; letter-spacing: -.05em }
+.brand::before { content: ''; width: 1.1rem; height: 1.45rem; border-radius: 65% 45% 60% 50%; background: linear-gradient(155deg,#ffcf60,#ff8333); transform: rotate(33deg) }
+a { color: inherit; text-decoration: none }
+header > :last-child, footer, p, details { color: var(--dim) }
+h1, h2, h3, p { margin: 0 }
+h1 { font-size: clamp(2.2rem,4vw,3.8rem); line-height: 1.06; letter-spacing: -.055em; font-weight: 720 }
+h2 { font-size: 1.28rem; letter-spacing: -.025em }
+h3 { font-size: 1.02rem }
+.eyebrow, .tag, .meta { font:  .8rem/1.5 var(--mono) }
+.eyebrow, .tag { color: var(--mint); letter-spacing: .09em; text-transform: uppercase; font-weight: bold }
+.meta { color: var(--dim); overflow-wrap: anywhere }
+.eyebrow { margin-bottom: .8rem }
+button, .button, select { font: 600 .91rem/1.45 system-ui; border: 1px solid #3a4758; border-radius: .55rem; background: var(--card); color: var(--ink); padding: .65rem 1rem; cursor: pointer }
+.primary { display: inline-block; color: #141b22; background: var(--orange); border-color: transparent }
+button:hover:not(:disabled), .button:hover { filter: brightness(1.13) }
+button:disabled, select:disabled { opacity: .58; cursor: wait }
+:focus-visible { outline: 3px solid var(--mint); outline-offset: 3px }
+.hero { position: relative; display: block; overflow: hidden; border-radius: 1.1rem; border: 1px solid var(--line); isolation: isolate; background: var(--card); padding: clamp(1.6rem,4vw,3rem) }
+.hero img { position: absolute; z-index: -2; inset: 0 0 0 auto; width: 63%; height: 100%; object-fit: cover }
+.hero::before { content: ''; position: absolute; z-index: -1; inset: 0; background: linear-gradient(90deg, var(--card) 37%, transparent 85%) }
+.hero p { margin: 1rem 0 1.5rem; max-width: 24rem; color: #d3dae4 }
+.hero:hover, .card:hover { border-color: var(--mint) }
+section { margin-top: 2rem }
+.grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 235px),1fr)); gap: .85rem; margin-top: .9rem }
+.card { display: block; border-radius: .85rem; padding: 1.15rem; border: 1px solid var(--line); background: var(--card); transition: border-color .15s }
+.card p { font-size: .9rem; margin-top: .35rem }
+.card h3::after { content: '↗'; float: right; color: var(--mint); font-weight: 400 }
+.card svg { width: 100%; height: 70px; margin-bottom: .8rem }
+footer { margin-top: 2.5rem; border-top: 1px solid var(--line); padding-top: 1rem; font-size: .88rem }
+footer a, details a, header a:hover { color: var(--mint) }
+@media (max-width: 690px) {
+    header { margin-bottom: 1.2rem }
+    .hero img { width: 100% }
+    .hero::before { background: linear-gradient(80deg,#101825f7,#10182590) }
+    .grid { grid-template-columns: 1fr }
+}

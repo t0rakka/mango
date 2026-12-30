@@ -1,0 +1,243 @@
+/*
+    MANGO Multimedia Development Platform
+    Copyright (C) 2012-2026 Twilight Finland 3D Oy Ltd. All rights reserved.
+*/
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <emscripten/emscripten.h>
+#include <emscripten/html5.h>
+#include <mango/webgpu/webgpu.hpp>
+
+namespace mango::webgpu
+{
+    void WebGPUWindow::onError(std::string_view message)
+    {
+        std::fprintf(stderr, "WebGPU: %.*s\n", int(message.size()), message.data());
+    }
+
+    void WebGPUWindow::setInputCallbacks(bool enable)
+    {
+        const char* canvas = m_selector.c_str();
+        auto key = +[](int type, const EmscriptenKeyboardEvent* event, void* data)
+        {
+            auto window = static_cast<WebGPUWindow*>(data);
+            return window->onKey(event->code, type == EMSCRIPTEN_EVENT_KEYDOWN, event->repeat);
+        };
+        auto mouse = +[](int type, const EmscriptenMouseEvent* event, void* data)
+        {
+            auto window = static_cast<WebGPUWindow*>(data);
+            double w = 0, h = 0;
+            emscripten_get_element_css_size(window->m_selector.c_str(), &w, &h);
+            if (w > 0 && h > 0)
+            {
+                window->onMouse(event->targetX * double(window->width()) / w,
+                                event->targetY * double(window->height()) / h,
+                                type == EMSCRIPTEN_EVENT_MOUSELEAVE ? 0 : event->buttons);
+            }
+            return false;
+        };
+        auto focus = +[](int type, const EmscriptenFocusEvent*, void* data)
+        {
+            static_cast<WebGPUWindow*>(data)->onFocus(type == EMSCRIPTEN_EVENT_FOCUS);
+            return false;
+        };
+
+        emscripten_set_keydown_callback(canvas, this, false, enable ? key : nullptr);
+        emscripten_set_keyup_callback(canvas, this, false, enable ? key : nullptr);
+        emscripten_set_mousedown_callback(canvas, this, false, enable ? mouse : nullptr);
+        emscripten_set_mouseup_callback(canvas, this, false, enable ? mouse : nullptr);
+        emscripten_set_mousemove_callback(canvas, this, false, enable ? mouse : nullptr);
+        emscripten_set_mouseleave_callback(canvas, this, false, enable ? mouse : nullptr);
+        emscripten_set_focus_callback(canvas, this, false, enable ? focus : nullptr);
+        emscripten_set_blur_callback(canvas, this, false, enable ? focus : nullptr);
+    }
+
+    void WebGPUWindow::fail(std::string_view message)
+    {
+        requestQuit();
+        onError(message);
+    }
+
+    void WebGPUWindow::run(std::shared_ptr<WebGPUWindow> window, std::string selector)
+    {
+        if (!window || window->m_instance)
+            return;
+
+        if (!EM_ASM_INT({ return !!navigator.gpu; }))
+        {
+            window->fail("WebGPU unavailable. Use localhost or HTTPS and a WebGPU browser.");
+            return;
+        }
+
+        window->m_running = true;
+        window->m_selector = std::move(selector);
+        window->m_instance = wgpu::CreateInstance();
+        wgpu::RequestAdapterOptions options;
+        window->m_instance.RequestAdapter(&options, wgpu::CallbackMode::AllowSpontaneous,
+            [window](wgpu::RequestAdapterStatus status, wgpu::Adapter adapter, wgpu::StringView reason)
+            {
+                if (status != wgpu::RequestAdapterStatus::Success)
+                    window->fail(reason);
+                else if (window->m_running)
+                    requestDevice(window, std::move(adapter));
+            });
+    }
+
+    void WebGPUWindow::requestDevice(std::shared_ptr<WebGPUWindow> window, wgpu::Adapter adapter)
+    {
+        wgpu::EmscriptenSurfaceSourceCanvasHTMLSelector canvas;
+        canvas.selector = window->m_selector.c_str();
+        wgpu::SurfaceDescriptor surface;
+        surface.nextInChain = &canvas;
+        window->m_surface = window->m_instance.CreateSurface(&surface);
+
+        wgpu::SurfaceCapabilities caps;
+        if (!window->m_surface || window->m_surface.GetCapabilities(adapter, &caps) != wgpu::Status::Success ||
+            !caps.formatCount)
+        {
+            window->fail("Cannot create a WebGPU surface for this canvas.");
+            return;
+        }
+        window->m_config.format = caps.formats[0];
+        window->m_config.alphaMode = wgpu::CompositeAlphaMode::Opaque;
+
+        wgpu::DeviceDescriptor desc;
+        using Feature = wgpu::FeatureName;
+        const Feature optional[] = { Feature::TimestampQuery, Feature::TextureCompressionBC,
+                                     Feature::TextureCompressionETC2, Feature::TextureCompressionASTC };
+        Feature enabled[std::size(optional)];
+        for (auto feature : optional)
+        {
+            if (adapter.HasFeature(feature))
+                enabled[desc.requiredFeatureCount++] = feature;
+        }
+        desc.requiredFeatures = enabled;
+        desc.SetDeviceLostCallback(wgpu::CallbackMode::AllowSpontaneous,
+            [weak = std::weak_ptr(window)](const wgpu::Device&, wgpu::DeviceLostReason reason, wgpu::StringView message)
+            {
+                if (auto owner = weak.lock(); owner && reason != wgpu::DeviceLostReason::Destroyed)
+                    owner->fail(message);
+            });
+        desc.SetUncapturedErrorCallback([](const wgpu::Device&, wgpu::ErrorType, wgpu::StringView message)
+        {
+            std::string_view text(message);
+            std::fprintf(stderr, "WebGPU: %.*s\n", int(text.size()), text.data());
+        });
+        adapter.RequestDevice(&desc, wgpu::CallbackMode::AllowSpontaneous,
+            [window](wgpu::RequestDeviceStatus status, wgpu::Device device, wgpu::StringView reason)
+            {
+                if (status != wgpu::RequestDeviceStatus::Success)
+                {
+                    window->fail(reason);
+                    return;
+                }
+                if (!window->m_running)
+                    return;
+
+                wgpu::Limits limits;
+                if (device.GetLimits(&limits) != wgpu::Status::Success)
+                {
+                    window->fail("Cannot query WebGPU device limits.");
+                    return;
+                }
+                window->m_limit = limits.maxTextureDimension2D;
+                window->m_device = device;
+                window->m_config.device = device;
+                window->m_queue = device.GetQueue();
+                window->onDeviceReady();
+                window->setInputCallbacks(true);
+                emscripten_request_animation_frame_loop(frame, new std::shared_ptr<WebGPUWindow>(window));
+            });
+    }
+
+    bool WebGPUWindow::frame(double now, void* data)
+    {
+        auto owner = static_cast<std::shared_ptr<WebGPUWindow>*>(data);
+        if ((*owner)->m_running && (*owner)->draw(now))
+            return true;
+
+        (*owner)->setInputCallbacks(false);
+        (*owner)->m_surface.Unconfigure();
+        delete owner;
+        return false;
+    }
+
+    bool WebGPUWindow::draw(double now)
+    {
+        double width, height;
+        if (emscripten_get_element_css_size(m_selector.c_str(), &width, &height) != EMSCRIPTEN_RESULT_SUCCESS)
+        {
+            fail("Canvas is missing.");
+            return false;
+        }
+        if (width <= 0 || height <= 0)
+            return true;
+
+        // Configure sets the canvas backing dimensions. CSS sets its display size.
+        double scale = std::min(emscripten_get_device_pixel_ratio(), m_limit / std::max(width, height));
+        uint32_t w = std::max(1u, uint32_t(std::round(width * scale)));
+        uint32_t h = std::max(1u, uint32_t(std::round(height * scale)));
+        if (w != m_config.width || h != m_config.height)
+        {
+            m_config.width = w;
+            m_config.height = h;
+            m_surface.Configure(&m_config);
+            onResize(w, h);
+        }
+
+        wgpu::SurfaceTexture frame;
+        m_surface.GetCurrentTexture(&frame);
+        using Status = wgpu::SurfaceGetCurrentTextureStatus;
+        switch (frame.status)
+        {
+            case Status::Timeout:
+                return true;
+            case Status::Outdated:
+                m_config.width = 0;
+                return true;
+            case Status::SuccessOptimal:
+            case Status::SuccessSuboptimal:
+                break;
+            default:
+                fail("Failed to acquire the canvas texture.");
+                return false;
+        }
+
+        if (m_start < 0)
+            m_start = now;
+        // The browser presents automatically when the animation callback returns.
+        onDraw(frame.texture.CreateView(), (now - m_start) * 0.001);
+        return m_running;
+    }
+
+    wgpu::ShaderModule createShader(const wgpu::Device& device, std::string_view wgsl)
+    {
+        wgpu::ShaderSourceWGSL source;
+        source.code = wgsl;
+        wgpu::ShaderModuleDescriptor desc;
+        desc.nextInChain = &source;
+        return device.CreateShaderModule(&desc);
+    }
+
+    wgpu::Buffer createBuffer(const wgpu::Device& device, wgpu::BufferUsage usage,
+                              size_t size, const void* initialData)
+    {
+        wgpu::BufferDescriptor desc;
+        desc.size = (size + 3) & ~size_t(3);
+        desc.usage = usage;
+        desc.mappedAtCreation = initialData != nullptr;
+        auto buffer = device.CreateBuffer(&desc);
+        if (initialData)
+        {
+            void* mapped = buffer.GetMappedRange();
+            if (!mapped)
+                return nullptr;
+            std::memcpy(mapped, initialData, size);
+            buffer.Unmap();
+        }
+        return buffer;
+    }
+
+} // namespace mango::webgpu

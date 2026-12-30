@@ -430,6 +430,38 @@ if (BUILD_AUDIO)
     endif ()
 endif ()
 
+if (BUILD_WEBGPU)
+    set(bc_wgsl "${MANGO_SOURCE_DIR}/webgpu/bc_encode.wgsl")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${bc_wgsl}")
+    file(READ "${bc_wgsl}" BC_SHADER)
+    configure_file("${MANGO_SOURCE_DIR}/webgpu/bc_shader.hpp.in" webgpu/bc_shader.hpp @ONLY)
+    set(jpeg_wgsl "${MANGO_SOURCE_DIR}/webgpu/jpeg_compute.wgsl")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${jpeg_wgsl}")
+    file(READ "${jpeg_wgsl}" JPEG_SHADER)
+    configure_file("${MANGO_SOURCE_DIR}/webgpu/jpeg_shader.hpp.in" webgpu/jpeg_shader.hpp @ONLY)
+    add_library(mango-webgpu
+        ${MANGO_INCLUDE_DIR}/webgpu/texture_compressor.hpp
+        ${MANGO_SOURCE_DIR}/webgpu/texture_compressor.cpp
+        ${MANGO_SOURCE_DIR}/webgpu/jpeg_compute.cpp
+        ${MANGO_SOURCE_DIR}/webgpu/jpeg_compute.hpp
+        ${MANGO_INCLUDE_DIR}/webgpu/webgpu.hpp
+        ${MANGO_INCLUDE_DIR}/webgpu/texture_decoder.hpp
+        ${MANGO_SOURCE_DIR}/webgpu/texture_decoder.cpp
+        ${MANGO_SOURCE_DIR}/webgpu/webgpu.cpp
+    )
+    target_include_directories(mango-webgpu PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/webgpu")
+    add_library(mango::webgpu ALIAS mango-webgpu)
+    mango_set_library_properties(mango-webgpu)
+    mango_apply_shared_config(mango-webgpu)
+    target_link_libraries(mango-webgpu PUBLIC mango-image)
+    target_compile_features(mango-webgpu PUBLIC cxx_std_20)
+    target_compile_definitions(mango-webgpu PUBLIC MANGO_BUILD_WEBGPU=1)
+    target_compile_options(mango-webgpu PUBLIC --use-port=emdawnwebgpu)
+    target_link_options(mango-webgpu PUBLIC --use-port=emdawnwebgpu
+        "-sENVIRONMENT=web,worker" "-sALLOW_MEMORY_GROWTH=1")
+    list(APPEND MANGO_LIBRARY_TARGETS mango-webgpu)
+endif ()
+
 add_library(mango INTERFACE)
 add_library(mango::mango ALIAS mango)
 target_link_libraries(mango INTERFACE mango-core mango-image)
@@ -444,6 +476,9 @@ if (TARGET mango-opengl)
 endif ()
 if (TARGET mango-vulkan)
     target_link_libraries(mango INTERFACE mango-vulkan)
+endif ()
+if (TARGET mango-webgpu)
+    target_link_libraries(mango INTERFACE mango-webgpu)
 endif ()
 if (TARGET mango-import3d)
     target_link_libraries(mango INTERFACE mango-import3d)

@@ -29,7 +29,7 @@ endif ()
 # MANGO_BUILD_<name> once, unless that is already set (a fresh -DMANGO_BUILD_<name> wins),
 # and the old cache entry is removed.
 if (MANGO_IS_TOP_LEVEL)
-    foreach (_name IN ITEMS WINDOW OPENGL VULKAN IMPORT3D AUDIO EXAMPLES TOOLS TESTS)
+    foreach (_name IN ITEMS WINDOW OPENGL VULKAN WEBGPU IMPORT3D AUDIO EXAMPLES TOOLS TESTS)
         if (DEFINED CACHE{BUILD_${_name}})
             if (NOT DEFINED CACHE{MANGO_BUILD_${_name}})
                 set(MANGO_BUILD_${_name} "${BUILD_${_name}}" CACHE BOOL "Build ${_name} support")
@@ -45,6 +45,7 @@ endif ()
 OPTION(MANGO_BUILD_WINDOW   "Build mango-window (OpenGL and Vulkan presentation)" ${MANGO_IS_TOP_LEVEL})
 OPTION(MANGO_BUILD_OPENGL   "Build OpenGL support"                  ${MANGO_IS_TOP_LEVEL})
 OPTION(MANGO_BUILD_VULKAN   "Build the mango-vulkan library"        ${MANGO_IS_TOP_LEVEL})
+OPTION(MANGO_BUILD_WEBGPU   "Build experimental browser WebGPU support" OFF)
 OPTION(MANGO_BUILD_AUDIO    "Build stereo audio support"            ${MANGO_IS_TOP_LEVEL})
 OPTION(MANGO_BUILD_IMPORT3D "Build Import3D support"                ${MANGO_IS_TOP_LEVEL})
 OPTION(MANGO_BUILD_EXAMPLES "Build examples"                        ${MANGO_IS_TOP_LEVEL})
@@ -70,7 +71,7 @@ OPTION(MANGO_VMA_IMPLEMENTATION "Compile the vendored VMA implementation into ma
 
 # The rest of this file reads BUILD_<name> as plain variables set from the MANGO_ options,
 # so a parent's own BUILD_TESTS does not leak in.
-foreach (_name IN ITEMS WINDOW OPENGL VULKAN IMPORT3D AUDIO EXAMPLES TOOLS TESTS)
+foreach (_name IN ITEMS WINDOW OPENGL VULKAN WEBGPU IMPORT3D AUDIO EXAMPLES TOOLS TESTS)
     set(BUILD_${_name} ${MANGO_BUILD_${_name}})
 endforeach ()
 
@@ -173,7 +174,10 @@ if (MANGO_IS_TOP_LEVEL AND LIBRARY_DISABLE)
     set(IMAGE_FORMAT_HEIF     OFF)
     set(IMAGE_FORMAT_CAMERA   OFF)
     set(IMAGE_FORMAT_RETRO    OFF)
-    set(IMAGE_FORMAT_KTX2     OFF)
+    # WebGPU uses the bundled Basis transcoder for native compressed textures.
+    if (NOT BUILD_WEBGPU)
+        set(IMAGE_FORMAT_KTX2 OFF)
+    endif ()
     set(LIBRARY_BZIP2         OFF)
     set(LIBRARY_LZ4           OFF)
     set(LIBRARY_LZMA          OFF)
@@ -205,6 +209,7 @@ if (MANGO_IS_TOP_LEVEL AND BUILD_MINIMAL)
     set(BUILD_WINDOW     OFF)
     set(BUILD_OPENGL     OFF)
     set(BUILD_VULKAN     OFF)
+    set(BUILD_WEBGPU     OFF)
     set(BUILD_AUDIO      OFF)
     set(BUILD_IMPORT3D   OFF)
     set(BUILD_EXAMPLES   OFF)
@@ -254,20 +259,25 @@ if (EMSCRIPTEN)
         set(BUILD_IMPORT3D OFF)
     endif ()
 
-    message(STATUS "Configuring for Emscripten with pthreads")
-
-    # Enable pthreads in compiler and linker
-    add_compile_options(-pthread)
-    add_link_options(
-        "-pthread"
-        "-sUSE_PTHREADS=1"
-        "-sPTHREAD_POOL_SIZE=32"
-        "-sPTHREAD_POOL_SIZE_STRICT=0"
-    )
-    set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -pthread -sUSE_PTHREADS=1")
-    set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -sPTHREAD_POOL_SIZE=32")
-    set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -sPTHREAD_POOL_SIZE_STRICT=0")
-    set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -sALLOW_MEMORY_GROWTH=1")
+    if (BUILD_WEBGPU)
+        set(MANGO_WEBGPU_THREADS 0 CACHE STRING "Browser thread pool workers (0 disables pthreads)")
+        if (NOT MANGO_WEBGPU_THREADS MATCHES "^(0|[1-9][0-9]*)$")
+            message(FATAL_ERROR "MANGO_WEBGPU_THREADS must be a non-negative integer")
+        endif ()
+        message(STATUS "Configuring for WebGPU in the browser (${MANGO_WEBGPU_THREADS} pool workers)")
+        if (MANGO_WEBGPU_THREADS)
+            # The tracer also creates a SerialQueue at startup.
+            math(EXPR browser_threads "${MANGO_WEBGPU_THREADS} + 1")
+            add_compile_options(-pthread)
+            add_link_options(-pthread "-sPTHREAD_POOL_SIZE=${browser_threads}")
+            add_compile_definitions(MANGO_WEBGPU_THREADS=${MANGO_WEBGPU_THREADS})
+        endif ()
+    else ()
+        message(STATUS "Configuring for Node with pthreads")
+        add_compile_options(-pthread)
+        add_link_options(-pthread "-sPTHREAD_POOL_SIZE=32" "-sPTHREAD_POOL_SIZE_STRICT=0"
+            "-sALLOW_MEMORY_GROWTH=1" "-sENVIRONMENT=node" "-sNODERAWFS=1")
+    endif ()
 
     # Enable WebAssembly SIMD
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -msimd128")
@@ -277,8 +287,8 @@ if (EMSCRIPTEN)
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -msse -msse2 -msse3 -mssse3 -msse4.1 -msse4.2")
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -msse -msse2 -msse3 -mssse3 -msse4.1 -msse4.2")
 
-    # Enable native filesystem with node
-    set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -sENVIRONMENT=node -sNODERAWFS=1")
+elseif (BUILD_WEBGPU)
+    message(FATAL_ERROR "MANGO_BUILD_WEBGPU currently requires the Emscripten toolchain")
 endif ()
 
 # ------------------------------------------------------------------------------
@@ -1516,6 +1526,7 @@ message("[Build Options]")
 message("    BUILD_WINDOW:             " ${BUILD_WINDOW})
 message("    BUILD_OPENGL:             " ${BUILD_OPENGL})
 message("    BUILD_VULKAN:             " ${BUILD_VULKAN})
+message("    BUILD_WEBGPU:             " ${BUILD_WEBGPU})
 message("    BUILD_AUDIO:              " ${BUILD_AUDIO})
 message("    BUILD_IMPORT3D:           " ${BUILD_IMPORT3D})
 message("    BUILD_EXAMPLES:           " ${BUILD_EXAMPLES})
