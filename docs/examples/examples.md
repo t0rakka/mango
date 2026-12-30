@@ -69,6 +69,7 @@ or see [how the PNG writer orders work](parallel.md#in-the-png-encoder).
 
 ## Vulkan rendering
 
+* [Wobble](../../examples/vulkan/wobble.cpp) renders three retro effects on the CPU at 512×288. Vulkan tone maps the floating-point framebuffer and scales it with nearest-neighbor sampling. Press **1–3** to pick a scene, **A** to resume cycling, **Space** to pause or **F** for fullscreen.
 * [Image viewer](../../examples/vulkan/vkimageview.cpp) loads textures asynchronously. The [TextureDecoder guide](texture_decoder.md) explains how to integrate it into a render loop.
 * [Supercompression](../../examples/vulkan/supercompression.cpp) and [JPEG benchmark](../../examples/vulkan/vkjpegbench.cpp) exercise texture loading with different inputs.
 * [Font rendering](../../examples/vulkan/font.cpp) shows how `FontRenderer` scales vector outlines and handles hinting and OpenType ligatures.
