@@ -1,4 +1,4 @@
-set(webgpu_examples wgpubasic wgpuwobble)
+set(webgpu_examples wgpubasic wgpuwobble wgpuimage)
 foreach (example IN LISTS webgpu_examples)
     add_executable(${example} ${example}.cpp)
     target_link_libraries(${example} PRIVATE mango::webgpu)
@@ -7,30 +7,66 @@ foreach (example IN LISTS webgpu_examples)
     configure_file(index.html.in "${output}/index.html" @ONLY)
 endforeach ()
 
+# Run CPU tests off the browser UI thread. Each launch gets a fresh filesystem.
+function(browser_test name title description arguments)
+    add_executable(${name} ${ARGN})
+    target_link_libraries(${name} PRIVATE mango::core)
+    target_link_options(${name} PRIVATE "-sENVIRONMENT=worker" "-sEXIT_RUNTIME=1"
+        "-sALLOW_MEMORY_GROWTH=1" "-sSTACK_SIZE=2097152")
+    set(output "${CMAKE_BINARY_DIR}/site/${name}")
+    set_target_properties(${name} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${output}")
+    configure_file(test.html.in "${output}/index.html" @ONLY)
+    configure_file(test-worker.js.in "${output}/test-worker.js" @ONLY)
+endfunction()
+
+if (MANGO_WEBGPU_THREADS)
+    set(jpeg_options "")
+    set(server "${CMAKE_CURRENT_SOURCE_DIR}/threaded-server.py")
+else ()
+    set(jpeg_options "'--nomt', ")
+    set(server -m http.server 8000 --bind 127.0.0.1)
+endif ()
+
 set(benchmark_dir "${CMAKE_CURRENT_SOURCE_DIR}/../image/jpeg_benchmark")
 set(sample "${CMAKE_CURRENT_SOURCE_DIR}/../image/blitter/conquer.jpg")
-set(output "${CMAKE_BINARY_DIR}/site/jpeg_benchmark")
-add_executable(jpeg_benchmark
-    "${benchmark_dir}/jpeg_benchmark.cpp"
-    "${benchmark_dir}/toojpeg/toojpeg.cpp"
-)
+set(png_sample "${CMAKE_CURRENT_SOURCE_DIR}/../opengl/data/ball.png")
+target_link_options(wgpuimage PRIVATE "SHELL:--embed-file \"${sample}@/conquer.jpg\""
+    "SHELL:--embed-file \"${png_sample}@/ball.png\"")
+set_property(TARGET wgpuimage PROPERTY LINK_DEPENDS "${sample};${png_sample}")
+browser_test(jpeg_benchmark "JPEG benchmark"
+    "2560 × 1600 JPEG. Mango runs ten times. Each comparison codec runs once with its own settings."
+    "${jpeg_options}'--count', '10', 'conquer.jpg'"
+    "${benchmark_dir}/jpeg_benchmark.cpp" "${benchmark_dir}/toojpeg/toojpeg.cpp")
 target_link_libraries(jpeg_benchmark PRIVATE mango::image)
 target_compile_options(jpeg_benchmark PRIVATE --use-port=libjpeg)
-target_link_options(jpeg_benchmark PRIVATE --use-port=libjpeg
-    "-sENVIRONMENT=worker" "-sEXIT_RUNTIME=1" "-sALLOW_MEMORY_GROWTH=1" "-sSTACK_SIZE=1048576"
-    --embed-file "${sample}@/conquer.jpg")
-set_target_properties(jpeg_benchmark PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${output}"
-    LINK_DEPENDS "${sample}"
-)
-configure_file(jpeg_benchmark.html "${output}/index.html" COPYONLY)
-configure_file(benchmark-worker.js "${output}/benchmark-worker.js" COPYONLY)
+target_link_options(jpeg_benchmark PRIVATE --use-port=libjpeg --embed-file "${sample}@/conquer.jpg")
+set_property(TARGET jpeg_benchmark PROPERTY LINK_DEPENDS "${sample}")
 
+set(tests "${CMAKE_CURRENT_SOURCE_DIR}/../../tests")
+browser_test(aes "AES" "Known answers and throughput for AES-128, AES-192 and AES-256." "" "${tests}/aes.cpp")
+browser_test(hash "Hash" "Digest checks and throughput on a 256 MiB buffer." "" "${tests}/hash.cpp")
+browser_test(checksum "Checksum" "CRC32, CRC32C and Adler-32 on a 256 MiB buffer." "" "${tests}/checksum.cpp")
+set(browser_tests jpeg_benchmark aes hash checksum)
+if (LIBRARY_ZSTD)
+    browser_test(hbs_fetch "HBS download" "Fetch an archive over HTTP, mount it and check both files."
+        "" hbs_fetch.cpp)
+    configure_file("${tests}/data/ziptest/test.hbs" "${CMAKE_BINARY_DIR}/site/hbs_fetch/test.hbs" COPYONLY)
+    browser_test(filesystem_hbs "HBS archives" "Write, verify and extract a Zstd archive with Unicode filenames."
+        "'unicode roundtrip'" "${tests}/filesystem_hbs.cpp")
+    browser_test(core_compress "Compression"
+        "Stored data, Zstd, LZAV, zlib decoding, streaming and PackBits."
+        "'roundtrip', 'zlib decode', 'zstd stream', 'packbits', 'native level', 'get compressor', 'corrupt input'"
+        "${tests}/core_compress.cpp")
+    target_compile_definitions(core_compress PRIVATE MANGO_ENABLE_ZSTD)
+    list(APPEND browser_tests hbs_fetch filesystem_hbs core_compress)
+endif ()
+
+add_custom_target(browser_examples DEPENDS ${webgpu_examples} ${browser_tests})
 find_program(WEBGPU_PYTHON NAMES python3 python NO_CMAKE_FIND_ROOT_PATH REQUIRED)
 add_custom_target(server
-    COMMAND "${WEBGPU_PYTHON}" -m http.server 8000 --bind 127.0.0.1
+    COMMAND "${WEBGPU_PYTHON}" ${server}
     WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/site"
-    DEPENDS ${webgpu_examples} jpeg_benchmark
+    DEPENDS browser_examples
     COMMENT "Serving WebGPU examples at http://127.0.0.1:8000/ (Ctrl+C to stop)"
     USES_TERMINAL
     VERBATIM

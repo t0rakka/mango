@@ -32,6 +32,11 @@ namespace mango::webgpu
         virtual void onDeviceReady() = 0;
         virtual void onResize(uint32_t, uint32_t) {}
         virtual void onDraw(const wgpu::TextureView& target, double seconds) = 0;
+        // Return true to suppress the browser default for this physical key.
+        virtual bool onKey(std::string_view /* code */, bool /* pressed */, bool /* repeat */) { return false; }
+        // Canvas backing pixels and the DOM buttons mask. Leaving the canvas releases all buttons.
+        virtual void onMouse(double /* x */, double /* y */, unsigned /* buttons */) {}
+        virtual void onFocus(bool /* focused */) {}
         virtual void onError(std::string_view message);
 
     private:
@@ -45,6 +50,7 @@ namespace mango::webgpu
         double m_start = -1;
         bool m_running = false;
 
+        void setInputCallbacks(bool enable);
         void fail(std::string_view message);
         bool draw(double now);
         static void requestDevice(std::shared_ptr<WebGPUWindow> window, wgpu::Adapter adapter);

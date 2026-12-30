@@ -2,7 +2,7 @@
 
 ## WebGPU
 
-**Status — experimental.** Two C++20 examples run in a browser. The next step is
+**Status — experimental.** Three graphics examples run in a browser. The next step is
 a textured 2D batch. The first full application we want to bring over is
 Commando. Its browser port has not started.
 
@@ -16,7 +16,7 @@ has proved itself in an application and the API has had a review.
    Confirm the branch with `git status -sb`. The original development machine
    used a separate Git worktree. Its directory layout is optional.
 2. Activate Emscripten 7.0.5 and follow the [build instructions](docs/installation/setup-emscripten.md#build-and-serve).
-   The preset fetches fmt 12.1.0 and the SDK supplies Emdawnwebgpu and libjpeg.
+   The preset fetches fmt 12.1.0 and Zstd 1.5.7, and the SDK supplies Emdawnwebgpu and libjpeg.
 3. From the Mango root, build and serve the graphics examples and the
    [JPEG benchmark](http://127.0.0.1:8000/jpeg_benchmark/).
 
@@ -44,7 +44,7 @@ chromium --user-data-dir="$(mktemp -d)" --enable-features=Vulkan --use-angle=vul
 
 Those switches affect Chromium's graphics backend. Mango's browser build
 still uses WebGPU. See [Linux troubleshooting](docs/installation/setup-emscripten.md#linux-chromium-reports-no-adapter)
-for the Flatpak command. Record which browser, driver and switches work on Arch.
+for the Flatpak command.
 
 ### What works today
 
@@ -52,23 +52,41 @@ for the Flatpak command. Record which browser, driver and switches work on Arch.
 | --- | --- |
 | Browser runtime | [WebGPUWindow](include/mango/webgpu/webgpu.hpp) and [implementation](source/mango/webgpu/webgpu.cpp) handle asynchronous adapter and device requests, canvas configuration, animation frames, resize and device loss reporting. |
 | Graphics | [wgpubasic](examples/webgpu/wgpubasic.cpp) ports [vkbasic](examples/vulkan/vkbasic.cpp). It exercises indexed geometry, uniform uploads, depth testing, back-face culling and Mango matrices in WGSL. |
+| Textures | [wgpuimage](examples/webgpu/wgpuimage.cpp) uses the [CPU decoder](include/mango/webgpu/texture_decoder.hpp) for JPEG and PNG. It checks flipped partial uploads, format conversion and odd row widths. |
 | Compute | [wgpuwobble](examples/webgpu/wgpuwobble.cpp) ports [wobble](examples/vulkan/wobble.cpp). A compute pass updates a persistent 360 × 200 phosphor buffer. A render pass draws the trace and CRT grid. |
 | Regression checks | Captured changing frames at 800 × 540 and 630 × 840 backing resolution. Built desktop `vkbasic` and ran the Node `container` example. These were manual checks. |
 
 The [webgpu preset](CMakePresets.json) selects `MANGO_BUILD_WEBGPU` and
-the `mango::webgpu` target. It uses WebAssembly SIMD and a single browser
-thread. The existing `emscripten` and `emscripten-vcpkg` presets target Node
+the `mango::webgpu` target. It uses WebAssembly SIMD without pthreads by default. The
+`webgpu-threads` preset enables four pool workers and an isolated local server.
+Both presets run AES, hash, checksum, JPEG, compression and HBS tests in Web Workers.
+The existing `emscripten` and `emscripten-vcpkg` presets target Node
 with pthreads and native filesystem access. Preserve both use cases.
 
 The first implementation is in `5e476b2e`. Linux adapter diagnostics followed
-in `a7baf62e`. Device loss currently stops the loop. Automatic recovery,
-browser input and audio output remain open.
+in `a7baf62e`. Device loss currently stops the loop.
+The cube supports keyboard pause, mouse rotation and focus changes.
+Automatic recovery and audio output remain open.
+
+### JPEG compute investigation
+
+Measure time to first usable texture against `wgpuimage` on the same adapter.
+Include preparation, transfer and GPU work. A short queue write does not
+measure GPU completion. For the 2560 × 1600 4:4:4 JPEG, RGBA8 costs 15.625 MiB.
+Uploading dense 16-bit DCT coefficients would cost 23.4375 MiB before tables.
+A GPU inverse DCT alone can therefore increase transfer size. Compare a
+reduced CPU inverse DCT for small displays before implementing GPU decoding.
+
+For full resolution, investigate reusing the JPEG parsing and scan preparation
+from the Vulkan implementation. Measure a WGSL path that takes compressed
+scan data and keeps coefficients on the GPU. Account for intermediate buffer
+limits and retain CPU fallback for unsupported images.
 
 ### Next milestone — textured quads
 
 **Start here after the Arch smoke test.** Add a small standalone example in
 [examples/webgpu](examples/webgpu/) and register it in the example CMake file
-and the preset's target list. Use a generated RGBA atlas so this test can run
+in the `webgpu_examples` list. Use a generated RGBA atlas so this test can run
 from a clean Mango checkout without game assets or a decoder.
 
 - [ ] Upload a texture with a deliberately odd row width. Exercise nearest
@@ -103,8 +121,9 @@ same game state, level data, artwork and audio as the desktop version.
    priority. Verify Tab switches modes without resetting game or music state.
 3. **Load the real assets.** Keep desktop `data/` and `ninja pack` as the
    asset workflow. Fetch `commando.hbs` relative to the webpage and mount it
-   through Mango. The demo preset disables Zstd, which the archive requires.
-   Build a wasm Zstd dependency and test a real archive early. Replace the
+   through Mango. Both browser presets now include Zstd and test an in-memory
+   HBS mount. The `hbs_fetch` example also verifies a small downloaded fixture.
+   Check a full application archive early. Replace the
    executable-path lookup in `source/assets.cpp` and audit `std::async` in
    the renderer and sound bank loader. Keep the intro responsive and gate
    the title on asset readiness. Test failed downloads and peak memory.

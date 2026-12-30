@@ -69,6 +69,41 @@ namespace
         wgpu::TextureView m_depth;
         Matrix4x4 m_projection;
 
+        bool m_paused = false;
+        bool m_dragging = false;
+        double m_last = 0;
+        double m_elapsed = 0;
+        double m_x = 0, m_y = 0;
+        float m_pitch = 0, m_yaw = 0;
+
+        bool onKey(std::string_view code, bool pressed, bool repeat) override
+        {
+            if (code != "Space")
+                return false;
+            if (pressed && !repeat)
+                m_paused = !m_paused;
+            return true;
+        }
+
+        void onMouse(double x, double y, unsigned buttons) override
+        {
+            const bool dragging = buttons & 1;
+            if (dragging && m_dragging)
+            {
+                m_yaw += float((x - m_x) * 6.28 / width());
+                m_pitch += float((y - m_y) * 6.28 / height());
+            }
+            m_dragging = dragging;
+            m_x = x;
+            m_y = y;
+        }
+
+        void onFocus(bool focused) override
+        {
+            if (!focused)
+                m_dragging = false;
+        }
+
         void onDeviceReady() override
         {
             using namespace wgpu;
@@ -142,8 +177,11 @@ namespace
 
         void onDraw(const wgpu::TextureView& target, double seconds) override
         {
-            const float time = float(seconds);
-            const Matrix4x4 model = Matrix4x4::rotateXYZ(time, time * 1.22f, time * 0.30f);
+            if (!m_paused && !m_dragging)
+                m_elapsed += std::min(seconds - m_last, 0.1);
+            m_last = seconds;
+            const float time = float(m_elapsed);
+            const Matrix4x4 model = Matrix4x4::rotateXYZ(time + m_pitch, time * 1.22f + m_yaw, time * 0.30f);
             const Matrix4x4 view = Matrix4x4::translate(0.0f, 0.0f, -4.0f);
             const Matrix4x4 mvp = model * view * m_projection;
             queue().WriteBuffer(m_uniform, 0, &mvp, sizeof(mvp));

@@ -201,8 +201,18 @@ namespace
             names.insert(member.filename);
         }
         CHECK(names.size() == expected.size());
+        // Mount the archive directly from memory, as a browser asset loader does.
+        filesystem::Path mounted(file, ".hbs");
         for (const auto& [name, data] : expected)
+        {
             CHECK(names.count(name) == 1);
+            if (name.back() != '/')
+            {
+                filesystem::File member(mounted, name);
+                CHECK(member.size() == data.size());
+                CHECK(data.empty() || !std::memcmp(member.data(), data.data(), data.size()));
+            }
+        }
 
         CHECK(hbs::verifyArchive(archive).errors.empty());
 

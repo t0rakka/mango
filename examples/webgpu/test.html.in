@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Mango · JPEG benchmark</title>
+<title>Mango · @title@</title>
 <style>
     body { margin: 3rem auto; padding: 0 1rem; max-width: 46rem; background: #10192a; color: #eef4ff; font: 16px/1.5 system-ui; }
     h1 { margin-bottom: 0; }
@@ -11,9 +11,8 @@
     button:disabled { opacity: .5; cursor: wait; }
     pre { background: #1a263b; padding: 1rem; overflow: auto; font-size: .9rem; }
 </style>
-<h1>JPEG benchmark</h1>
-<p>Single-threaded WebAssembly · 2560 × 1600 JPEG<br>
-Mango runs ten times. Each comparison codec runs once with its own settings.</p>
+<h1>@title@</h1>
+<p>WebAssembly · @MANGO_WEBGPU_THREADS@ pool workers<br>@description@</p>
 <button>Run again</button><output></output>
 <pre></pre>
 <script>
@@ -22,7 +21,7 @@ Mango runs ten times. Each comparison codec runs once with its own settings.</p>
     const log = document.querySelector('pre');
 
     function run() {
-        const worker = new Worker('benchmark-worker.js');
+        const worker = new Worker('test-worker.js');
         button.disabled = true;
         statusText.textContent = 'Running…';
         log.textContent = '';
@@ -35,7 +34,7 @@ Mango runs ten times. Each comparison codec runs once with its own settings.</p>
 
         worker.onerror = event => finish(event.message || 'Worker failed to load');
         worker.onmessage = ({ data }) => {
-            if ('line' in data) log.textContent += data.line + '\n';
+            if ('line' in data) log.textContent += data.line.split('\r').pop().replace(/^\x1b\[K/, '') + '\n';
             if ('error' in data) finish(data.error);
             if ('code' in data) finish(data.code ? 'Exit code ' + data.code : 'Complete');
         };

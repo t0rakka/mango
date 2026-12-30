@@ -7,8 +7,10 @@
     body { margin: 0; background: #1a243b; color: white; font: 16px system-ui; }
     canvas { display: block; width: 100vw; height: 100vh; }
     output { position: fixed; top: 1em; left: 1em; right: 1em; overflow-wrap: anywhere; white-space: pre-line; }
+    aside { position: fixed; bottom: 1rem; left: 1rem; right: 1rem; width: fit-content; padding: .6rem .9rem; background: #10192ae6; border-radius: .4rem; pointer-events: none; }
+    small { display: block; margin-top: .3rem; color: #b7eadf; font-variant-numeric: tabular-nums; }
 </style>
-<canvas id="canvas" width="1280" height="720"></canvas>
+<canvas id="canvas" tabindex="0" autofocus width="1280" height="720"></canvas>
 <output role="alert"></output>
 <script>
     const error = document.querySelector('output');
@@ -24,6 +26,17 @@
             }
         }
     };
+    if ('@example@' === 'wgpuimage') {
+        const panel = document.createElement('aside');
+        panel.textContent = '1  JPEG   ·   2  PNG   ·   3  Upload check';
+        const stats = document.createElement('small');
+        panel.append(stats);
+        document.body.append(panel);
+        Module.print = message => {
+            console.log(message);
+            stats.textContent = message;
+        };
+    }
     window.addEventListener('error', event => { error.textContent = event.message; });
     window.addEventListener('unhandledrejection', event => { error.textContent = event.reason; });
 </script>

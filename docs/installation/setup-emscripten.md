@@ -24,17 +24,18 @@ Preset overview also appears on [setup-windows.md](setup-windows.md#building).
 
 ## WebGPU browser examples
 
-The experimental `webgpu` preset builds two C++20 examples with
+The experimental `webgpu` preset builds three C++20 graphics examples with
 [Emdawnwebgpu](https://dawn.googlesource.com/dawn/+/refs/heads/main/src/emdawnwebgpu/README.md).
-The preset also builds the JPEG benchmark. It uses WebAssembly SIMD and the browser animation loop. The Node filesystem,
-pthread pool, native windows, OpenGL and Vulkan are disabled. The two
+The preset also builds CPU benchmarks and filesystem tests. It uses
+WebAssembly SIMD and the browser animation loop. The default browser build
+disables pthreads, native windows, OpenGL and Vulkan. The two
 `emscripten` presets above still target Node.
 
 ### Build and serve
 
 From the Mango root, activate the SDK in your shell (adjust the path if
-needed). The first build needs internet access. CMake fetches fmt 12.1.0
-and builds it for WebAssembly, and Emscripten downloads Emdawnwebgpu and libjpeg.
+needed). The first build needs internet access. CMake builds fmt 12.1.0 and Zstd 1.5.7
+for WebAssembly. Emscripten downloads Emdawnwebgpu and libjpeg.
 To reuse an existing wasm build of fmt, add
 `-Dfmt_DIR=/path/to/wasm/lib/cmake/fmt` to the configure command.
 
@@ -47,7 +48,7 @@ ninja -C build-webgpu server
 ```
 
 From inside `build-webgpu`, run `ninja server`. The target builds
-all three programs and starts a local Python 3 HTTP server. Leave it running while
+the examples and tests and starts a local Python 3 HTTP server. Leave it running while
 using the examples and press Ctrl+C to stop it. To build without serving,
 run `cmake --build --preset webgpu` from the Mango root.
 
@@ -60,13 +61,20 @@ chromium --enable-features=Vulkan http://127.0.0.1:8000/
 
 * [wgpubasic](http://127.0.0.1:8000/wgpubasic/) draws the indexed cube from
   `vkbasic` using the same vertex colors, winding and Mango transforms.
+  Press Space to pause or resume and drag with the left mouse button to rotate.
   Resize the browser to exercise surface and depth attachment recreation.
 * [wgpuwobble](http://127.0.0.1:8000/wgpuwobble/) runs the 360 × 200
   oscilloscope effect from `wobble` on the GPU. A compute pass updates the
   phosphor history in a storage buffer. A render pass draws the trace and grid.
+* [wgpuimage](http://127.0.0.1:8000/wgpuimage/) decodes on the CPU and
+  displays a sampled WebGPU texture. Press **1** to reload the JPEG and **2**
+  for the transparent PNG. Press **3** to check upload layout. The five columns
+  should be white, red, green, blue, white above white, cyan, magenta, yellow,
+  white. This exercises padded rows, a flipped BGR patch and a destination
+  offset. Rapidly switching images cancels the previous request.
 * [jpeg_benchmark](http://127.0.0.1:8000/jpeg_benchmark/) runs the CPU codecs
   in a Web Worker without requiring a GPU. It embeds `conquer.jpg` and runs
-  `--nomt --count 10`. Mango reports ten decode and encode times, their mean
+  `--nomt --count 10` by default. Mango reports ten decode and encode times, their mean
   and their minimum. Each other codec runs once with its own settings.
   Browser file I/O uses the in-memory filesystem. For a native comparison,
   run the following from the repository root with a native build configured.
@@ -79,8 +87,48 @@ cmake --build build --target jpeg_benchmark
 
 Each example directory is self-contained. Serve its HTML, JS and wasm files
 together over localhost or HTTPS with the wasm MIME type `application/wasm`.
-The two graphics examples need a WebGPU adapter. No cross-origin isolation headers
-are needed for these single-threaded builds.
+Only the three graphics examples need a WebGPU adapter.
+
+### Browser tests
+
+Each page starts a fresh Web Worker and displays the C++ test output. The
+hash and checksum tests each allocate a 256 MiB input buffer.
+
+* [AES](http://127.0.0.1:8000/aes/) runs a known-answer test and three key sizes.
+* [Hash](http://127.0.0.1:8000/hash/) checks digests and measures throughput.
+* [Checksum](http://127.0.0.1:8000/checksum/) tests CRC32, CRC32C and Adler-32.
+* [Compression](http://127.0.0.1:8000/core_compress/) runs selected cases from
+  `core_compress`, including Zstd streaming and LZAV round trips.
+* [HBS download](http://127.0.0.1:8000/hbs_fetch/) asynchronously fetches
+  `test.hbs` relative to the worker, mounts the response bytes and checks the
+  CRC32 of both members. Deploy the archive alongside the worker script.
+  The mount borrows the response buffer and must be released before it.
+* [HBS](http://127.0.0.1:8000/filesystem_hbs/) runs the Unicode round trip
+  from `filesystem_hbs`. It creates an archive, mounts it from memory, checks
+  member bytes, verifies the archive and compares the extracted directory.
+
+Both browser presets support stored data, Zstd and LZAV. The built-in
+inflater decodes zlib and raw DEFLATE streams. Encoding those formats requires
+additional libraries. HBS uses Zstd for the index even for stored payloads.
+
+### Browser threads
+
+The default `webgpu` preset needs no special HTTP headers. To try four Mango
+pool workers, stop the previous server and run from the repository root
+
+```sh
+cmake --preset webgpu-threads
+ninja -C build-webgpu-threads server
+```
+
+Override the pool size with `-DMANGO_WEBGPU_THREADS=2` at configure time.
+The tracer uses one more worker. The threaded JPEG benchmark omits `--nomt`.
+The Zstd library itself uses single-threaded compression.
+
+For shared WebAssembly memory, the threaded server sends
+`Cross-Origin-Opener-Policy: same-origin` and
+`Cross-Origin-Embedder-Policy: require-corp`. Set both headers on other hosts
+and check that `crossOriginIsolated` is true in the browser console.
 
 ### Linux Chromium reports no adapter
 
@@ -108,6 +156,12 @@ for other platforms and diagnostics.
 
 ### C++ integration
 
+The canvas must be focusable for keyboard events. The example sets
+`tabindex="0"` and `autofocus`. Override `onKey` to handle DOM physical key
+codes and return true to suppress the default action. `onMouse` receives
+backing pixel coordinates and the DOM buttons mask. Reset held state on
+`onFocus(false)`.
+
 With the Emscripten toolchain, enable `MANGO_BUILD_WEBGPU`, include
 `<mango/webgpu/webgpu.hpp>` and link `mango::webgpu`. Derive from
 `mango::webgpu::WebGPUWindow` and pass a shared instance to
@@ -118,3 +172,30 @@ Create pipelines in `onDeviceReady`, size-dependent attachments in
 `onResize`, and submit commands in `onDraw`. The draw callback receives
 the current texture view and elapsed seconds. The browser presents the
 frame on return. Device loss stops the loop and calls `onError`.
+
+### CPU texture decoding
+
+Include `<mango/webgpu/texture_decoder.hpp>` and link `mango::webgpu`.
+Use `createTexture(device, surface)` for existing pixels. Use
+`uploadTexture(queue, texture, surface, x, y)` to update a rectangle. Both
+accept Mango surfaces, including cropped views and flipped rows. Uploads
+target the base level of an RGBA8 UNORM or sRGB texture with CopyDst usage.
+
+For encoded bytes, keep a `webgpu::TextureDecoder` on the device owner
+thread. Pass `decode()` a memory range, filename and callback. It copies
+the bytes and checks the header synchronously. A rejected request has no
+handle and returns its error immediately. Call `process()` from `onDraw()`.
+Each accepted request gets a Ready, Failed or Cancelled callback. Retain the
+returned WebGPU texture or a view of it for later draws. The decoder cancels
+outstanding requests at destruction, so callback state must outlive it.
+
+The default preset decodes one image inline per call. The threaded preset
+can decode independent images on pool workers. Each image uses one CPU
+decoder. Uploads and callbacks stay on the owner thread. The example reports
+CPU decode and texture allocation plus queue write time separately. These
+exclude header parsing, queue wait and GPU execution. Ready means the image
+can be sampled by later commands on the same queue.
+
+The initial path decodes the base image to RGBA8. It selects a linear or
+sRGB texture from the header and does not apply ICC transforms, generate
+mipmaps or retain HDR precision.

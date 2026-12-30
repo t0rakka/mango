@@ -433,17 +433,19 @@ endif ()
 if (BUILD_WEBGPU)
     add_library(mango-webgpu
         ${MANGO_INCLUDE_DIR}/webgpu/webgpu.hpp
+        ${MANGO_INCLUDE_DIR}/webgpu/texture_decoder.hpp
+        ${MANGO_SOURCE_DIR}/webgpu/texture_decoder.cpp
         ${MANGO_SOURCE_DIR}/webgpu/webgpu.cpp
     )
     add_library(mango::webgpu ALIAS mango-webgpu)
     mango_set_library_properties(mango-webgpu)
     mango_apply_shared_config(mango-webgpu)
-    target_link_libraries(mango-webgpu PUBLIC mango-core)
+    target_link_libraries(mango-webgpu PUBLIC mango-image)
     target_compile_features(mango-webgpu PUBLIC cxx_std_20)
     target_compile_definitions(mango-webgpu PUBLIC MANGO_BUILD_WEBGPU=1)
     target_compile_options(mango-webgpu PUBLIC --use-port=emdawnwebgpu)
     target_link_options(mango-webgpu PUBLIC --use-port=emdawnwebgpu
-        "-sENVIRONMENT=web" "-sALLOW_MEMORY_GROWTH=1")
+        "-sENVIRONMENT=web,worker" "-sALLOW_MEMORY_GROWTH=1")
     list(APPEND MANGO_LIBRARY_TARGETS mango-webgpu)
 endif ()
 

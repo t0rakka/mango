@@ -17,6 +17,43 @@ namespace mango::webgpu
         std::fprintf(stderr, "WebGPU: %.*s\n", int(message.size()), message.data());
     }
 
+    void WebGPUWindow::setInputCallbacks(bool enable)
+    {
+        const char* canvas = m_selector.c_str();
+        auto key = +[](int type, const EmscriptenKeyboardEvent* event, void* data)
+        {
+            auto window = static_cast<WebGPUWindow*>(data);
+            return window->onKey(event->code, type == EMSCRIPTEN_EVENT_KEYDOWN, event->repeat);
+        };
+        auto mouse = +[](int type, const EmscriptenMouseEvent* event, void* data)
+        {
+            auto window = static_cast<WebGPUWindow*>(data);
+            double w = 0, h = 0;
+            emscripten_get_element_css_size(window->m_selector.c_str(), &w, &h);
+            if (w > 0 && h > 0)
+            {
+                window->onMouse(event->targetX * double(window->width()) / w,
+                                event->targetY * double(window->height()) / h,
+                                type == EMSCRIPTEN_EVENT_MOUSELEAVE ? 0 : event->buttons);
+            }
+            return false;
+        };
+        auto focus = +[](int type, const EmscriptenFocusEvent*, void* data)
+        {
+            static_cast<WebGPUWindow*>(data)->onFocus(type == EMSCRIPTEN_EVENT_FOCUS);
+            return false;
+        };
+
+        emscripten_set_keydown_callback(canvas, this, false, enable ? key : nullptr);
+        emscripten_set_keyup_callback(canvas, this, false, enable ? key : nullptr);
+        emscripten_set_mousedown_callback(canvas, this, false, enable ? mouse : nullptr);
+        emscripten_set_mouseup_callback(canvas, this, false, enable ? mouse : nullptr);
+        emscripten_set_mousemove_callback(canvas, this, false, enable ? mouse : nullptr);
+        emscripten_set_mouseleave_callback(canvas, this, false, enable ? mouse : nullptr);
+        emscripten_set_focus_callback(canvas, this, false, enable ? focus : nullptr);
+        emscripten_set_blur_callback(canvas, this, false, enable ? focus : nullptr);
+    }
+
     void WebGPUWindow::fail(std::string_view message)
     {
         requestQuit();
@@ -100,6 +137,7 @@ namespace mango::webgpu
                 window->m_config.device = device;
                 window->m_queue = device.GetQueue();
                 window->onDeviceReady();
+                window->setInputCallbacks(true);
                 emscripten_request_animation_frame_loop(frame, new std::shared_ptr<WebGPUWindow>(window));
             });
     }
@@ -110,6 +148,7 @@ namespace mango::webgpu
         if ((*owner)->m_running && (*owner)->draw(now))
             return true;
 
+        (*owner)->setInputCallbacks(false);
         (*owner)->m_surface.Unconfigure();
         delete owner;
         return false;

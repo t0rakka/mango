@@ -176,8 +176,11 @@ namespace mango
 
     size_t ThreadPool::getHardwareConcurrency()
     {
-        size_t concurrency = std::max(std::thread::hardware_concurrency(), 1u);
-        return concurrency;
+#if defined(MANGO_WEBGPU_THREADS)
+        return MANGO_WEBGPU_THREADS;
+#else
+        return std::max(std::thread::hardware_concurrency(), 1u);
+#endif
     }
 
     ThreadPool& ThreadPool::getInstance()

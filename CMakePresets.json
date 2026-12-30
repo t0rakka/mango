@@ -58,13 +58,22 @@
                 "MANGO_FETCH_FMT": "ON",
                 "LIBRARY_DISABLE": "ON",
                 "LIBRARY_ZLIB": "OFF",
-                "LIBRARY_ZSTD": "OFF",
+                "LIBRARY_ZSTD": "ON",
+                "MANGO_FETCH_ZSTD": "ON",
                 "LIBRARY_LCMS2": "OFF",
                 "LIBRARY_DEFLATE": "OFF",
                 "MANGO_BUILD_EXAMPLES": "ON",
                 "MANGO_BUILD_AUDIO": "OFF",
                 "MANGO_BUILD_TESTS": "OFF",
                 "MANGO_BUILD_TOOLS": "OFF"
+            }
+        },
+        {
+            "name": "webgpu-threads",
+            "inherits": ["webgpu"],
+            "binaryDir": "${sourceDir}/build-webgpu-threads",
+            "cacheVariables": {
+                "MANGO_WEBGPU_THREADS": "4"
             }
         },
         {
@@ -106,7 +115,12 @@
         {
             "name": "webgpu",
             "configurePreset": "webgpu",
-            "targets": ["wgpubasic", "wgpuwobble", "jpeg_benchmark"]
+            "targets": ["browser_examples"]
+        },
+        {
+            "name": "webgpu-threads",
+            "inherits": ["webgpu"],
+            "configurePreset": "webgpu-threads"
         },
         {
             "name": "emscripten-vcpkg",

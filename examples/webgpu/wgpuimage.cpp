@@ -1,0 +1,180 @@
+/*
+    MANGO Multimedia Development Platform
+    Copyright (C) 2012-2026 Twilight Finland 3D Oy Ltd. All rights reserved.
+*/
+#include <algorithm>
+#include <cstdio>
+#include <mango/image/surface.hpp>
+#include <mango/webgpu/texture_decoder.hpp>
+#include <mango/webgpu/webgpu.hpp>
+
+using namespace mango;
+using namespace mango::webgpu;
+
+namespace
+{
+    constexpr auto shader = R"(
+        struct Vertex {
+            @builtin(position) position: vec4f,
+            @location(0) uv: vec2f,
+        }
+        @vertex fn vs(@builtin(vertex_index) i: u32) -> Vertex {
+            let uv = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+            return Vertex(vec4f(uv * vec2f(2, -2) + vec2f(-1, 1), 0, 1), uv);
+        }
+
+        @group(0) @binding(0) var picture: texture_2d<f32>;
+        @group(0) @binding(1) var filtering: sampler;
+
+        @fragment fn fs(v: Vertex) -> @location(0) vec4f {
+            let pixel = textureSample(picture, filtering, v.uv);
+            let tile = vec2u(v.position.xy) / 16u;
+            let gray = select(0.08, 0.16, ((tile.x + tile.y) & 1u) != 0u);
+            let rgb = mix(vec3f(gray), pixel.rgb, pixel.a);
+            // Texture sampling and compositing are linear. The canvas is UNORM.
+            let srgb = select(1.055 * pow(rgb, vec3f(1.0 / 2.4)) - 0.055,
+                              12.92 * rgb, rgb <= vec3f(0.0031308));
+            return vec4f(srgb, 1);
+        }
+    )";
+
+    class ImageWindow : public WebGPUWindow
+    {
+        wgpu::RenderPipeline m_pipeline;
+        wgpu::BindGroup m_group;
+        u32 m_width = 0, m_height = 0;
+        TextureDecoder::Handle m_request = 0;
+        std::unique_ptr<TextureDecoder> m_decoder;
+
+        void display(const wgpu::Texture& texture, wgpu::FilterMode filter)
+        {
+            m_width = texture.GetWidth();
+            m_height = texture.GetHeight();
+            wgpu::SamplerDescriptor sampler;
+            sampler.magFilter = sampler.minFilter = filter;
+            wgpu::BindGroupEntry entries[2];
+            entries[0].binding = 0;
+            entries[0].textureView = texture.CreateView();
+            entries[1].binding = 1;
+            entries[1].sampler = device().CreateSampler(&sampler);
+            wgpu::BindGroupDescriptor group;
+            group.layout = m_pipeline.GetBindGroupLayout(0);
+            group.entryCount = 2;
+            group.entries = entries;
+            m_group = device().CreateBindGroup(&group);
+        }
+
+        void load(const std::string& filename)
+        {
+            m_decoder->cancel(m_request);
+            filesystem::File file(filename);
+            auto request = m_decoder->decode(file, filename, [this, filename](const TextureResult& result)
+            {
+                if (result.status == TextureStatus::Cancelled)
+                    return;
+                m_request = 0;
+                if (result.status == TextureStatus::Failed)
+                {
+                    onError(result.error);
+                    return;
+                }
+                display(result.image, wgpu::FilterMode::Linear);
+                std::printf("%s  %u x %u  |  CPU decode %.2f ms  |  upload submission %.2f ms\n",
+                    filename.c_str(), m_width, m_height, result.decode_us / 1000.0, result.upload_us / 1000.0);
+            });
+            m_request = request.handle;
+            if (!request)
+                onError(request.error);
+        }
+
+        void pattern()
+        {
+            m_decoder->cancel(m_request);
+            m_request = 0;
+            // Five pixels in a padded row, then a flipped BGR patch in the center.
+            image::Bitmap base(5, 2, image::Format(32, image::Format::UNORM, image::Format::RGBA, 8, 8, 8, 8), 32);
+            base.clear(1, 1, 1, 1);
+            auto texture = createTexture(device(), base);
+            const u8 pixels[] = {
+                255,255,0, 255,0,255, 0,255,255,
+                0,0,255,   0,255,0,   255,0,0
+            };
+            image::Surface patch(3, 2, image::Format(24, image::Format::UNORM, image::Format::BGR, 8, 8, 8), 9, pixels);
+            image::Surface flipped(patch, true);
+            if (!uploadTexture(queue(), texture, flipped, 1, 0) || uploadTexture(queue(), texture, patch, 3, 0))
+            {
+                onError("Partial texture upload check failed.");
+                return;
+            }
+            display(texture, wgpu::FilterMode::Nearest);
+            std::puts("Upload check  |  RGB above CMY, white edges");
+        }
+
+        void onDeviceReady() override
+        {
+            auto module = createShader(device(), shader);
+            wgpu::ColorTargetState target;
+            target.format = format();
+            wgpu::FragmentState fragment;
+            fragment.module = module;
+            fragment.entryPoint = "fs";
+            fragment.targetCount = 1;
+            fragment.targets = &target;
+            wgpu::RenderPipelineDescriptor desc;
+            desc.vertex.module = module;
+            desc.vertex.entryPoint = "vs";
+            desc.fragment = &fragment;
+            m_pipeline = device().CreateRenderPipeline(&desc);
+            m_decoder = std::make_unique<TextureDecoder>(device());
+            load("conquer.jpg");
+        }
+
+        bool onKey(std::string_view code, bool pressed, bool repeat) override
+        {
+            if (!pressed || repeat)
+                return false;
+            if (code == "Digit1")
+                load("conquer.jpg");
+            else if (code == "Digit2")
+                load("ball.png");
+            else if (code == "Digit3")
+                pattern();
+            else
+                return false;
+            return true;
+        }
+
+        void onDraw(const wgpu::TextureView& target, double) override
+        {
+            m_decoder->process();
+            wgpu::RenderPassColorAttachment color;
+            color.view = target;
+            color.loadOp = wgpu::LoadOp::Clear;
+            color.storeOp = wgpu::StoreOp::Store;
+            color.clearValue = { 0.04, 0.06, 0.09, 1 };
+            wgpu::RenderPassDescriptor desc;
+            desc.colorAttachmentCount = 1;
+            desc.colorAttachments = &color;
+            auto encoder = device().CreateCommandEncoder();
+            auto pass = encoder.BeginRenderPass(&desc);
+            if (m_group)
+            {
+                float scale = std::min(float(width()) / m_width, float(height()) / m_height);
+                float w = m_width * scale;
+                float h = m_height * scale;
+                pass.SetViewport((width() - w) / 2, (height() - h) / 2, w, h, 0, 1);
+                pass.SetPipeline(m_pipeline);
+                pass.SetBindGroup(0, m_group);
+                pass.Draw(3);
+            }
+            pass.End();
+            auto commands = encoder.Finish();
+            queue().Submit(1, &commands);
+        }
+    };
+}
+
+int main()
+{
+    WebGPUWindow::run(std::make_shared<ImageWindow>());
+}
