@@ -6,6 +6,16 @@
 #include <mango/webgpu/texture_compressor.hpp>
 #include <mango/webgpu/webgpu.hpp>
 #include "bc_shader.hpp"
+#include "decode_bc.hpp"
+#include "decode_bptc.hpp"
+#include "decode_etc.hpp"
+#include "decode_astc.hpp"
+#include "encode_etc2.hpp"
+#include "encode_etc2_a1.hpp"
+#include "encode_etc2_rgba.hpp"
+#include "encode_eac.hpp"
+#include "encode_eac_rg.hpp"
+#include "encode_astc_niepp.hpp"
 
 namespace mango::webgpu
 {
@@ -157,21 +167,50 @@ namespace mango::webgpu
         }
     }
 
+    static const char* mobileEncoder(u32 compression)
+    {
+        switch (compression)
+        {
+            case TC::ETC2_RGB: case TC::ETC2_SRGB: return detail::encode_etc2;
+            case TC::ETC2_RGB_ALPHA1: case TC::ETC2_SRGB_ALPHA1: return detail::encode_etc2_a1;
+            case TC::ETC2_RGBA: case TC::ETC2_SRGB_ALPHA8: return detail::encode_etc2_rgba;
+            case TC::EAC_R11: case TC::EAC_SIGNED_R11: return detail::encode_eac;
+            case TC::EAC_RG11: case TC::EAC_SIGNED_RG11: return detail::encode_eac_rg;
+            case TC::ASTC_UNORM_4x4: case TC::ASTC_SRGB_4x4: return detail::encode_astc_niepp;
+            default: return nullptr;
+        }
+    }
+
     u32 TextureCapabilities::preferredEncoding(TF source) const
     {
-        if (!bc)
+        if (source != TF::RGBA8Unorm && source != TF::RGBA8UnormSrgb)
             return TC::NONE;
-        switch (source)
-        {
-            case TF::RGBA8Unorm: return TC::BC7_UNORM;
-            case TF::RGBA8UnormSrgb: return TC::BC7_UNORM_SRGB;
-            default: return TC::NONE; // HDR requires an explicit choice to discard alpha and sign.
-        }
+        const bool srgb = source == TF::RGBA8UnormSrgb;
+        if (bc) return srgb ? TC::BC7_UNORM_SRGB : TC::BC7_UNORM;
+        if (astc) return srgb ? TC::ASTC_SRGB_4x4 : TC::ASTC_UNORM_4x4;
+        if (etc2) return srgb ? TC::ETC2_SRGB_ALPHA8 : TC::ETC2_RGBA;
+        return TC::NONE;
     }
 
     bool TextureCapabilities::canEncode(u32 compression) const
     {
-        return bc && encoderMode(compression) != 0;
+        return blockFormat(compression) != TF::Undefined && TextureCompressor::canEncodeBlocks(compression);
+    }
+
+    bool TextureCompressor::canEncodeBlocks(u32 compression)
+    {
+        return encoderMode(compression) || mobileEncoder(compression);
+    }
+
+    static u32 blockFormatID(u32 compression)
+    {
+        return compression == TC::ETC1_RGB ? 147 : TC(compression).vulkan;
+    }
+
+    bool TextureCompressor::canDecodeBlocks(u32 compression)
+    {
+        const u32 fmt = blockFormatID(compression);
+        return (fmt >= 131 && fmt <= 184) || (fmt >= 1000066000 && fmt <= 1000066013);
     }
 
     TextureCompressor::TextureCompressor(const wgpu::Device& device)
@@ -179,21 +218,178 @@ namespace mango::webgpu
     {
     }
 
-    wgpu::Texture TextureCompressor::compress(const wgpu::Texture& source, u32 compression)
+    void TextureCompressor::dispatch(const wgpu::CommandEncoder& encoder, const wgpu::Texture& source,
+                                     u32 level, const BlockBuffer& dst, const wgpu::PassTimestampWrites* timestamps)
+    {
+        using namespace wgpu;
+        const auto compression = dst.compression;
+        const TC tc(compression);
+        const auto mobile = mobileEncoder(compression);
+        auto& pipeline = m_pipelines[compression];
+        if (!pipeline)
+        {
+            if (!mobile && !m_shader)
+                m_shader = createShader(m_device, detail::bc_shader);
+            ConstantEntry constants[3];
+            constants[0].key = "mode";
+            constants[0].value = encoderMode(compression);
+            constants[1].key = "srgb";
+            constants[1].value = !tc.isLinear();
+            constants[2].key = "punch";
+            constants[2].value = compression == TC::BC1_UNORM_ALPHA || compression == TC::BC1_UNORM_ALPHA_SRGB;
+            ComputePipelineDescriptor desc;
+            desc.compute.module = mobile ? createShader(m_device, mobile) : m_shader;
+            desc.compute.entryPoint = mobile ? "main" : "encode";
+            desc.compute.constantCount = mobile ? 0 : 3;
+            desc.compute.constants = constants;
+            pipeline = m_device.CreateComputePipeline(&desc);
+        }
+
+        TextureViewDescriptor view;
+        view.baseMipLevel = level;
+        view.mipLevelCount = 1;
+        const u32 bx = (dst.width + 3) / 4;
+        const u32 by = (dst.height + 3) / 4;
+        BindGroupEntry bindings[3];
+        bindings[0].binding = 0;
+        bindings[0].textureView = source.CreateView(&view);
+        bindings[1].binding = 1;
+        bindings[1].buffer = dst.buffer;
+        if (mobile)
+        {
+            const bool sign = compression == TC::EAC_SIGNED_R11 || compression == TC::EAC_SIGNED_RG11;
+            const u32 params[] = { dst.width, dst.height, bx, dst.pitch / tc.bytes, sign, !tc.isLinear(), 0, 0 };
+            bindings[2].binding = 2;
+            bindings[2].buffer = createBuffer(m_device, BufferUsage::Uniform, sizeof(params), params);
+        }
+        BindGroupDescriptor group;
+        group.layout = pipeline.GetBindGroupLayout(0);
+        group.entryCount = mobile ? 3 : 2;
+        group.entries = bindings;
+        ComputePassDescriptor passInfo;
+        passInfo.timestampWrites = timestamps;
+        auto pass = encoder.BeginComputePass(&passInfo);
+        pass.SetPipeline(pipeline);
+        pass.SetBindGroup(0, m_device.CreateBindGroup(&group));
+        pass.DispatchWorkgroups((bx + 7) / 8, (by + 7) / 8);
+        pass.End();
+    }
+
+    static bool validInput(const wgpu::Texture& source)
     {
         using namespace wgpu;
         if (!source || source.GetDimension() != TextureDimension::e2D ||
             source.GetDepthOrArrayLayers() != 1 || source.GetSampleCount() != 1 ||
             !(source.GetUsage() & TextureUsage::TextureBinding))
+            return false;
+        const TF format = source.GetFormat();
+        return format == TF::RGBA8Unorm || format == TF::RGBA8UnormSrgb || format == TF::RGBA16Float;
+    }
+
+    BlockBuffer TextureCompressor::encodeBlocks(const wgpu::Texture& source, u32 compression, u32 level,
+                                                 const wgpu::PassTimestampWrites* timestamps)
+    {
+        using namespace wgpu;
+        if (!validInput(source) || level >= source.GetMipLevelCount() || !canEncodeBlocks(compression))
             return {};
-        const TF input = source.GetFormat();
+        const u32 w = std::max(1u, source.GetWidth() >> level);
+        const u32 h = std::max(1u, source.GetHeight() >> level);
+        const u32 pitch = (((w + 3) / 4 * TC(compression).bytes + 255) / 256) * 256;
+        const u64 bytes = u64(pitch) * ((h + 3) / 4);
+        Limits limits;
+        if (m_device.GetLimits(&limits) != wgpu::Status::Success ||
+            bytes > limits.maxStorageBufferBindingSize || bytes > limits.maxBufferSize)
+            return {};
+        BlockBuffer result { createBuffer(m_device, BufferUsage::Storage | BufferUsage::CopySrc, bytes),
+                             compression, w, h, pitch };
+        auto encoder = m_device.CreateCommandEncoder();
+        dispatch(encoder, source, level, result, timestamps);
+        auto commands = encoder.Finish();
+        m_device.GetQueue().Submit(1, &commands);
+        return result;
+    }
+
+    bool TextureCompressor::decodeBlocks(const wgpu::CommandEncoder& encoder, const BlockBuffer& src,
+                                         const wgpu::Texture& dst, u32 level, bool srgb)
+    {
+        using namespace wgpu;
+        if (!canDecodeBlocks(src.compression) || !src.buffer || !dst || !encoder ||
+            !(src.buffer.GetUsage() & BufferUsage::Storage) || !(dst.GetUsage() & TextureUsage::StorageBinding) ||
+            dst.GetFormat() != TF::RGBA16Float || level >= dst.GetMipLevelCount() ||
+            dst.GetDimension() != TextureDimension::e2D || dst.GetDepthOrArrayLayers() != 1 ||
+            std::max(1u, dst.GetWidth() >> level) != src.width || std::max(1u, dst.GetHeight() >> level) != src.height)
+            return false;
+        const TC tc(src.compression);
+        const u64 bytes = u64(src.pitch) * tc.getBlocksY(src.height);
+        Limits limits;
+        if (src.pitch % tc.bytes || src.pitch < u32(tc.getBlocksX(src.width) * tc.bytes) ||
+            src.buffer.GetSize() < bytes || m_device.GetLimits(&limits) != wgpu::Status::Success ||
+            bytes > limits.maxStorageBufferBindingSize)
+            return false;
+        const u32 fmt = blockFormatID(src.compression);
+        const u32 family = fmt <= 142 ? 0 : fmt <= 146 ? 1 : fmt <= 156 ? 2 : 3;
+        auto& pipeline = m_decoders[family];
+        if (!pipeline)
+        {
+            const char* shaders[] = { detail::decode_bc, detail::decode_bptc, detail::decode_etc, detail::decode_astc };
+            ComputePipelineDescriptor desc;
+            desc.compute.module = createShader(m_device, shaders[family]);
+            desc.compute.entryPoint = "main";
+            pipeline = m_device.CreateComputePipeline(&desc);
+        }
+        TextureViewDescriptor view;
+        view.baseMipLevel = level;
+        view.mipLevelCount = 1;
+        const u32 params[] = { fmt, u32(tc.bytes / 4), u32(tc.width), u32(tc.height), src.pitch / tc.bytes, srgb || !tc.isLinear() };
+        BindGroupEntry bindings[3];
+        bindings[0].binding = 0;
+        bindings[0].buffer = src.buffer;
+        bindings[0].size = bytes;
+        bindings[1].binding = 1;
+        bindings[1].textureView = dst.CreateView(&view);
+        bindings[2].binding = 2;
+        bindings[2].buffer = createBuffer(m_device, BufferUsage::Uniform, sizeof(params), params);
+        BindGroupDescriptor group;
+        group.layout = pipeline.GetBindGroupLayout(0);
+        group.entryCount = 3;
+        group.entries = bindings;
+        auto pass = encoder.BeginComputePass();
+        pass.SetPipeline(pipeline);
+        pass.SetBindGroup(0, m_device.CreateBindGroup(&group));
+        pass.DispatchWorkgroups((src.width + 7) / 8, (src.height + 7) / 8);
+        pass.End();
+        return true;
+    }
+
+    wgpu::Texture TextureCompressor::decompress(const BlockBuffer& src)
+    {
+        using namespace wgpu;
+        Limits limits;
+        if (!src.width || !src.height || !src.buffer || m_device.GetLimits(&limits) != wgpu::Status::Success ||
+            src.width > limits.maxTextureDimension2D || src.height > limits.maxTextureDimension2D)
+            return {};
+        TextureDescriptor desc;
+        desc.size = { src.width, src.height, 1 };
+        desc.format = TF::RGBA16Float;
+        desc.usage = TextureUsage::TextureBinding | TextureUsage::StorageBinding | TextureUsage::CopySrc;
+        auto texture = m_device.CreateTexture(&desc);
+        auto encoder = m_device.CreateCommandEncoder();
+        if (!decodeBlocks(encoder, src, texture, 0))
+            return {};
+        auto commands = encoder.Finish();
+        m_device.GetQueue().Submit(1, &commands);
+        return texture;
+    }
+
+    wgpu::Texture TextureCompressor::compress(const wgpu::Texture& source, u32 compression)
+    {
+        using namespace wgpu;
+        if (!validInput(source))
+            return {};
         if (compression == TC::NONE)
-            compression = m_caps.preferredEncoding(input);
+            compression = m_caps.preferredEncoding(source.GetFormat());
         if (!m_caps.canEncode(compression))
             return {};
-        if (input != TF::RGBA8Unorm && input != TF::RGBA8UnormSrgb && input != TF::RGBA16Float)
-            return {};
-
         const u32 width = source.GetWidth();
         const u32 height = source.GetHeight();
         if (width % 4 || height % 4)
@@ -206,38 +402,8 @@ namespace mango::webgpu
             bytes > limits.maxStorageBufferBindingSize || bytes > limits.maxBufferSize)
             return {};
 
-        auto& pipeline = m_pipelines[compression];
-        if (!pipeline)
-        {
-            if (!m_shader)
-                m_shader = createShader(m_device, detail::bc_shader);
-            ConstantEntry constants[3];
-            constants[0].key = "mode";
-            constants[0].value = encoderMode(compression);
-            constants[1].key = "srgb";
-            constants[1].value = !tc.isLinear();
-            constants[2].key = "punch";
-            constants[2].value = compression == TC::BC1_UNORM_ALPHA || compression == TC::BC1_UNORM_ALPHA_SRGB;
-            ComputePipelineDescriptor desc;
-            desc.compute.module = m_shader;
-            desc.compute.entryPoint = "encode";
-            desc.compute.constantCount = 3;
-            desc.compute.constants = constants;
-            pipeline = m_device.CreateComputePipeline(&desc);
-        }
-
         if (!m_scratch || m_scratch.GetSize() < bytes)
             m_scratch = createBuffer(m_device, BufferUsage::Storage | BufferUsage::CopySrc, size_t(bytes));
-        BindGroupEntry bindings[2];
-        bindings[0].binding = 0;
-        bindings[1].binding = 1;
-        bindings[1].buffer = m_scratch;
-        bindings[1].size = bytes;
-        BindGroupDescriptor group;
-        group.layout = pipeline.GetBindGroupLayout(0);
-        group.entryCount = 2;
-        group.entries = bindings;
-
         auto encoder = m_device.CreateCommandEncoder();
         TextureDescriptor desc;
         desc.size = { width, height, 1 };
@@ -248,24 +414,15 @@ namespace mango::webgpu
         dst.texture = m_device.CreateTexture(&desc);
         TexelCopyBufferInfo src;
         src.buffer = m_scratch;
-        TextureViewDescriptor view;
-        view.mipLevelCount = 1;
         for (u32 level = 0; level < desc.mipLevelCount; ++level)
         {
-            // Physical BC copy extents include the padded last block, even
-            // when the logical mip is just 1x1. Reuse scratch after each copy.
-            const u32 bx = (std::max(1u, width >> level) + 3) / 4;
-            const u32 by = (std::max(1u, height >> level) + 3) / 4;
-            view.baseMipLevel = level;
-            bindings[0].textureView = source.CreateView(&view);
-            auto pass = encoder.BeginComputePass();
-            pass.SetPipeline(pipeline);
-            pass.SetBindGroup(0, m_device.CreateBindGroup(&group));
-            pass.DispatchWorkgroups((bx + 7) / 8, (by + 7) / 8);
-            pass.End();
-
-            dst.mipLevel = level;
+            const u32 w = std::max(1u, width >> level);
+            const u32 h = std::max(1u, height >> level);
+            const u32 bx = (w + 3) / 4;
+            const u32 by = (h + 3) / 4;
             src.layout.bytesPerRow = (bx * tc.bytes + 255) & ~255u;
+            dispatch(encoder, source, level, { m_scratch, compression, w, h, src.layout.bytesPerRow });
+            dst.mipLevel = level;
             Extent3D extent { bx * 4, by * 4, 1 };
             encoder.CopyBufferToTexture(&src, &dst, &extent);
         }

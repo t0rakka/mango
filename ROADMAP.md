@@ -9,7 +9,7 @@ Commando. Its browser port has not started.
 
 1. Start from the Mango `main` branch. WebGPU is opt-in.
 2. Activate Emscripten 7.0.5 and follow the [build instructions](docs/installation/setup-emscripten.md#build-and-serve).
-   The preset fetches fmt 12.1.0 and Zstd 1.5.7, and the SDK supplies Emdawnwebgpu, libjpeg, FreeType and HarfBuzz.
+   The preset fetches fmt 12.1.0, Zstd 1.5.7 and Little CMS 2.17, and the SDK supplies Emdawnwebgpu, libjpeg, FreeType and HarfBuzz.
 3. From the Mango root, build and serve the graphics examples and the
    [JPEG benchmark](http://127.0.0.1:8000/jpeg_benchmark/).
 
@@ -61,7 +61,16 @@ with pthreads and native filesystem access. Preserve both use cases.
 The first implementation is in `5e476b2e`. Linux adapter diagnostics followed
 in `a7baf62e`. Device loss currently stops the loop.
 The cube supports keyboard pause, mouse rotation, cursor visibility and focus changes.
-Automatic recovery and audio output remain open.
+Automatic device recovery remains open.
+
+[RenderTarget](include/mango/webgpu/render_target.hpp) handles offscreen
+UNORM8, sRGB and FP16 rendering. The framebuffer example checks resolve
+values. The HDR example checks PQ and HLG and chooses extended output or
+photographic SDR. Verify actual highlight reproduction on an HDR display.
+
+The [browser audio example](examples/webgpu/wgpuaudio.cpp) exercises
+the Mango mixer through an AudioWorklet, including WAV streaming, effects,
+panning and underrun counters. Measure end-to-end latency under game load.
 
 ### Font comparison
 
@@ -102,8 +111,10 @@ hardware sampling of [BC encoder](source/mango/webgpu/bc_encode.wgsl)
 outputs. See the [setup guide](docs/installation/setup-emscripten.md#block-compression-and-ktx2).
 The KTX2 examples use `TextureMipmapMode::Source` to preserve file mip chains.
 The BC check reads back distinct authored colors on both block and pixel paths.
-Further work includes measuring encoding quality and GPU time, testing
-ETC2 and ASTC hardware, and porting additional Vulkan compute codecs and ICC conversion.
+The [codec check](examples/webgpu/codec_check.hpp) measures quality, decode
+agreement and encode time for BC, ETC2, EAC and ASTC via raw GPU buffers.
+Test native ETC2 and ASTC sampling on mobile hardware and profile larger assets.
+JPEG verification covers the shared ICC tables and Little CMS fallback.
 
 ### Mipmap filtering
 
@@ -158,11 +169,9 @@ same game state, level data, artwork and audio as the desktop version.
    and font rendering. Start with CPU decoding and texture upload. Port the
    CRT passes and the FP16 laser glow with SDR resolve. Compare the same
    scenes with effects enabled and disabled.
-5. **Add browser audio in Mango.** Reuse the mixer and feed PCM to Web Audio.
-   Prototype an AudioWorklet, account for user-gesture startup and sample
-   rates, and measure latency and underruns. Test overlapping effects,
-   music continuity, focus changes and classic audio. Keep the deployment
-   requirements explicit if shared memory or workers become necessary.
+5. **Connect browser audio.** Open the Mango audio device from a user
+   gesture and measure latency and underruns. Test overlapping effects,
+   music continuity, focus changes and classic audio.
 6. **Test a static deployment.** Load from a subdirectory over HTTPS with a
    cold cache. Check the intro, both modes, gameplay, audio and level changes.
    Record browser and GPU, download size, peak memory and frame times.

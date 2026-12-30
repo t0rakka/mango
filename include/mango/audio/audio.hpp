@@ -104,6 +104,20 @@ namespace mango::audio
     public:
         explicit Device(size_t voices = 64);
         ~Device() override;
+#if defined(__EMSCRIPTEN__)
+        // Call open from a browser user gesture. Worklet setup is asynchronous.
+        struct BrowserStats
+        {
+            enum State { Closed, Starting, Running, Suspended, Failed };
+            State state = Closed;
+            unsigned frames = 0;
+            unsigned underruns = 0; // output quanta missing PCM
+            float queueMs = 0;
+            float baseLatencyMs = 0;
+            float peak = 0;
+        };
+        BrowserStats browserStats() const;
+#endif
         bool open();
         void close(); // stops the audio callback and releases all voices
     };

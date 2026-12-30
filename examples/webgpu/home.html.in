@@ -22,7 +22,7 @@
                 <path d="M28 52L61 23 73 32 97 14 146 52M177 52L208 28 237 52" fill="#35475c"/>
                 <path d="M18 52H240M35 59H120M135 59H220M71 66H169" stroke="#78ebcf" stroke-width="3"/>
             </svg>
-            <h3>Wobble</h3><p>Trade Winds, Quicksilver and Slipstream. Switch with 1–3, cycle with A or pause with Space.</p>
+            <h3>Wobble</h3><p>Trade Winds, Quicksilver and Slipstream. Switch with <kbd>1–3</kbd>, cycle with <kbd>A</kbd> or pause with <kbd>Space</kbd>.</p>
         </a>
         <a class="card" href="wgpubasic/">
             <svg viewBox="0 0 260 72" aria-hidden="true">
@@ -30,7 +30,7 @@
                 <path fill="#478c9c" d="M96 18l34 17v35L96 53z"/>
                 <path fill="#ffb260" d="M164 18l-34 17v35l34-17z"/>
             </svg>
-            <h3>Indexed cube</h3><p>Drag to rotate. Inspect vertex colors, depth testing and resizing.</p>
+            <h3>Indexed cube</h3><p>Drag to rotate or press <kbd>Space</kbd> to pause. Inspect vertex colors, depth testing and resizing.</p>
         </a>
         <a class="card" href="wgpuquads/">
             <svg viewBox="0 0 260 72" aria-hidden="true">
@@ -38,15 +38,20 @@
                 <path fill="#ffb260" d="M90 10h34v5h12v8h6v15h-7v7h-12v5H90v-5H78v-7h-6V23h6v-8h12z" transform="translate(22 -4)"/>
                 <path stroke="#78ebcf" stroke-width="5" d="M97 26h64M117 53h24M120 59h18"/>
             </svg>
-            <h3>Sky Harbor</h3><p>Fly an airship with the arrow keys. Inspect sprite flips, clipping and translucent layers.</p>
+            <h3>Sky Harbor</h3><p>Fly an airship with the <kbd>arrow keys</kbd>. Inspect sprite flips, clipping and translucent layers.</p>
         </a>
         <a class="card" href="wgpuframebuffer/">
             <svg viewBox="0 0 260 72" aria-hidden="true">
-                <circle cx="130" cy="27" r="20" fill="#ffb260"/>
-                <path d="M56 42L90 22 114 42H149L171 25 204 42" fill="#435574"/>
-                <path d="M48 43H212M39 52H221M27 67H233M116 44L69 70M144 44L191 70" stroke="#78ebcf" stroke-width="2"/>
+                <defs><linearGradient id="spectrum">
+                    <stop stop-color="#ff4062"/><stop offset=".25" stop-color="#ffce46"/>
+                    <stop offset=".5" stop-color="#55ed98"/><stop offset=".75" stop-color="#40abff"/>
+                    <stop offset="1" stop-color="#e44bff"/>
+                </linearGradient></defs>
+                <circle cx="130" cy="27" r="20" fill="none" stroke="url(#spectrum)" stroke-width="12" stroke-dasharray="3 1"/>
+                <path d="M125 0h10l-5 10z" fill="#ffdb8d"/>
+                <rect x="48" y="61" width="164" height="7" fill="url(#spectrum)"/>
             </svg>
-            <h3>Palette cycling</h3><p>Animate a 320 × 180 indexed framebuffer by changing only its palette. Press B to compare filters.</p>
+            <h3>Palette cycling</h3><p>Follow the white slot around a 256-sector wheel and across the matching palette strip.</p>
         </a>
         <a class="card" href="wgpufont/">
             <svg viewBox="0 0 260 72" aria-hidden="true">
@@ -54,7 +59,7 @@
                 <text x="74" y="59" font-family="serif" font-size="68" fill="#78ebcf">A</text>
                 <text x="125" y="59" font-family="serif" font-style="italic" font-size="68" fill="#ffb260">fi</text>
             </svg>
-            <h3>Vector fonts</h3><p>Zoom through glyph outlines and compare hinting and ligatures. Press S to change scale.</p>
+            <h3>Vector fonts</h3><p>Zoom through glyph outlines and compare hinting and ligatures. Press <kbd>S</kbd> to change scale.</p>
         </a>
     </div>
 </section>
@@ -66,8 +71,9 @@
     </div>
 </section>
 <section>
-    <h2>WebAssembly benchmarks</h2>
+    <h2>WebAssembly tests and benchmarks</h2>
     <div class="grid">
+        @audio_link@
         <a class="card" href="jpeg_benchmark/"><h3>CPU JPEG</h3><p>Compare Mango, libjpeg and TooJpeg in a worker.</p></a>
         <a class="card" href="aes/"><h3>AES</h3><p>Known answers and throughput.</p></a>
         <a class="card" href="hash/"><h3>Hash</h3><p>Digest checks and throughput on 256 MiB.</p></a>

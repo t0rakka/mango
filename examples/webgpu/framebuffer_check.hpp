@@ -5,8 +5,11 @@
 #pragma once
 
 #include <cstdio>
+#include <cmath>
+#include <mango/core/half.hpp>
 #include <iterator>
 #include <mango/webgpu/framebuffer.hpp>
+#include <mango/webgpu/render_target.hpp>
 #include <mango/webgpu/webgpu.hpp>
 
 namespace framebuffer_check
@@ -14,11 +17,59 @@ namespace framebuffer_check
     using namespace mango;
     using namespace mango::webgpu;
 
+    // Check both outputs on SDR machines too. Preserve alpha and verify that
+    // the photographic shoulder scales green by the same gain as red.
+    inline void checkResolve(const wgpu::Device& device)
+    {
+        using namespace wgpu;
+        RenderTarget scene(device, RenderTargetFormat::Float16, 2, 2);
+        RenderTarget sdr(device, RenderTargetFormat::UNORM8, 1, 1);
+        RenderTarget extended(device, RenderTargetFormat::Float16, 1, 1);
+        RenderTarget srgb(device, RenderTargetFormat::SRGB8, 1, 1);
+        auto read = createBuffer(device, BufferUsage::CopyDst | BufferUsage::MapRead, 16);
+        auto encoder = device.CreateCommandEncoder();
+        auto sample = [&](const RenderTarget& target, u32 offset, OutputTransformOptions options)
+        {
+            scene.resolve(encoder, target.view(), target.format(), options);
+            TexelCopyTextureInfo src;
+            src.texture = target.image();
+            TexelCopyBufferInfo dst;
+            dst.buffer = read;
+            dst.layout.offset = offset;
+            Extent3D size { 1, 1, 1 };
+            encoder.CopyTextureToBuffer(&src, &dst, &size);
+        };
+        scene.clear(encoder, { 2, .5, 0, .5 });
+        sample(sdr, 0, {});
+        sample(srgb, 4, {});
+        sample(extended, 8, { .headroom = 0 });
+        auto commands = encoder.Finish();
+        device.GetQueue().Submit(1, &commands);
+        read.MapAsync(MapMode::Read, 0, 16, CallbackMode::AllowSpontaneous,
+            [read](MapAsyncStatus status, StringView)
+            {
+                bool ok = status == MapAsyncStatus::Success;
+                if (ok)
+                {
+                    auto p = static_cast<const u8*>(read.GetConstMappedRange());
+                    for (int i : { 0, 4 })
+                        ok &= std::abs(p[i] - 250) <= 1 && std::abs(p[i+1] - 134) <= 1 &&
+                              p[i+2] == 0 && std::abs(p[i+3] - 128) <= 1;
+                    auto hdr = reinterpret_cast<const float16*>(p + 8);
+                    ok &= std::abs(float(hdr[0]) - 1.353f) < .003f && std::abs(float(hdr[1]) - .735f) < .003f &&
+                          float(hdr[2]) == 0 && float(hdr[3]) == .5f;
+                    read.Unmap();
+                }
+                std::printf("SDR, sRGB and extended resolve: %s\n", ok ? "passed" : "failed");
+            });
+    }
+
     // Magnify a red, green, blue row to 6x2 with one black row on each side.
     // The second output pixel interpolates 75% red and 25% green.
     inline void run(const wgpu::Device& device)
     {
         using namespace wgpu;
+        checkResolve(device);
         using FB = Framebuffer;
         constexpr FB::BufferMode modes[] = {
             FB::RGBA_DIRECT, FB::BGRA_DIRECT, FB::RGBA_FLOAT, FB::BGRA_FLOAT,
@@ -30,6 +81,7 @@ namespace framebuffer_check
         desc.usage = TextureUsage::RenderAttachment | TextureUsage::CopySrc;
         auto target = device.CreateTexture(&desc);
         auto view = target.CreateView();
+        RenderTarget scene(device, RenderTargetFormat::UNORM8, 6, 4);
         constexpr size_t bytes = std::size(modes) * 2 * 32;
         auto read = createBuffer(device, BufferUsage::CopyDst | BufferUsage::MapRead, bytes);
         TexelCopyBufferInfo dst;
@@ -66,7 +118,8 @@ namespace framebuffer_check
             for (auto filter : { FB::FILTER_NEAREST, FB::FILTER_BILINEAR })
             {
                 auto encoder = device.CreateCommandEncoder();
-                fb.encode(encoder, view, 6, 4, filter);
+                fb.encode(encoder, scene.view(), 6, 4, filter);
+                scene.resolve(encoder, view, desc.format);
                 TexelCopyTextureInfo src;
                 src.texture = target;
                 Extent3D row { 6, 1, 1 };

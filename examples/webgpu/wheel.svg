@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 576">
+    <!-- Fixed faceplate. All 256 palette entries remain available to the wheel and strip. -->
+    <defs>
+        <radialGradient id="back" gradientUnits="userSpaceOnUse" cx="512" cy="242" r="525">
+            <stop stop-color="#243651"/>
+            <stop offset="1" stop-color="#0c1220"/>
+        </radialGradient>
+        <linearGradient id="brass" x2="0" y2="1">
+            <stop stop-color="#fff0b0"/>
+            <stop offset=".5" stop-color="#ffb751"/>
+            <stop offset="1" stop-color="#b96831"/>
+        </linearGradient>
+        <pattern id="cells" width="3.5" height="36" x="64" y="497" patternUnits="userSpaceOnUse">
+            <path d="M0 0V36" stroke="#0c1220" stroke-width="1.5"/>
+        </pattern>
+    </defs>
+    <path fill="url(#back)" fill-rule="evenodd"
+          d="M-4096-4096H5120V4672H-4096Z M310 242a202 202 0 1 0 404 0a202 202 0 1 0-404 0 M64 497h896v36H64Z"/>
+    <g transform="translate(512 242)">
+        <g fill="none">
+            <circle r="214" stroke="url(#brass)" stroke-width="22"/>
+            <circle r="214" stroke="#201e2a" stroke-width="16"/>
+            <circle r="214" stroke="#ffe2a0" stroke-width="6" stroke-linecap="round"
+                    pathLength="64" stroke-dasharray="0.001 0.999"/>
+            <circle r="123" stroke="#0c1220" stroke-opacity=".48" stroke-width="158"
+                    pathLength="256" stroke-dasharray=".16 .84" stroke-dashoffset=".58"
+                    transform="rotate(-90)"/>
+        </g>
+        <circle r="46" fill="#131b2b" stroke="url(#brass)" stroke-width="6"/>
+        <circle r="37" fill="none" stroke="#98713e"/>
+        <path fill="url(#brass)" d="M0-29 5-6 19-19 6-5 29 0 6 5 19 19 5 6 0 29-5 6-19 19-6 5-29 0-6-5-19-19-5-6Z"/>
+        <circle r="5" fill="#fff3bd"/>
+        <path d="M-15-229Q0-237 15-229L0-186Z" fill="url(#brass)" stroke="#191d2b" stroke-width="2"/>
+        <circle cy="-220" r="4" fill="#40291c"/>
+    </g>
+    <rect x="64" y="497" width="896" height="36" fill="url(#cells)" stroke="#0c1220"/>
+    <g font-family="monospace" font-size="13" fill="#bbc9dc" text-anchor="middle">
+        <text x="66" y="555">0</text>
+        <text x="290" y="555">64</text>
+        <text x="514" y="555">128</text>
+        <text x="738" y="555">192</text>
+        <text x="958" y="555">255</text>
+    </g>
+</svg>

@@ -32,10 +32,14 @@ namespace bc_check
         if (caps.select(h) || caps.canEncode(TC::BC7_UNORM))
             return false;
         caps.etc2 = true;
-        if (caps.select(h).format != TF::ETC2RGBA8UnormSrgb)
+        if (caps.select(h).format != TF::ETC2RGBA8UnormSrgb ||
+            caps.preferredEncoding(TF::RGBA8UnormSrgb) != TC::ETC2_SRGB_ALPHA8 ||
+            !caps.canEncode(TC::EAC_SIGNED_RG11) || caps.canEncode(TC::ASTC_UNORM_4x4))
             return false;
         caps.astc = true;
-        if (caps.select(h).format != TF::ASTC4x4UnormSrgb)
+        if (caps.select(h).format != TF::ASTC4x4UnormSrgb ||
+            caps.preferredEncoding(TF::RGBA8Unorm) != TC::ASTC_UNORM_4x4 ||
+            !caps.canEncode(TC::ASTC_SRGB_4x4) || caps.canEncode(TC::ASTC_UNORM_6x6))
             return false;
         caps.bc = true;
         if (caps.select(h).format != TF::BC7RGBAUnormSrgb || caps.canEncode(TC::BC6H_SF16))
@@ -76,10 +80,12 @@ namespace bc_check
             littleEndian::ustore16(file + entry[0], colors[level]);
         }
 
+        const bool expanded = path == TextureDecodePath::Decompress;
         const bool blocks = path == TextureDecodePath::Blocks && TextureCapabilities(device).bc;
-        auto request = decoder.decode(ConstMemory(file, sizeof(file)), ".ktx2", [device, blocks](const TextureResult& result)
+        auto request = decoder.decode(ConstMemory(file, sizeof(file)), ".ktx2", [device, blocks, expanded](const TextureResult& result)
         {
             if (result.status != TextureStatus::Ready || result.info.levels != 3 ||
+                (expanded && result.path != TextureDecodePath::Decompress) ||
                 result.image.GetMipLevelCount() != 3 || (result.path == TextureDecodePath::Blocks) != blocks)
             {
                 std::printf("KTX2 source levels failed: %s %s\n", result.error.c_str(), result.fallback.c_str());
@@ -103,7 +109,7 @@ namespace bc_check
             auto commands = encoder.Finish();
             device.GetQueue().Submit(1, &commands);
             read.MapAsync(MapMode::Read, 0, 24, CallbackMode::AllowSpontaneous,
-                [read, blocks](MapAsyncStatus status, StringView)
+                [read, blocks, expanded](MapAsyncStatus status, StringView)
                 {
                     bool ok = status == MapAsyncStatus::Success;
                     if (ok)
@@ -111,10 +117,11 @@ namespace bc_check
                         const auto* data = static_cast<const u8*>(read.GetConstMappedRange());
                         for (u32 level = 0; level < 3; ++level, data += 8)
                             ok &= blocks ? littleEndian::uload16(data) == colors[level]
+                                         : expanded ? littleEndian::uload64(data) == (0x3c00000000000000ull | (0x3c00ull << (16 * level)))
                                          : littleEndian::uload32(data) == (0xff000000u | (255u << (8 * level)));
                         read.Unmap();
                     }
-                    std::printf("KTX2 source levels (%s): %s\n", blocks ? "blocks" : "pixels", ok ? "passed" : "failed");
+                    std::printf("KTX2 source levels (%s): %s\n", blocks ? "blocks" : expanded ? "compute" : "pixels", ok ? "passed" : "failed");
                 });
         }, path, TextureMipmapMode::Source);
         if (!request || request.info.levels != 3)

@@ -3,6 +3,7 @@
     Copyright (C) 2012-2026 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
 #include <mango/webgpu/font.hpp>
+#include <mango/webgpu/render_target.hpp>
 #include <mango/webgpu/webgpu.hpp>
 #include "../font_sample.hpp"
 
@@ -13,18 +14,21 @@ namespace
 {
     class FontWindow : public WebGPUWindow
     {
+        std::unique_ptr<RenderTarget> scene;
         std::unique_ptr<FontRenderer> renderer;
         std::unique_ptr<font_demo::Sample> sample;
         double previous = 0;
 
         void onDeviceReady() override
         {
-            renderer = std::make_unique<FontRenderer>(device(), format());
+            scene = std::make_unique<RenderTarget>(device(), RenderTargetFormat::UNORM8, 0, 0);
+            renderer = std::make_unique<FontRenderer>(device(), scene->format());
             sample = std::make_unique<font_demo::Sample>(*renderer, "data/fonts/GreatVibes-Regular.ttf");
         }
 
         void onResize(u32 w, u32 h) override
         {
+            scene->resize(w, h);
             renderer->resize(w, h);
         }
 
@@ -50,18 +54,10 @@ namespace
             sample->m_queueTimeMs = float(Time::us() - start) / 1000;
 
             auto encoder = device().CreateCommandEncoder();
-            wgpu::RenderPassColorAttachment color;
-            color.view = target;
-            color.clearValue = { 0.1, 0.14, 0.23, 1 };
-            color.loadOp = wgpu::LoadOp::Clear;
-            color.storeOp = wgpu::StoreOp::Store;
-            wgpu::RenderPassDescriptor desc;
-            desc.colorAttachmentCount = 1;
-            desc.colorAttachments = &color;
-            encoder.BeginRenderPass(&desc).End();
-
+            scene->clear(encoder, { 0.1, 0.14, 0.23, 1 });
             const u64 encode = Time::us();
-            renderer->encode(encoder, target, width(), height());
+            renderer->encode(encoder, scene->view(), width(), height());
+            scene->resolve(encoder, target, format());
             sample->m_encodeTimeMs = float(Time::us() - encode) / 1000;
             auto commands = encoder.Finish();
             queue().Submit(1, &commands);

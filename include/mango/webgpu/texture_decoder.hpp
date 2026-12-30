@@ -32,9 +32,10 @@ namespace mango::webgpu
 
     enum class TextureStatus { Ready, Failed, Cancelled };
 
-    // Compute tries JPEG compute or native block upload. Blocks requests
-    // only the latter. Both fall back to CPU pixels for unsupported inputs.
-    enum class TextureDecodePath { Cpu, Compute, Blocks };
+    // Compute prefers native blocks, then GPU decompression. Decompress forces
+    // block compute for validation. Blocks requests native sampling only.
+    // Unsupported sources fall back to CPU pixels.
+    enum class TextureDecodePath { Cpu, Compute, Blocks, Decompress };
 
     struct TextureInfo
     {
@@ -53,6 +54,9 @@ namespace mango::webgpu
         std::string error;
         TextureDecodePath path = TextureDecodePath::Cpu;
         std::string fallback;
+        bool icc_present = false;
+        bool icc_applied = false;
+        bool icc_compute = false;
         u32 compression = 0; // image::TextureCompression for block uploads
         u64 prepare_us = 0; // JPEG scan preparation or compressed level extraction
         u64 compute_us = 0; // device setup through asynchronous validation readback

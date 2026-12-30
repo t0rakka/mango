@@ -5,7 +5,9 @@
 #include <thread>
 #include <chrono>
 
-#if defined(__APPLE__)
+#if defined(__EMSCRIPTEN__)
+#include "web_output.hpp"
+#elif defined(__APPLE__)
 #include <AudioToolbox/AudioToolbox.h>
 #elif defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -40,7 +42,17 @@ namespace mango::audio
             }
         }
 
-#if defined(__APPLE__)
+#if defined(__EMSCRIPTEN__)
+        std::array<Frame, 512> pcm;
+        static_assert(sizeof(Frame) == 2 * sizeof(float));
+
+        bool start(int rate)
+        {
+            return mango_audio_open(this, &mixer, pcm.data(), pcm.size(), rate);
+        }
+
+        ~Output() { mango_audio_close(this); }
+#elif defined(__APPLE__)
         AudioQueueRef queue = nullptr;
         std::atomic<bool> closing {false};
 
@@ -218,13 +230,29 @@ namespace mango::audio
     bool Device::open()
     {
         if (m_output)
+#if defined(__EMSCRIPTEN__)
+            return m_output->start(sampleRate);
+#else
             return true;
+#endif
         auto output = std::make_unique<Output>(*this);
         if (!output->start(sampleRate))
             return false;
         m_output = std::move(output);
         return true;
     }
+
+#if defined(__EMSCRIPTEN__)
+    Device::BrowserStats Device::browserStats() const
+    {
+        if (!m_output)
+            return {};
+        unsigned counts[3];
+        float values[3];
+        mango_audio_stats(m_output.get(), counts, values);
+        return { BrowserStats::State(counts[0]), counts[1], counts[2], values[0], values[1], values[2] };
+    }
+#endif
 
     void Device::close()
     {

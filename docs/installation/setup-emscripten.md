@@ -34,7 +34,7 @@ disables pthreads, native windows, OpenGL and Vulkan. The two
 ### Build and serve
 
 From the Mango root, activate the SDK in your shell (adjust the path if
-needed). The first build needs internet access. CMake builds fmt 12.1.0 and Zstd 1.5.7
+needed). The first build needs internet access. CMake builds fmt 12.1.0, Zstd 1.5.7 and Little CMS 2.17
 for WebAssembly. Emscripten downloads Emdawnwebgpu, libjpeg, FreeType and HarfBuzz.
 To reuse an existing wasm build of fmt, add
 `-Dfmt_DIR=/path/to/wasm/lib/cmake/fmt` to the configure command.
@@ -60,7 +60,7 @@ chromium --enable-features=Vulkan http://127.0.0.1:8000/
 ```
 
 The [launcher](http://127.0.0.1:8000/) groups WebGPU demos and tests,
-WebAssembly benchmarks, and compression and archive tests.
+WebAssembly benchmarks, audio, compression and archive tests.
 
 * [Compute JPEG](http://127.0.0.1:8000/compute_jpeg/) compares Mango GPU,
   Mango CPU, `createImageBitmap()` and `Image.decode()` on one WebGPU device.
@@ -74,7 +74,8 @@ WebAssembly benchmarks, and compression and archive tests.
   or Slipstream with **1–3** or the arrow keys. Press **A** to toggle cycling,
   **Space** to pause or **F** for fullscreen.
 * [Palette cycling](http://127.0.0.1:8000/wgpuframebuffer/) animates a
-  320 × 180 [indexed framebuffer](#framebuffer) by updating its palette.
+  256-sector wheel and a row of 256 matching color boxes. Follow the white
+  slot clockwise and left to right across the [indexed framebuffer](#framebuffer).
   Press **B** to switch between nearest and bilinear filtering, **Space**
   to pause or **F** for fullscreen.
 * [Sky Harbor](http://127.0.0.1:8000/wgpuquads/) renders instanced sprites
@@ -265,6 +266,47 @@ Create pipelines in `onDeviceReady`, size-dependent attachments in
 the current texture view and elapsed seconds. The browser presents the
 frame on return. Device loss stops the loop and calls `onError`.
 
+### Browser audio
+
+Link `mango::audio` and include `<mango/audio/audio.hpp>`. Both browser
+presets build the desktop mixer. Call `audio::Device::open()` from a click
+or key handler on the browser main thread. A successful return starts
+asynchronous setup. Inspect `browserStats().state` for Running, Suspended
+or Failed. Call `open()` again in a gesture to resume, and `close()` to
+stop the context and release its voices.
+
+The [audio mixer](http://127.0.0.1:8000/wgpuaudio/) loops a generated WAV
+using `playMusic` and overlays a short PCM effect using `play`. Move the pan
+slider, stop and restart. The single-thread build decodes the stream in
+chunks as the mixer requests samples. The threaded build uses a decoder
+worker per stream, so allow room in the worker pool.
+
+The browser main thread fills three transferable 512-frame stereo buffers
+at 48 kHz. The AudioWorklet consumes them without accessing the Wasm heap.
+A long main-thread stall can exhaust the queue in either build. The page
+shows missing output quanta, queued PCM and browser base latency. These
+are separate from physical speaker latency. Serve over HTTPS or localhost.
+A restrictive content security policy must allow the blob worklet module.
+
+### Offscreen rendering
+
+Include `<mango/webgpu/render_target.hpp>`. Use `RenderTargetFormat::UNORM8`
+for display codes, `SRGB8` for a linear shader with hardware sRGB conversion,
+or `Float16` for linear HDR. Resize with the canvas, then record passes
+into `view()`. Sample `image()` in a later pass for custom compositing.
+The [font demo](../../examples/webgpu/wgpufont.cpp) draws into an offscreen
+target and resolves to the canvas. The framebuffer test also exercises this
+path with all six pixel layouts.
+
+`resolve(encoder, canvasView, format, options)` fills the destination.
+Float16 supports exposure and photographic, Reinhard, ACES or no tone
+mapping. Photographic uses a highlight shoulder above 75% of headroom.
+Override `WebGPUWindow::preferHDR()` to request extended output. Check
+`isHDR()` and set `options.headroom` to zero for extended photographic
+output or one for SDR. The HDR example checks PQ and HLG white levels
+against 203-nit reference white. The framebuffer test checks the SDR,
+sRGB and extended output bytes even on SDR displays.
+
 ### Framebuffer
 
 Include `<mango/webgpu/framebuffer.hpp>` for a fixed-resolution CPU drawing
@@ -312,7 +354,7 @@ The target must be single-sampled and match the format supplied at construction.
 
 [Wobble](../../examples/webgpu/wgpuwobble.cpp) uses the float path.
 [Palette cycling](../../examples/webgpu/wgpuframebuffer.cpp) uploads the
-index image once, then updates 1 KiB of colors per animated frame. Its
+index image once, then updates 1 KiB of colors per palette step. Its
 startup test reads back all six modes with both filters.
 
 ### Texture decoding
@@ -353,8 +395,14 @@ CPU decode and texture allocation plus queue write time separately. These
 exclude header parsing, queue wait and GPU execution. Ready means the image
 can be sampled by later commands on the same queue.
 
-The default CPU path decodes the base image to linear or sRGB RGBA8
-according to the header. It does not apply ICC transforms.
+Ordinary textures use linear or sRGB RGBA8 according to the header.
+For embedded matrix/TRC profiles, the CPU builds the same Little CMS tables
+used by Vulkan. A WGSL pass applies them before mip generation. Gray,
+complex and high-precision profiles use CPU conversion. Inspect
+`icc_present`, `icc_applied` and `icc_compute` on the result. Unusable
+profiles can be present without being applied. Explicit gamma, wide-gamut
+primaries, PQ and HLG use Mango's shared `image::linearize` conversion to
+scene-linear BT.709 RGBA16Float. HDR display mapping happens at resolve.
 
 ### Mipmaps
 
@@ -469,20 +517,31 @@ auto target = caps.select(header);
   by default, or all supplied levels with `TextureMipmapMode::Source`.
   `Compute` also tries this path for compressed images. The CPU extracts
   existing blocks or transcodes Basis into the chosen format. WebGPU
-  receives the blocks directly. Unavailable formats, unaligned extents
-  and required block transforms fall back to CPU pixels. HDR Basis and
-  BC6H use RGBA16Float for that fallback. The example uses an SDR canvas
-  and does not tone map HDR highlights.
+  receives the blocks directly. When sampling is unavailable or mipmaps
+  need generating, `Compute` tries GPU expansion into linear RGBA16Float.
+  `Decompress` requests that path directly. Unsupported layouts and block
+  transforms fall back to CPU pixels. The HDR example resolves an FP16
+  scene to extended output or photographic SDR.
 * `TextureCompressor::compress(texture)` encodes an existing sampled RGBA8
-  texture to BC7 on the GPU, preserving the sRGB or linear format. Pass
+  texture to BC7, ASTC 4×4 or ETC2 RGBA in device preference order,
+  preserving the sRGB or linear format. Pass
   an explicit second argument for another format. The fast WGSL encoders
   cover BC1 (opaque or punch-through), BC2, BC3, unsigned BC4 and BC5,
-  unsigned BC6H mode 11 and BC7 mode 6. Use RGBA16Float input and explicit
+  unsigned BC6H mode 11, BC7 mode 6, ETC2 RGB, punch-through and RGBA,
+  signed and unsigned EAC R/RG and ASTC LDR 4×4. Use RGBA16Float input and explicit
   `TC::BC6H_UF16` for nonnegative HDR without alpha. The encoder returns
   a null texture for unsupported requests, including base dimensions
   that are not multiples of four. Keep the original in that case.
   The encoder preserves every supplied mip level. It repeats edge texels
   to fill partial blocks in smaller levels, including the 1 × 1 tail.
+
+[GPU block codecs](http://127.0.0.1:8000/wgpucodecs/) uses `encodeBlocks`
+and `decompress` on raw buffers independently of native texture support.
+It compares 14 formats against Mango CPU decoders and reports PSNR on a
+64 × 48 gradient plus warm encode time where timestamp queries are available.
+EAC and ETC2 alpha use a reduced search to limit GPU time. The
+[generator](../../source/mango/webgpu/codecs/generate.py) translates Vulkan
+shaders using glslangValidator and naga-cli 31. Normal builds use checked-in WGSL.
 
 Open [ETC1S](http://127.0.0.1:8000/wgpuetc1s/),
 [Zstd UASTC](http://127.0.0.1:8000/wgpuuastc/) or

@@ -53,6 +53,6 @@ namespace mango::webgpu::detail
 
     public:
         std::shared_ptr<JpegTicket> submit(const wgpu::Device& device, const JpegScan& scan,
-                                           TextureMipmapMode mipmaps, MipGenerator& generator);
+                                           TextureMipmapMode mipmaps, MipGenerator& generator, bool profile);
     };
 }

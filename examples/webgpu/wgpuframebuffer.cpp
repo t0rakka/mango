@@ -4,6 +4,7 @@
 */
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <mango/webgpu/framebuffer.hpp>
 #include <mango/webgpu/webgpu.hpp>
 #include "framebuffer_check.hpp"
@@ -13,90 +14,51 @@ using namespace mango::webgpu;
 
 namespace
 {
-    // A fixed 8-bit image. Only the palette moves after the first frame.
-    constexpr int horizon = 102;
-
-    void landscape(const image::Surface& surface)
+    // The fixed trim in wheel.svg uses a 1024 x 576 viewBox. Draw at twice
+    // that resolution so every palette slot occupies exactly seven texels.
+    void drawIndices(const image::Surface& surface)
     {
-        u32 seed = 113;
+        constexpr double sectors = 256 / (2 * std::numbers::pi);
         for (int y = 0; y < surface.height; ++y)
         {
             auto row = surface.address(0, y);
             for (int x = 0; x < surface.width; ++x)
             {
-                const int dx = x - surface.width / 2;
-                const int dy = y - 69;
-                seed = seed * 1664525u + 1013904223u;
-                if (y < horizon)
-                {
-                    row[x] = y;
-                    if (y < 62 && (seed >> 24) == 0)
-                        row[x] = 104 + (seed >> 19 & 15);
-                    if (dx * dx + dy * dy < 39 * 39 && (y < 63 || y % 7 > (y - 63) / 12))
-                        row[x] = 120 + y - 30;
-                    for (int layer = 0; layer < 3; ++layer)
-                    {
-                        const float u = x + layer * 57.0f;
-                        const float ridge = 0.65f + 0.21f * std::sin(u * 0.085f) +
-                            0.11f * std::sin(u * 0.23f) + 0.03f * std::sin(u * 0.97f);
-                        if (y >= horizon - (std::abs(dx) * 0.30f + 10 - layer * 8) * ridge)
-                            row[x] = 200 + layer;
-                    }
-                }
+                if (y >= 960)
+                    row[x] = u8(std::clamp((x - 128) / 7, 0, 255));
                 else
                 {
-                    const int depth = y - horizon + 1;
-                    const float distance = 320.0f / depth;
-                    const int lane = std::abs(dx) % depth;
-                    const bool line = std::min(lane, depth - lane) <= 1;
-                    row[x] = line ? 203 : 204 + int(distance * 32) % 32;
-                    if (std::abs(dx) < depth)
-                    {
-                        row[x] = 252;
-                        if (std::abs(dx) >= depth - 2)
-                            row[x] = 236 + int(distance * 8) % 16;
-                        else if (std::abs(dx) <= depth / 28)
-                            row[x] = 204 + int(distance * 32) % 32;
-                    }
+                    // Center sector zero under the pointer, increasing clockwise.
+                    const double angle = std::atan2(x + 0.5 - 1024, 484 - y - 0.5);
+                    row[x] = u8(std::lround(angle * sectors));
                 }
             }
         }
     }
 
-    image::Palette sunset(float time)
+    image::Palette spectrum()
     {
-        image::Palette palette(256);
-        for (int i = 0; i < horizon; ++i)
+        image::Palette colors(256);
+        for (int i = 0; i < 256; ++i)
         {
-            float t = float(i) / horizon;
-            palette[i] = image::Color(13 + 210*t*t, 10 + 42*t, 44 + 115*t, 255);
+            auto channel = [i](float offset)
+            {
+                const float hue = std::fmod(i * (6.0f / 256) + offset, 6.0f);
+                const float v = std::clamp(std::abs(hue - 3) - 1, 0.0f, 1.0f);
+                return u8(40 + v * (i % 2 ? 178 : 215));
+            };
+            colors[i] = image::Color(channel(0), channel(4), channel(2), 255);
         }
-        for (int i = 0; i < 16; ++i)
-        {
-            int v = int(170 + 80 * std::sin(i + time * 3));
-            palette[104 + i] = image::Color(v, v, 255, 255);
-            palette[236 + i] = ((i + int(time * 16)) & 8) ? image::Color(255, 67, 151, 255)
-                                                         : image::Color(255, 208, 180, 255);
-        }
-        for (int i = 0; i < 80; ++i)
-            palette[120 + i] = image::Color(255, 242 - i * 2, 103 + i / 2, 255);
-        palette[200] = image::Color(116, 46, 151, 255);
-        palette[201] = image::Color(62, 33, 115, 255);
-        palette[202] = image::Color(26, 19, 70, 255);
-        palette[203] = image::Color(34, 145, 221, 255);
-        for (int i = 0; i < 32; ++i)
-        {
-            const int phase = (i + int(time * 64)) & 31;
-            const float glow = std::exp(-0.45f * std::min(phase, 32 - phase));
-            palette[204 + i] = image::Color(14 + 21*glow, 17 + 160*glow, 57 + 198*glow, 255);
-        }
-        palette[252] = image::Color(9, 8, 34, 255);
-        return palette;
+        // One bright marker makes it easy to follow a single slot around the wrap.
+        colors[0] = image::Color(255, 255, 255, 255);
+        return colors;
     }
 
-    class Sunset : public WebGPUWindow
+    class PaletteWheel : public WebGPUWindow
     {
         std::unique_ptr<Framebuffer> fb;
+        const image::Palette colors = spectrum();
+        int phase = 0;
         bool paused = false;
         bool linear = false;
         double time = 0, last = 0;
@@ -104,10 +66,10 @@ namespace
         void onDeviceReady() override
         {
             framebuffer_check::run(device());
-            fb = std::make_unique<Framebuffer>(device(), format(), 320, 180, Framebuffer::RGBA_PALETTE);
-            landscape(fb->lock());
+            fb = std::make_unique<Framebuffer>(device(), format(), 2048, 1152, Framebuffer::RGBA_PALETTE);
+            drawIndices(fb->lock());
             fb->unlock();
-            fb->setPalette(sunset(0));
+            fb->setPalette(colors);
         }
 
         bool onKey(std::string_view code, bool down, bool repeat) override
@@ -130,7 +92,15 @@ namespace
             if (!paused)
             {
                 time += std::min(seconds - last, 0.1);
-                fb->setPalette(sunset(float(time)));
+                const int next = int(time * 32) % 256;
+                if (next != phase)
+                {
+                    phase = next;
+                    image::Palette rotated(256);
+                    for (int i = 0; i < 256; ++i)
+                        rotated[(i + phase) % 256] = colors[i];
+                    fb->setPalette(rotated);
+                }
             }
             last = seconds;
             fb->present(target, width(), height(), linear ? Framebuffer::FILTER_BILINEAR : Framebuffer::FILTER_NEAREST);
@@ -140,5 +110,5 @@ namespace
 
 int main()
 {
-    WebGPUWindow::run(std::make_shared<Sunset>());
+    WebGPUWindow::run(std::make_shared<PaletteWheel>());
 }

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mango · Audio mixer</title>
+<link rel="stylesheet" href="../site.css">
+<style>
+    main { max-width: 42rem; margin: 4rem auto }
+    p, .bar, output { display: block; margin: 1.4rem 0 }
+    button { margin: .25rem .25rem .25rem 0 }
+    input, meter { display: block; width: 100%; height: 2rem; accent-color: var(--mint) }
+    output { white-space: pre-line; font: 1rem/1.8 var(--mono); color: var(--mint) }
+</style>
+<header><a class="brand" href="../">mango</a><a href="../">← Examples</a></header>
+<main>
+    <div class="eyebrow">AudioWorklet · 48 kHz stereo</div>
+    <h1>Audio mixer</h1>
+    <p>Stream a pulsing test tone through Mango’s mixer. Move it between speakers and play a short effect over it. Start with your volume low.</p>
+    <button class="primary" id="start" disabled>Start stream</button>
+    <button id="fx" disabled>Play effect</button>
+    <button id="stop" disabled>Stop</button>
+    <label class="bar">Stereo pan<input id="pan" type="range" min="-1" max="1" value="0" step=".01"></label>
+    <label>Output peak<meter min="0" max=".3" value="0"></meter></label>
+    <output id="status">Loading mixer…</output>
+    <p>Queued time counts audio waiting at the worklet. Base latency comes from the browser. Each underrun counts one output block that ran short of samples.</p>
+</main>
+<script>
+    const start = document.querySelector('#start'), stopButton = document.querySelector('#stop');
+    const fx = document.querySelector('#fx'), pan = document.querySelector('#pan');
+    let timer;
+    var Module = {
+        onRuntimeInitialized() {
+            start.disabled = false;
+            Module._report_audio();
+        }
+    };
+    start.onclick = () => {
+        if (!Module._start_audio()) {
+            document.querySelector('output').textContent = 'Audio unavailable. Use HTTPS or localhost with AudioWorklet support.';
+            return;
+        }
+        Module._pan_audio(+pan.value);
+        stopButton.disabled = fx.disabled = false;
+        start.textContent = 'Resume';
+        clearInterval(timer);
+        timer = setInterval(Module._report_audio, 80);
+    };
+    stopButton.onclick = () => {
+        clearInterval(timer);
+        Module._stop_audio();
+        Module._report_audio();
+        start.textContent = 'Start stream';
+        stopButton.disabled = fx.disabled = true;
+    };
+    window.addEventListener('pagehide', () => stopButton.click());
+    fx.onclick = () => Module._effect();
+    pan.oninput = () => Module._pan_audio(+pan.value);
+</script>
+<script src="wgpuaudio.js"></script>
+</html>

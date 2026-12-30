@@ -11,18 +11,22 @@
 #include <mango/webgpu/texture_decoder.hpp>
 #include <mango/webgpu/texture_compressor.hpp>
 #include <mango/webgpu/webgpu.hpp>
+#include <mango/webgpu/render_target.hpp>
 #include "jpeg_check.hpp"
 #include "bc_check.hpp"
+#include "codec_check.hpp"
+#include "hdr_check.hpp"
 
 using namespace mango;
 using namespace mango::webgpu;
 
 namespace
 {
-    enum class Demo { Jpeg, Png, Upload, JpegCheck, BcCheck, Encode, Etc1s, Uastc, Hdr };
+    enum class Demo { Jpeg, Png, Upload, JpegCheck, BcCheck, CodecCheck, Encode, Etc1s, Uastc, Hdr };
     constexpr Demo demo = Demo::MANGO_IMAGE_DEMO;
 
     constexpr auto shader = R"(
+        override linearOutput: bool = false;
         struct Vertex {
             @builtin(position) position: vec4f,
             @location(0) uv: vec2f,
@@ -40,6 +44,7 @@ namespace
             let tile = vec2u(v.position.xy) / 16u;
             let gray = select(0.08, 0.16, ((tile.x + tile.y) & 1u) != 0u);
             let rgb = mix(vec3f(gray), pixel.rgb, pixel.a);
+            if (linearOutput) { return vec4f(rgb, 1); }
             // Texture sampling and compositing are linear. The canvas is UNORM.
             let srgb = select(1.055 * pow(rgb, vec3f(1.0 / 2.4)) - 0.055,
                               12.92 * rgb, rgb <= vec3f(0.0031308));
@@ -49,6 +54,8 @@ namespace
 
     class ImageWindow : public WebGPUWindow
     {
+        std::unique_ptr<RenderTarget> m_scene;
+        bool preferHDR() const override { return demo == Demo::Hdr; }
         wgpu::RenderPipeline m_pipeline;
         wgpu::BindGroup m_group;
         u32 m_width = 0, m_height = 0;
@@ -166,7 +173,10 @@ namespace
                 }
                 if constexpr (demo == Demo::Encode)
                 {
-                    if (auto bc = m_compressor->compress(result.image))
+                    using TC = image::TextureCompression;
+                    const auto format = result.image.GetFormat() == wgpu::TextureFormat::RGBA8UnormSrgb
+                        ? TC::BC7_UNORM_SRGB : TC::BC7_UNORM;
+                    if (auto bc = m_compressor->compress(result.image, format))
                     {
                         const double ready = timer.us() / 1000.0;
                         display(bc, wgpu::FilterMode::Linear);
@@ -184,9 +194,13 @@ namespace
                 const double ready = timer.us() / 1000.0;
                 display(result.image, wgpu::FilterMode::Linear);
                 std::printf("%s  %u x %u  |  READY %.2f ms  |  ", filename.c_str(), m_width, m_height, ready);
+                if constexpr (demo == Demo::Hdr)
+                    std::printf("%s  |  ", isHDR() ? "extended HDR" : "photographic SDR");
                 if (result.info.levels > 1)
                     std::printf("%u source levels  |  ", result.info.levels);
-                if (result.path == TextureDecodePath::Blocks)
+                if (result.path == TextureDecodePath::Decompress)
+                    std::printf("GPU decompression to RGBA16Float\n");
+                else if (result.path == TextureDecodePath::Blocks)
                 {
                     using TC = image::TextureCompression;
                     const char* name = result.compression == TC::BC7_UNORM ? "BC7" :
@@ -234,7 +248,7 @@ namespace
         void onDeviceReady() override
         {
             if constexpr (demo == Demo::Etc1s || demo == Demo::Uastc || demo == Demo::Hdr ||
-                          demo == Demo::BcCheck || demo == Demo::Encode)
+                          demo == Demo::BcCheck || demo == Demo::CodecCheck || demo == Demo::Encode)
             {
                 const TextureCapabilities caps(device());
                 std::printf("WebGPU texture sampling: BC1-7 %s, ETC2/EAC %s, ASTC %s\n",
@@ -244,7 +258,17 @@ namespace
             auto module = createShader(device(), shader);
             wgpu::ColorTargetState target;
             target.format = format();
+            if constexpr (demo == Demo::Hdr)
+            {
+                m_scene = std::make_unique<RenderTarget>(device(), RenderTargetFormat::Float16, 0, 0);
+                target.format = m_scene->format();
+            }
             wgpu::FragmentState fragment;
+            wgpu::ConstantEntry linear;
+            linear.key = "linearOutput";
+            linear.value = demo == Demo::Hdr;
+            fragment.constantCount = 1;
+            fragment.constants = &linear;
             fragment.module = module;
             fragment.entryPoint = "fs";
             fragment.targetCount = 1;
@@ -254,7 +278,7 @@ namespace
             desc.vertex.entryPoint = "vs";
             desc.fragment = &fragment;
             m_pipeline = device().CreateRenderPipeline(&desc);
-            if constexpr (demo == Demo::BcCheck || demo == Demo::Encode)
+            if constexpr (demo == Demo::BcCheck || demo == Demo::CodecCheck || demo == Demo::Encode)
                 m_compressor = std::make_unique<TextureCompressor>(device());
             if constexpr (demo != Demo::BcCheck && demo != Demo::Upload)
                 m_decoder = std::make_unique<TextureDecoder>(device(), TextureDecoder::Scheduling::Automatic);
@@ -268,8 +292,11 @@ namespace
                 m_decoder = std::make_unique<TextureDecoder>(device(), TextureDecoder::Scheduling::Automatic);
                 bc_check::sourceLevels(device(), *m_decoder, TextureDecodePath::Cpu);
                 bc_check::sourceLevels(device(), *m_decoder, TextureDecodePath::Blocks);
+                bc_check::sourceLevels(device(), *m_decoder, TextureDecodePath::Decompress);
 #endif
             }
+            else if constexpr (demo == Demo::CodecCheck)
+                codec_check::run(device(), *m_compressor);
             else if constexpr (demo == Demo::JpegCheck)
             {
                 auto check = std::make_shared<jpeg_check::Check>();
@@ -283,11 +310,15 @@ namespace
             else if constexpr (demo == Demo::Png)
                 load("ball.png");
             else if constexpr (demo == Demo::Etc1s)
-                load("etc1s_red5.ktx2", TextureDecodePath::Blocks);
+                load("etc1s_red5.ktx2", TextureDecodePath::Compute);
             else if constexpr (demo == Demo::Uastc)
-                load("uastc_piwelflower.ktx2", TextureDecodePath::Blocks);
+                load("uastc_piwelflower.ktx2", TextureDecodePath::Compute);
             else if constexpr (demo == Demo::Hdr)
-                load("uastc_hdr_entrance.ktx2", TextureDecodePath::Blocks);
+            {
+                hdr_check::check(device(), *m_decoder, 16, 10000);
+                hdr_check::check(device(), *m_decoder, 18, 1000);
+                load("uastc_hdr_entrance.ktx2", TextureDecodePath::Compute);
+            }
         }
 
         bool onKey(std::string_view code, bool pressed, bool repeat) override
@@ -306,7 +337,9 @@ namespace
         void onDraw(const wgpu::TextureView& target, double) override
         {
             wgpu::RenderPassColorAttachment color;
-            color.view = target;
+            if (m_scene)
+                m_scene->resize(width(), height());
+            color.view = m_scene ? m_scene->view() : target;
             color.loadOp = wgpu::LoadOp::Clear;
             color.storeOp = wgpu::StoreOp::Store;
             color.clearValue = { 0.04, 0.06, 0.09, 1 };
@@ -326,6 +359,12 @@ namespace
                 pass.Draw(3);
             }
             pass.End();
+            if (m_scene)
+            {
+                OutputTransformOptions options;
+                options.headroom = isHDR() ? 0.0f : 1.0f;
+                m_scene->resolve(encoder, target, format(), options);
+            }
             auto commands = encoder.Finish();
             queue().Submit(1, &commands);
         }

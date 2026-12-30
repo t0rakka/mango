@@ -35,6 +35,10 @@ namespace mango::webgpu
         uint32_t width() const { return m_config.width; }
         uint32_t height() const { return m_config.height; }
 
+        // Opt in before device creation. The browser and display must both support HDR.
+        virtual bool preferHDR() const { return false; }
+        bool isHDR() const { return format() == wgpu::TextureFormat::RGBA16Float; }
+
         virtual void onDeviceReady() = 0;
         virtual void onResize(uint32_t, uint32_t) {}
         virtual void onDraw(const wgpu::TextureView& target, double seconds) = 0;

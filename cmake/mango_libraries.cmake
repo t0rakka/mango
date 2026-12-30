@@ -434,6 +434,13 @@ if (BUILD_AUDIO)
 endif ()
 
 if (BUILD_WEBGPU)
+    foreach(codec decode_bc decode_bptc decode_etc decode_astc
+                  encode_etc2 encode_etc2_a1 encode_etc2_rgba encode_eac encode_eac_rg encode_astc_niepp)
+        set(path "${MANGO_SOURCE_DIR}/webgpu/codecs/${codec}.wgsl")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${path}")
+        file(READ "${path}" CODEC_SOURCE)
+        configure_file("${MANGO_SOURCE_DIR}/webgpu/codecs/shader.hpp.in" "webgpu/${codec}.hpp" @ONLY)
+    endforeach()
     set(bc_wgsl "${MANGO_SOURCE_DIR}/webgpu/bc_encode.wgsl")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${bc_wgsl}")
     file(READ "${bc_wgsl}" BC_SHADER)
@@ -447,6 +454,8 @@ if (BUILD_WEBGPU)
     file(READ "${font_wgsl}" FONT_SHADER)
     configure_file("${MANGO_SOURCE_DIR}/webgpu/font_shader.hpp.in" webgpu/font_shader.hpp @ONLY)
     add_library(mango-webgpu
+        ${MANGO_INCLUDE_DIR}/webgpu/render_target.hpp
+        ${MANGO_SOURCE_DIR}/webgpu/render_target.cpp
         ${MANGO_INCLUDE_DIR}/webgpu/framebuffer.hpp
         ${MANGO_SOURCE_DIR}/webgpu/framebuffer.cpp
         ${MANGO_INCLUDE_DIR}/webgpu/font.hpp
@@ -457,6 +466,7 @@ if (BUILD_WEBGPU)
         ${MANGO_SOURCE_DIR}/font/shape.cpp
         ${MANGO_INCLUDE_DIR}/webgpu/texture_compressor.hpp
         ${MANGO_SOURCE_DIR}/webgpu/texture_compressor.cpp
+        ${MANGO_SOURCE_DIR}/webgpu/icc.cpp
         ${MANGO_SOURCE_DIR}/webgpu/jpeg_compute.cpp
         ${MANGO_SOURCE_DIR}/webgpu/jpeg_compute.hpp
         ${MANGO_INCLUDE_DIR}/webgpu/webgpu.hpp

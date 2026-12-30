@@ -60,10 +60,10 @@
                 "LIBRARY_ZLIB": "OFF",
                 "LIBRARY_ZSTD": "ON",
                 "MANGO_FETCH_ZSTD": "ON",
-                "LIBRARY_LCMS2": "OFF",
+                "LIBRARY_LCMS2": "ON",
                 "LIBRARY_DEFLATE": "OFF",
                 "MANGO_BUILD_EXAMPLES": "ON",
-                "MANGO_BUILD_AUDIO": "OFF",
+                "MANGO_BUILD_AUDIO": "ON",
                 "MANGO_BUILD_TESTS": "OFF",
                 "MANGO_BUILD_TOOLS": "OFF"
             }

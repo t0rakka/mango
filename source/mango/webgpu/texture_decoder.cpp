@@ -16,9 +16,11 @@
 #include <mango/core/timer.hpp>
 #include <mango/image/surface.hpp>
 #include <mango/webgpu/texture_decoder.hpp>
+#include <mango/webgpu/webgpu.hpp>
 #include <mango/webgpu/texture_compressor.hpp>
 #include "jpeg_compute.hpp"
 #include "mipmap.hpp"
+#include "icc.hpp"
 
 namespace mango::webgpu
 {
@@ -26,6 +28,7 @@ namespace mango::webgpu
     {
         const image::Format rgba(32, image::Format::UNORM, image::Format::RGBA, 8, 8, 8, 8);
 
+        const image::Format rgba16(64, image::Format::UNORM, image::Format::RGBA, 16, 16, 16, 16);
         const image::Format rgba16f(64, image::Format::FLOAT16, image::Format::RGBA, 16, 16, 16, 16);
 
         const image::Format& pixelFormat(wgpu::TextureFormat format)
@@ -144,6 +147,11 @@ namespace mango::webgpu
             TextureResult result;
             std::vector<std::unique_ptr<image::Bitmap>> bitmaps;
             BlockTarget target;
+            bool decompress = false;
+            bool srgbBlocks = false;
+            bool cpuProfile = false;
+            bool linearize = false;
+            std::unique_ptr<image::detail::IccTable> profile;
             TextureMipmapMode mipmaps = TextureMipmapMode::None;
             std::vector<ConstMemory> blocks;
             std::vector<std::unique_ptr<Buffer>> savedBlocks;
@@ -174,7 +182,8 @@ namespace mango::webgpu
                 image::ImageDecodeOptions options;
                 options.compression = target.compression;
                 const image::TextureCompression tc(target.compression);
-                for (u32 level = 0; level < result.info.levels; ++level)
+                const u32 count = mipmaps == TextureMipmapMode::None ? result.info.levels : 1;
+                for (u32 level = 0; level < count; ++level)
                 {
                     if (cancelled)
                         return true;
@@ -210,7 +219,7 @@ namespace mango::webgpu
                 // WebGPU has only the RGBA interpretation of BC1. Selector
                 // three in a three-color RGB block must stay opaque black.
                 using TC = image::TextureCompression;
-                if (target.compression == TC::BC1_UNORM || target.compression == TC::BC1_UNORM_SRGB)
+                if (!decompress && (target.compression == TC::BC1_UNORM || target.compression == TC::BC1_UNORM_SRGB))
                 {
                     for (size_t i = 0; i < bytes; i += 8)
                     {
@@ -226,6 +235,41 @@ namespace mango::webgpu
                         }
                     }
                 }
+                return true;
+            }
+
+            bool expand(const wgpu::Device& device, TextureCompressor& codec, detail::MipGenerator& generator)
+            {
+                using namespace wgpu;
+                using TC = image::TextureCompression;
+                const TC tc(target.compression);
+                TextureDescriptor desc;
+                desc.size = { result.info.width, result.info.height, 1 };
+                desc.format = TextureFormat::RGBA16Float;
+                desc.mipLevelCount = result.info.levels;
+                desc.usage = TextureUsage::StorageBinding | TextureUsage::TextureBinding | TextureUsage::CopySrc;
+                if (mipmaps != TextureMipmapMode::None)
+                    desc.usage |= TextureUsage::RenderAttachment;
+                auto output = device.CreateTexture(&desc);
+                auto encoder = device.CreateCommandEncoder();
+                for (u32 i = 0; i < blocks.size(); ++i)
+                {
+                    const u32 w = std::max(1u, result.info.width >> i);
+                    const u32 h = std::max(1u, result.info.height >> i);
+                    auto data = createBuffer(device, BufferUsage::Storage, blocks[i].size, blocks[i].address);
+                    BlockBuffer block { data, target.compression, w, h, u32(tc.getBlocksX(w) * tc.bytes) };
+                    if (!codec.decodeBlocks(encoder, block, output, i, srgbBlocks))
+                        return false;
+                }
+                if (mipmaps != TextureMipmapMode::None && result.info.levels > 1)
+                    generator.encode(device, encoder, output, mipmaps);
+                auto commands = encoder.Finish();
+                device.GetQueue().Submit(1, &commands);
+                result.image = output;
+                result.info.format = desc.format;
+                result.compression = target.compression;
+                result.path = TextureDecodePath::Decompress;
+                result.status = TextureStatus::Ready;
                 return true;
             }
 
@@ -260,12 +304,14 @@ namespace mango::webgpu
 
             wgpu::Texture uploadPixels(const wgpu::Device& device, detail::MipGenerator& generator)
             {
+                const auto format = profile ? wgpu::TextureFormat::RGBA8Unorm : result.info.format;
                 if (bitmaps.size() == 1)
-                    return createTexture(device, *bitmaps.front(), result.info.format, mipmaps, generator);
+                    return createTexture(device, *bitmaps.front(), format,
+                                         profile ? TextureMipmapMode::None : mipmaps, generator);
 
                 wgpu::TextureDescriptor desc;
                 desc.size = { result.info.width, result.info.height, 1 };
-                desc.format = result.info.format;
+                desc.format = format;
                 desc.mipLevelCount = result.info.levels;
                 desc.usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst | wgpu::TextureUsage::CopySrc;
                 auto texture = device.CreateTexture(&desc);
@@ -285,16 +331,42 @@ namespace mango::webgpu
                 image::ImageDecodeOptions options;
                 options.multithread = false; // parallelize requests, not nested codec work
                 const u32 count = mipmaps == TextureMipmapMode::None ? info.levels : 1;
+                const auto header = decoder.header();
+                const auto& layout = linearize && !header.format.isFloat() ? rgba16 : pixelFormat(info.format);
                 for (u32 level = 0; level < count && !cancelled; ++level)
                 {
                     auto bitmap = std::make_unique<image::Bitmap>(std::max(1u, info.width >> level),
-                        std::max(1u, info.height >> level), pixelFormat(info.format));
+                        std::max(1u, info.height >> level), layout);
                     auto status = decoder.decode(*bitmap, options, level);
                     if (!status)
                     {
                         bitmaps.clear();
                         result.error = status.info;
                         break;
+                    }
+                    if (cpuProfile)
+                    {
+                        // CMYK JPEG may have consumed the profile during decode.
+                        auto icc = decoder.icc();
+                        if (icc.size && !image::transformToSRGB(*bitmap, icc, header.premultiplied))
+                        {
+                            result.error = "Unable to apply embedded ICC profile.";
+                            bitmaps.clear();
+                            return;
+                        }
+                        result.icc_applied = true;
+                    }
+                    if (linearize)
+                    {
+                        auto color = header.color;
+                        if (result.icc_applied)
+                        {
+                            color = {};
+                            color.transfer = image::TransferFunction::sRGB;
+                        }
+                        auto linear = std::make_unique<image::Bitmap>(bitmap->width, bitmap->height, rgba16f);
+                        image::linearize(*linear, *bitmap, color);
+                        bitmap = std::move(linear);
                     }
                     bitmaps.push_back(std::move(bitmap));
                 }
@@ -304,6 +376,8 @@ namespace mango::webgpu
 
         wgpu::Device device;
         detail::JpegCompute compute;
+        detail::IccCompute icc;
+        std::unique_ptr<TextureCompressor> codec;
         detail::MipGenerator generator;
         TextureCapabilities capabilities;
         Handle next = 1;
@@ -419,12 +493,44 @@ namespace mango::webgpu
         texture.handle = m->next++;
         texture.info = { u32(header.width), u32(header.height),
             header.linear ? wgpu::TextureFormat::RGBA8Unorm : wgpu::TextureFormat::RGBA8UnormSrgb };
-        if (path != TextureDecodePath::Cpu &&
-            ((header.supercompression & image::SUPERCOMPRESS_BASISU_UASTC_HDR) ||
-             header.compression == image::TextureCompression::BC6H_UF16 ||
-             header.compression == image::TextureCompression::BC6H_SF16))
+        using image::ColorPrimaries;
+        using image::TransferFunction;
+        const auto& color = header.color;
+        const auto primaries = color.has_chromaticities
+            ? image::identifyPrimaries(color.white, color.red, color.green, color.blue) : color.primaries;
+        const bool wide = primaries != ColorPrimaries::BT709 &&
+                          (primaries != ColorPrimaries::Unspecified || color.has_chromaticities);
+        const bool highPrecision = !header.compression && !header.supercompression && header.format.bits > 32;
+        const bool hdr = color.transfer == TransferFunction::PQ || color.transfer == TransferFunction::HLG;
+        const bool floating = header.format.isFloat();
+        auto icc = job->decoder.icc();
+        job->result.icc_present = icc.size != 0;
+        // Match Vulkan's scene-linear BT.709 working space for wide gamut,
+        // high precision and explicit transfer curves. Gain-map JPEG has
+        // already applied its SDR base profile when delivering float pixels.
+        const bool gainMap = floating && memory.size >= 2 && memory.address[0] == 0xff && memory.address[1] == 0xd8;
+        if (icc.size && !gainMap && !hdr)
         {
-            if (u64(header.width) * header.height * 8 > SIZE_MAX)
+            using namespace image::detail;
+            auto table = std::make_unique<IccTable>();
+            const auto mode = buildIccTable(*table, icc);
+            if (mode == IccMode::Compute && !header.premultiplied && !highPrecision && !floating)
+                job->profile = std::move(table);
+            else if (mode == IccMode::Cpu || mode == IccMode::Compute)
+                job->cpuProfile = true;
+        }
+        const bool managed = job->profile || job->cpuProfile;
+        job->linearize = managed ? highPrecision || floating :
+            wide || color.gamma != 0 || (highPrecision && !floating) ||
+            (color.transfer != TransferFunction::Unspecified && color.transfer != TransferFunction::Linear &&
+             (color.transfer != TransferFunction::sRGB || floating));
+        if (managed)
+            texture.info.format = wgpu::TextureFormat::RGBA8UnormSrgb;
+        if (job->linearize || floating || (header.supercompression & image::SUPERCOMPRESS_BASISU_UASTC_HDR) ||
+            header.compression == image::TextureCompression::BC6H_UF16 ||
+            header.compression == image::TextureCompression::BC6H_SF16)
+        {
+            if (u64(header.width) * header.height * (job->linearize ? 16 : 8) > SIZE_MAX)
             {
                 texture.handle = 0;
                 texture.error = "Oversized HDR texture.";
@@ -447,13 +553,35 @@ namespace mango::webgpu
         job->mipmaps = mipmaps;
         if (mipmaps != TextureMipmapMode::None)
             texture.info.levels = textureLevelCount(texture.info.width, texture.info.height);
+        if (job->linearize || job->cpuProfile || (job->profile && (header.compression || header.supercompression)) ||
+            (floating && !header.compression && !header.supercompression))
+        {
+            if (path != TextureDecodePath::Cpu)
+                job->result.fallback = managed ? "ICC profile requires CPU pixels" : "scene-linear CPU conversion";
+            path = TextureDecodePath::Cpu;
+        }
         job->result.handle = texture.handle;
         job->result.info = texture.info;
-        if (path == TextureDecodePath::Blocks ||
+        if (path == TextureDecodePath::Blocks || path == TextureDecodePath::Decompress ||
             (path == TextureDecodePath::Compute && (header.compression || header.supercompression)))
         {
-            if (mipmaps == TextureMipmapMode::None)
+            if (path != TextureDecodePath::Decompress && mipmaps == TextureMipmapMode::None)
                 job->target = m->capabilities.select(header);
+            if (!job->target && path != TextureDecodePath::Blocks && !header.block_transform)
+            {
+                using TC = image::TextureCompression;
+                u32 compression = header.compression;
+                if (header.supercompression & image::SUPERCOMPRESS_BASISU_UASTC_HDR)
+                    compression = TC::BC6H_UF16;
+                else if (header.supercompression & (image::SUPERCOMPRESS_BASISU_ETC1S | image::SUPERCOMPRESS_BASISU_UASTC))
+                    compression = TC::BC7_UNORM;
+                if (compression && TextureCompressor::canDecodeBlocks(compression))
+                {
+                    job->decompress = true;
+                    job->srgbBlocks = !header.linear;
+                    job->target = { compression, wgpu::TextureFormat::RGBA16Float };
+                }
+            }
             if (job->target)
                 texture.info.format = job->target.format;
             else if (mipmaps != TextureMipmapMode::None)
@@ -546,7 +674,8 @@ namespace mango::webgpu
 #endif
                 if (job->scan)
                 {
-                    job->ticket = compute.submit(device, *job->scan, job->mipmaps, generator);
+                    job->ticket = compute.submit(device, *job->scan,
+                        job->profile ? TextureMipmapMode::None : job->mipmaps, generator, bool(job->profile));
                     if (scheduling == Scheduling::Automatic)
                     {
                         job->ticket->notify = [weak = weak_from_this()]
@@ -560,7 +689,23 @@ namespace mango::webgpu
                     jobs.push_back(std::move(job));
                     return;
                 }
-                if (!job->blocks.empty())
+                if (!job->blocks.empty() && job->decompress)
+                {
+                    if (!codec)
+                        codec = std::make_unique<TextureCompressor>(device);
+                    Timer timer;
+                    if (!job->expand(device, *codec, generator))
+                    {
+                        job->blocks.clear();
+                        job->savedBlocks.clear();
+                        job->target = {};
+                        result.fallback = "block compute unavailable";
+                        schedule(std::move(job));
+                        return;
+                    }
+                    result.upload_us = timer.us();
+                }
+                else if (!job->blocks.empty())
                     job->uploadBlocks(device);
                 else if (!job->bitmaps.empty())
                 {
@@ -572,6 +717,11 @@ namespace mango::webgpu
                     else
                         result.error = "Texture upload failed.";
                 }
+            }
+            if (result.status == TextureStatus::Ready && job->profile)
+            {
+                result.image = icc.apply(device, result.image, *job->profile, job->mipmaps, generator);
+                result.icc_compute = result.icc_applied = true;
             }
             job->callback(result);
             if (!job->cancelled)

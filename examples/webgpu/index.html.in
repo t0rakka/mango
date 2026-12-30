@@ -8,11 +8,15 @@
     canvas { display: block; width: 100vw; height: 100vh; }
     nav { position: fixed; top: .8rem; left: .8rem; display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; padding: .35rem .7rem; font-size: .86rem; background: #10192ad9; border-radius: .45rem; opacity: .8 }
     nav a { color: #b7eadf; text-decoration: none }
-    :fullscreen nav { display: none }
     output { position: fixed; top: 4em; left: 1em; right: 1em; overflow-wrap: anywhere; white-space: pre-line; }
     aside { position: fixed; bottom: 1rem; left: 1rem; right: 1rem; width: fit-content; padding: .6rem .9rem; background: #10192ae6; border-radius: .4rem; pointer-events: none; }
     .filters { position: fixed; top: .65rem; inset-inline: 6.5%; display: grid; grid-template-columns: repeat(3, 1fr); text-align: center; color: #b7eadf; font-size: clamp(.72rem, 2vw, 1rem); pointer-events: none; }
     nav.bottom { top: auto; bottom: .8rem; }
+    nav.right { left: auto; right: .8rem; }
+    nav.shortcuts { display: grid; grid-template-columns: auto auto; gap: .4rem .7rem; font-size: clamp(.65rem, 1.3vw, .9rem); }
+    nav.shortcuts a { grid-column: 1 / -1; margin-bottom: .25rem; }
+    nav kbd { color: #ffce82; font: 600 1em monospace; }
+    :fullscreen nav { display: none }
     nav button { color: #b7eadf; background: transparent; border: 1px solid #7998a8; border-radius: .3rem; cursor: pointer; padding: .2rem .45rem; }
     aside.report { top: 50%; left: 50%; transform: translate(-50%, -50%); bottom: auto; right: auto; width: min(38rem, 85%); max-height: 65vh; overflow: auto; pointer-events: auto; }
     .report small { white-space: pre-line; font: .9rem/1.6 monospace; }
@@ -35,24 +39,45 @@
             }
         }
     };
-    if ('@example@' === 'wgpuquads')
-        document.querySelector('nav').append('Sky Harbor · Arrows or drag to fly · Space to pause');
-    if ('@example@' === 'wgpuwobble')
-        document.querySelector('nav').append('1–3 Scenes · A Auto · Space Pause · F Fullscreen');
     const nav = document.querySelector('nav');
+    function keyLabel(key) {
+        const label = document.createElement('kbd');
+        label.textContent = key;
+        return label;
+    }
+
+    const shortcuts = {
+        wgpubasic: [['Drag', 'Rotate'], ['Space', 'Pause']],
+        wgpuquads: [['Arrows', 'Fly'], ['Drag', 'Fly'], ['Space', 'Pause']],
+        wgpuwobble: [['1–3', 'Scenes'], ['← →', 'Previous / next'], ['A', 'Auto'], ['Space', 'Pause'], ['F', 'Fullscreen']],
+        wgpuframebuffer: [['B', 'Filter'], ['Space', 'Pause'], ['F', 'Fullscreen']],
+        wgpufont: [['S', 'Scale'], ['F', 'Fullscreen']],
+        wgpumipmap: [['1', 'Cubes'], ['2', 'Zoom ×6'], ['3', 'Ground'], ['Space', 'Hold to slow down'], ['F', 'Fullscreen']]
+    }['@example@'];
+    if ('@example@' === 'wgpuquads') document.title = 'Mango · Sky Harbor';
+    if (shortcuts) {
+        nav.classList.add('shortcuts');
+        for (const [key, action] of shortcuts) {
+            const item = document.createElement('span');
+            item.textContent = action;
+            nav.append(keyLabel(key), item);
+        }
+    }
     if ('@example@' === 'wgpuframebuffer') {
         document.title = 'Mango · Palette cycling';
-        nav.className = 'bottom';
-        nav.append('B Toggle bilinear · Space Pause · F Fullscreen');
+        const trim = document.createElement('img');
+        trim.src = 'wheel.svg';
+        trim.alt = '256 sectors clockwise from the top. The strip below shows palette indices 0 to 255 from left to right.';
+        trim.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;pointer-events:none';
+        nav.before(trim);
     }
     if ('@example@' === 'wgpufont') {
-        nav.className = 'bottom';
-        nav.append('Vector fonts · S Scale · F Fullscreen');
+        document.title = 'Mango · Vector fonts';
+        nav.classList.add('bottom', 'right');
     }
     if ('@example@' === 'wgpumipmap') {
         document.title = 'Mango · Mipmap filtering';
-        nav.className = 'bottom';
-        nav.append('1 Cubes · 2 Zoom ×6 · 3 Ground · Hold Space to slow down · F Fullscreen');
+        nav.classList.add('bottom');
         const labels = document.createElement('div');
         labels.className = 'filters';
         for (const label of ['Base level', 'Trilinear', 'Anisotropic']) {
@@ -71,7 +96,7 @@
     if (mode) {
         nav.append('@page_title@');
         const panel = document.createElement('aside');
-        const report = mode === 'JpegCheck' || mode === 'BcCheck';
+        const report = mode === 'JpegCheck' || mode === 'BcCheck' || mode === 'CodecCheck';
         if (report) {
             panel.className = 'report';
             panel.append('@description@');
@@ -89,6 +114,7 @@
         const lines = [];
         Module.print = message => {
             console.log(message);
+            if (message.startsWith("HDR white level")) return;
             if (mode === 'Jpeg') {
                 const path = message.slice(0, 3);
                 if (path !== 'CPU' && path !== 'GPU') return;
@@ -117,7 +143,7 @@
         if (old.includes(topic)) redirect = '../wgpu' + topic + '/';
         for (const [digit, label] of [['1', 'CPU'], ['2', 'GPU']]) {
             const button = document.createElement('button');
-            button.textContent = digit + ' ' + label;
+            button.append(keyLabel(digit), ' ' + label);
             button.onclick = () => {
                 Module.canvas.focus();
                 Module.canvas.dispatchEvent(new KeyboardEvent('keydown', {code: 'Digit' + digit, key: digit}));

@@ -775,7 +775,20 @@ function (mango_link_libraries)
     elseif (LIBRARY_ZSTD)
         find_module(mango-image ZSTD ${INTERFACE} REQUIRED libzstd zstd zstd::libzstd 0)
     endif ()
-    if (LIBRARY_LCMS2)
+    if (LIBRARY_LCMS2 AND EMSCRIPTEN AND BUILD_WEBGPU)
+        include(FetchContent)
+        FetchContent_Declare(mango_lcms
+            URL https://codeload.github.com/mm2/Little-CMS/tar.gz/refs/tags/lcms2.17
+            URL_HASH SHA256=6e6f6411db50e85ae8ff7777f01b2da0614aac13b7b9fcbea66dc56a1bc71418
+            SOURCE_SUBDIR src)
+        FetchContent_MakeAvailable(mango_lcms)
+        file(GLOB lcms_sources "${mango_lcms_SOURCE_DIR}/src/*.c")
+        add_library(mango-lcms STATIC ${lcms_sources})
+        target_include_directories(mango-lcms PUBLIC "${mango_lcms_SOURCE_DIR}/include")
+        target_compile_definitions(mango-lcms PRIVATE CMS_NO_REGISTER_KEYWORD)
+        set(LCMS2_MODULE_VERSION 2.17)
+        apply_cmake_target(mango-image PRIVATE LCMS2 lcms2 mango-lcms "FetchContent")
+    elseif (LIBRARY_LCMS2)
         find_module(mango-image LCMS2 PRIVATE REQUIRED lcms2 lcms2 lcms2::lcms2 0)
     endif ()
 

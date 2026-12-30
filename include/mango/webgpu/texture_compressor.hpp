@@ -33,6 +33,14 @@ namespace mango::webgpu
         BlockTarget select(const image::ImageHeader& header) const;
     };
 
+    // Row pitch is in bytes. Raw block buffers do not require hardware sampling support.
+    struct BlockBuffer
+    {
+        wgpu::Buffer buffer;
+        u32 compression = 0;
+        u32 width = 0, height = 0, pitch = 0;
+    };
+
     // Encode every supplied mip level on the GPU. The returned texture is ready for later
     // submissions on the same queue. Null indicates unsupported input.
     class TextureCompressor : private NonCopyable
@@ -42,9 +50,20 @@ namespace mango::webgpu
         wgpu::ShaderModule m_shader;
         std::map<u32, wgpu::ComputePipeline> m_pipelines;
         wgpu::Buffer m_scratch;
+        std::map<u32, wgpu::ComputePipeline> m_decoders;
+        void dispatch(const wgpu::CommandEncoder& encoder, const wgpu::Texture& source, u32 level,
+                      const BlockBuffer& dst, const wgpu::PassTimestampWrites* timestamps = nullptr);
 
     public:
         explicit TextureCompressor(const wgpu::Device& device);
+        // Raw encode operates on one level. Decompression produces linear RGBA16Float.
+        static bool canEncodeBlocks(u32 compression);
+        static bool canDecodeBlocks(u32 compression);
+        BlockBuffer encodeBlocks(const wgpu::Texture& source, u32 compression, u32 level = 0,
+                                 const wgpu::PassTimestampWrites* timestamps = nullptr);
+        wgpu::Texture decompress(const BlockBuffer& source);
+        bool decodeBlocks(const wgpu::CommandEncoder& encoder, const BlockBuffer& source,
+                          const wgpu::Texture& dst, u32 level, bool srgb = false);
         wgpu::Texture compress(const wgpu::Texture& source, u32 compression = image::TextureCompression::NONE);
     };
 }

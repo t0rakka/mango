@@ -193,7 +193,7 @@ namespace mango::webgpu::detail
     }
 
     std::shared_ptr<JpegTicket> JpegCompute::submit(const wgpu::Device& device, const JpegScan& scan,
-                                                    TextureMipmapMode mipmaps, MipGenerator& generator)
+                                                    TextureMipmapMode mipmaps, MipGenerator& generator, bool profile)
     {
         using namespace wgpu;
         auto ticket = std::make_shared<JpegTicket>();
@@ -296,7 +296,7 @@ namespace mango::webgpu::detail
         pass.End();
 
         // The sampled texture keeps the same default sRGB view as a CPU upload.
-        texture.format = TextureFormat::RGBA8UnormSrgb;
+        texture.format = profile ? TextureFormat::RGBA8Unorm : TextureFormat::RGBA8UnormSrgb;
         texture.usage = TextureUsage::TextureBinding | TextureUsage::CopyDst | TextureUsage::CopySrc;
         if (mipmaps != TextureMipmapMode::None)
         {

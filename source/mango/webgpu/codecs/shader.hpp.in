@@ -1,0 +1,5 @@
+#pragma once
+namespace mango::webgpu::detail
+{
+    inline constexpr char @codec@[] = R"wgsl(@CODEC_SOURCE@)wgsl";
+}

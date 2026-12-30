@@ -60,46 +60,60 @@ namespace mango::audio
             std::array<Frame, capacity> pcm;
             std::atomic<u32> head {0}, tail {0};
             std::atomic<bool> finished {false}, cancelled {false};
-            std::jthread worker; // joins before the ring is destroyed
+            std::shared_ptr<const u8> data;
+            size_t size;
+            bool loop, any = false;
+            std::unique_ptr<Decoder> decoder;
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
+            std::jthread worker; // joins before the decoder and ring are destroyed
+#endif
 
-            Stream(std::shared_ptr<const u8> data, size_t size, bool loop)
+            Stream(std::shared_ptr<const u8> bytes, size_t length, bool repeat)
+                : data(std::move(bytes)), size(length), loop(repeat)
+                , decoder(std::make_unique<Decoder>(ConstMemory(data.get(), size)))
             {
-                // Validate before publishing. The mapping is retained by the worker.
-                auto first = std::make_unique<Decoder>(ConstMemory(data.get(), size));
-                worker = std::jthread([this, data, size, loop, decoder = std::move(first)](std::stop_token stop) mutable
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
+                worker = std::jthread([this](std::stop_token stop)
                 {
-                    try
+                    while (!stop.stop_requested() && !cancelled.load(std::memory_order_relaxed) && !finished)
                     {
-                        bool any = false;
-                        while (!stop.stop_requested() && !cancelled.load(std::memory_order_relaxed))
+                        if (!refill())
+                            std::this_thread::sleep_for(std::chrono::milliseconds(3));
+                    }
+                });
+#endif
+            }
+
+            bool refill() noexcept
+            {
+                const u32 write = head.load(std::memory_order_relaxed);
+                const u32 free = capacity - (write - tail.load(std::memory_order_acquire));
+                if (!free)
+                    return false;
+                const u32 pos = write % capacity;
+                try
+                {
+                    for (;;)
+                    {
+                        const size_t n = decoder->read({pcm.data() + pos, std::min({free, capacity - pos, 2048u})});
+                        if (n)
                         {
-                            const u32 write = head.load(std::memory_order_relaxed);
-                            const u32 free = capacity - (write - tail.load(std::memory_order_acquire));
-                            if (!free)
-                            {
-                                std::this_thread::sleep_for(std::chrono::milliseconds(3));
-                                continue;
-                            }
-                            const u32 pos = write % capacity;
-                            const size_t n = decoder->read({pcm.data() + pos, std::min({free, capacity - pos, 2048u})});
-                            if (!n)
-                            {
-                                if (!loop || !any)
-                                    break;
-                                decoder = std::make_unique<Decoder>(ConstMemory(data.get(), size));
-                                any = false;
-                                continue;
-                            }
                             any = true;
                             head.store(write + u32(n), std::memory_order_release);
+                            return true;
                         }
+                        if (!loop || !any)
+                            break;
+                        decoder = std::make_unique<Decoder>(ConstMemory(data.get(), size));
+                        any = false;
                     }
-                    catch (const std::exception&)
-                    {
-                        // Drain the already decoded frames on a failed loop restart.
-                    }
-                    finished.store(true, std::memory_order_release);
-                });
+                }
+                catch (const std::exception&)
+                {
+                    // Drain already decoded frames on a failed loop restart.
+                }
+                finished.store(true, std::memory_order_release);
+                return true;
             }
         };
     }
@@ -189,6 +203,17 @@ namespace mango::audio
             if (generate)
                 generate(context, {generated, out.size()});
 
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+            // The browser main thread supplies the worklet. Decode only enough
+            // for this mix span, including the interpolation lookahead.
+            if (stream)
+            {
+                const u32 need = u32(position + out.size() * pitch) + 2;
+                while (!stream->finished && stream->head - stream->tail < need && stream->refill())
+                {
+                }
+            }
+#endif
             const bool final = stream && stream->finished.load(std::memory_order_acquire);
             const u32 read = stream ? stream->tail.load(std::memory_order_relaxed) : 0;
             const size_t count = stream ? stream->head.load(std::memory_order_acquire) - read :

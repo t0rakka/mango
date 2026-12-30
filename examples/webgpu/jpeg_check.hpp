@@ -4,6 +4,10 @@
 */
 #pragma once
 
+#ifdef MANGO_CHECK_ICC
+#include <lcms2.h>
+#include <mango/image/color.hpp>
+#endif
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -151,7 +155,69 @@ namespace jpeg_check
                 add(decoder, mode == image::SubSampling::MCU_16x8 ? "restart 4:2:2" :
                              mode == image::SubSampling::MCU_8x16 ? "restart 4:4:0" : "restart 4:2:0", bytes);
             }
+#ifdef MANGO_CHECK_ICC
+            testProfile(decoder, false);
+            testProfile(decoder, true);
+#endif
             finish(true);
         }
+
+#ifdef MANGO_CHECK_ICC
+        void testProfile(TextureDecoder& decoder, bool gray)
+        {
+            // Linear sRGB mid-gray should become roughly 137 after the transfer curve.
+            cmsCIExyY white { .3127, .329, 1 };
+            cmsCIExyYTRIPLE primaries { { .64, .33, 1 }, { .30, .60, 1 }, { .15, .06, 1 } };
+            auto curve = cmsBuildGamma(nullptr, 1);
+            cmsToneCurve* curves[] = { curve, curve, curve };
+            auto profile = gray ? cmsCreateGrayProfile(&white, curve) : cmsCreateRGBProfile(&white, &primaries, curves);
+            cmsFreeToneCurve(curve);
+            if (!profile)
+            {
+                ++failures;
+                return;
+            }
+            cmsUInt32Number size = 0;
+            cmsSaveProfileToMem(profile, nullptr, &size);
+            Buffer icc(size);
+            cmsSaveProfileToMem(profile, icc.data(), &size);
+            cmsCloseProfile(profile);
+            image::Bitmap test(353, 273, gray ? image::LuminanceFormat(8, image::Format::UNORM, 8, 0)
+                                              : image::Format(24, image::Format::UNORM, image::Format::RGB, 8,8,8));
+            for (int y = 0; y < test.height; ++y)
+                std::fill_n(test.address(0, y), test.width * test.format.bytes(), 64);
+            MemoryStream bytes;
+            image::ImageEncodeOptions opts;
+            opts.multithread = false;
+            opts.icc = icc;
+            if (test.save(bytes, ".jpg", opts))
+            {
+                auto reference = std::make_shared<image::Bitmap>(bytes, ".jpg",
+                    image::Format(32, image::Format::UNORM, image::Format::RGBA, 8,8,8,8));
+                if (!image::transformToSRGB(*reference, icc) || std::abs(int(reference->image[0])-137) > 1)
+                    ++failures;
+                for (auto path : { TextureDecodePath::Cpu, TextureDecodePath::Compute })
+                {
+                    if (gray && path == TextureDecodePath::Cpu)
+                        continue;
+                    ++pending;
+                    auto request = decoder.decode(bytes, ".jpg",
+                        [self = shared_from_this(), reference, path, gray](const TextureResult& r)
+                    {
+                        if (r.status != TextureStatus::Ready || !r.icc_applied || r.icc_compute == gray ||
+                            r.path != (gray ? TextureDecodePath::Cpu : path) || r.image.GetMipLevelCount() != textureLevelCount(353, 273))
+                            self->finish(false);
+                        else
+                            self->compare(gray ? "Gray ICC fallback" : path == TextureDecodePath::Cpu ? "CPU JPEG + ICC" : "GPU JPEG + ICC",
+                                          r.image, reference);
+                    }, path, TextureMipmapMode::Clamp);
+                    if (!request)
+                        finish(false);
+                }
+            }
+            else
+                ++failures;
+        }
+#endif
     };
 }

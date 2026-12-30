@@ -135,6 +135,15 @@ namespace mango::webgpu
             return;
         }
         window->m_config.format = caps.formats[0];
+        if (window->preferHDR() &&
+            std::find(caps.formats, caps.formats + caps.formatCount, wgpu::TextureFormat::RGBA16Float) != caps.formats + caps.formatCount &&
+            EM_ASM_INT({
+            return window.matchMedia('(dynamic-range: high)').matches &&
+                   typeof GPUCanvasContext.prototype.getConfiguration === 'function';
+        }))
+        {
+            window->m_config.format = wgpu::TextureFormat::RGBA16Float;
+        }
         window->m_config.alphaMode = wgpu::CompositeAlphaMode::Opaque;
 
         wgpu::DeviceDescriptor desc;
@@ -222,7 +231,15 @@ namespace mango::webgpu
         {
             m_config.width = w;
             m_config.height = h;
+            wgpu::SurfaceColorManagement color;
+            if (isHDR())
+            {
+                color.colorSpace = wgpu::PredefinedColorSpace::SRGB;
+                color.toneMappingMode = wgpu::ToneMappingMode::Extended;
+                m_config.nextInChain = &color;
+            }
             m_surface.Configure(&m_config);
+            m_config.nextInChain = nullptr;
             onResize(w, h);
         }
 
