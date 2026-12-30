@@ -1233,12 +1233,18 @@ endif ()
 if (IMAGE_FORMAT_KTX2)
     set(EXTERNAL_BASISU
         ${EXTERNAL_SOURCE_DIR}/basisu/transcoder/basisu.h
+        ${EXTERNAL_SOURCE_DIR}/basisu/transcoder/basisu_astc_hdr_4x4_rt_enc.h
         ${EXTERNAL_SOURCE_DIR}/basisu/transcoder/basisu_astc_hdr_core.h
         ${EXTERNAL_SOURCE_DIR}/basisu/transcoder/basisu_astc_helpers.h
         ${EXTERNAL_SOURCE_DIR}/basisu/transcoder/basisu_containers.h
         ${EXTERNAL_SOURCE_DIR}/basisu/transcoder/basisu_containers_impl.h
         ${EXTERNAL_SOURCE_DIR}/basisu/transcoder/basisu_file_headers.h
         ${EXTERNAL_SOURCE_DIR}/basisu/transcoder/basisu_idct.h
+        ${EXTERNAL_SOURCE_DIR}/basisu/transcoder/basisu_idct_neon.h
+        ${EXTERNAL_SOURCE_DIR}/basisu/transcoder/basisu_idct_scalar.h
+        ${EXTERNAL_SOURCE_DIR}/basisu/transcoder/basisu_idct_simd_tables.h
+        ${EXTERNAL_SOURCE_DIR}/basisu/transcoder/basisu_idct_sse41.h
+        ${EXTERNAL_SOURCE_DIR}/basisu/transcoder/basisu_job_pool.h
         ${EXTERNAL_SOURCE_DIR}/basisu/transcoder/basisu_transcoder.h
         ${EXTERNAL_SOURCE_DIR}/basisu/transcoder/basisu_transcoder_internal.h
         ${EXTERNAL_SOURCE_DIR}/basisu/transcoder/basisu_transcoder_uastc.h

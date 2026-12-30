@@ -126,7 +126,7 @@ async function measure(path, warmup) {
     try {
         const start = performance.now();
         result = await path.run();
-        await device.queue.onSubmittedWorkDone();
+        await decoder.waitForQueue();
         elapsed = performance.now()-start;
     } catch (error) {
         path.error = error.message;
@@ -177,7 +177,7 @@ async function run(file) {
             $('size').textContent = (bytes.length/1024).toFixed(1)+' KiB';
         }
         const rounds = Number($('count').value);
-        await device.queue.onSubmittedWorkDone();
+        await decoder.waitForQueue();
         for (let i = 0; i <= rounds; ++i) {
             status(i ? 'Round '+i+' of '+rounds : 'Warming up all four paths…');
             for (let j = 0; j < paths.length; ++j)
@@ -187,7 +187,7 @@ async function run(file) {
                 const first = paths.find(p=>p.texture);
                 if (!first) throw new Error('No path could decode this file.');
                 preview(first);
-                await device.queue.onSubmittedWorkDone();
+                await decoder.waitForQueue();
             }
         }
         const working = paths.filter(p=>p.times.length);
@@ -204,6 +204,7 @@ async function run(file) {
         }
         report = {
             browser:navigator.userAgent, adapter:$('device').textContent, bytes:bytes.length,
+            firefoxPolling:decoder.firefoxPolling,
             metric:'Milliseconds from in-memory input to WebGPU queue completion',
             results:paths.map(p=>({name:p.name, first:p.first, times:p.times,
                 median:p.times.length ? median(p.times) : null, gpuPass:p.gpu, error:p.error,
@@ -261,6 +262,7 @@ try {
     const adapter = [info?.vendor,info?.architecture,info?.description].filter(Boolean).join(' · ');
     $('device').textContent = (adapter || 'WebGPU device') + ' · ' +
         (decoder.threaded ? 'Wasm threads' : 'Wasm single-threaded');
+    if (decoder.firefoxPolling) $('device').textContent += ' · Firefox queue polling workaround active';
     device.lost.then(() => { lock(true); status('Device lost. Reload to reconnect.',true); });
     preview = createPreview();
     await run(null);

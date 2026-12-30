@@ -11,6 +11,7 @@
 #include <mango/image/compression.hpp>
 
 #include <map>
+#include <mutex>
 #include <cstring>
 #include "../../external/basisu/transcoder/basisu_transcoder.h"
 
@@ -978,16 +979,10 @@ namespace
     };
 
     static
-    std::mutex g_basis_mutex;
-
-    static
     void initialize_basisu_only_once()
     {
-        // This should only be called once but it does have initialization
-        // flag internally so we just want to make sure there are no concurrent
-        // callers entering the initialization while it may be running.
-        std::lock_guard guard(g_basis_mutex);
-        basist::basisu_transcoder_init();
+        static std::once_flag once;
+        std::call_once(once, [] { basist::basisu_transcoder_init(true); });
     }
 
     // All OSS basisu GPU block transcode targets (see transcoder_texture_format).
