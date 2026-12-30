@@ -1,0 +1,189 @@
+/*
+    MANGO Multimedia Development Platform
+    Copyright (C) 2012-2026 Twilight Finland 3D Oy Ltd. All rights reserved.
+*/
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <memory>
+#include <mango/core/half.hpp>
+#include <cstdio>
+#include <mango/image/surface.hpp>
+#include <mango/webgpu/texture_compressor.hpp>
+#include <mango/webgpu/texture_decoder.hpp>
+#include <mango/webgpu/webgpu.hpp>
+
+namespace bc_check
+{
+    using namespace mango;
+    using namespace mango::webgpu;
+    using TC = image::TextureCompression;
+    using TF = wgpu::TextureFormat;
+
+    inline bool selection()
+    {
+        TextureCapabilities caps;
+        image::ImageHeader h;
+        h.width = 12;
+        h.height = 8;
+        h.supercompression = image::SUPERCOMPRESS_BASISU_UASTC | image::SUPERCOMPRESS_BC7_UNORM |
+            image::SUPERCOMPRESS_ASTC_RGBA_4x4 | image::SUPERCOMPRESS_ETC2_RGBA;
+        if (caps.select(h) || caps.canEncode(TC::BC7_UNORM))
+            return false;
+        caps.etc2 = true;
+        if (caps.select(h).format != TF::ETC2RGBA8UnormSrgb)
+            return false;
+        caps.astc = true;
+        if (caps.select(h).format != TF::ASTC4x4UnormSrgb)
+            return false;
+        caps.bc = true;
+        if (caps.select(h).format != TF::BC7RGBAUnormSrgb || caps.canEncode(TC::BC6H_SF16))
+            return false;
+        h.supercompression = 0;
+        h.compression = TC::BC5_SNORM;
+        if (caps.select(h).format != TF::BC5RGSnorm || caps.canEncode(h.compression))
+            return false;
+        h.compression = TC::NONE;
+        h.linear = true;
+        h.supercompression = image::SUPERCOMPRESS_BASISU_UASTC_HDR | image::SUPERCOMPRESS_BC6H_UF16;
+        if (caps.select(h).format != TF::BC6HRGBUfloat)
+            return false;
+        h.width = 11;
+        if (caps.select(h))
+            return false;
+        h.width = 12;
+        h.block_transform = true;
+        return !caps.select(h);
+    }
+
+    // Sample the compressed results through WebGPU's own decoder. A 12x8
+    // image exercises two padded rows and a partially occupied workgroup.
+    inline void run(const wgpu::Device& device, TextureCompressor& compressor)
+    {
+        using namespace wgpu;
+        if (!selection())
+        {
+            std::puts("BC target selection failed");
+            return;
+        }
+        if (!TextureCapabilities(device).bc)
+        {
+            std::puts("BC target selection passed, BC sampling unavailable");
+            return;
+        }
+
+        static constexpr u32 formats[] = {
+            TC::BC1_UNORM, TC::BC1_UNORM_SRGB, TC::BC1_UNORM_ALPHA, TC::BC1_UNORM_ALPHA_SRGB,
+            TC::BC2_UNORM, TC::BC2_UNORM_SRGB, TC::BC3_UNORM, TC::BC3_UNORM_SRGB,
+            TC::BC4_UNORM, TC::BC5_UNORM, TC::BC6H_UF16, TC::BC7_UNORM, TC::BC7_UNORM_SRGB
+        };
+        static constexpr size_t stride = 12*8*4*sizeof(float);
+        static constexpr size_t bytes = std::size(formats)*stride;
+        auto read = createBuffer(device, BufferUsage::CopyDst | BufferUsage::MapRead, bytes);
+        auto out = createBuffer(device, BufferUsage::Storage | BufferUsage::CopySrc, stride);
+        ComputePipelineDescriptor desc;
+        desc.compute.module = createShader(device, R"(
+            @group(0) @binding(0) var tex: texture_2d<f32>;
+            @group(0) @binding(1) var<storage, read_write> samples: array<vec4f>;
+            @compute @workgroup_size(12,8)
+            fn check(@builtin(local_invocation_id) id: vec3u) {
+                samples[id.y*12u+id.x] = textureLoad(tex,id.xy,0);
+            }
+        )");
+        desc.compute.entryPoint = "check";
+        auto pipeline = device.CreateComputePipeline(&desc);
+        auto reference = std::make_shared<image::Bitmap>(12,8,
+            image::Format(32, image::Format::UNORM, image::Format::RGBA, 8,8,8,8));
+        for (u32 y = 0; y < 8; ++y)
+        {
+            for (u32 x = 0; x < 12; ++x)
+            {
+                auto p = reference->address(x,y);
+                p[0] = (x+y)%2 ? 255 : 0;
+                p[1] = 255-p[0];
+                p[2] = (x/4+y/4)*80;
+                p[3] = p[0];
+            }
+        }
+        auto input = createTexture(device, *reference);
+        image::Bitmap hdr(12, 8, image::Format(64, image::Format::FLOAT16, image::Format::RGBA, 16,16,16,16));
+        for (int i = 0; i < 96; ++i)
+        {
+            auto src = reference->address(i%12, i/12);
+            auto dst = reinterpret_cast<float16*>(hdr.address(i%12, i/12));
+            for (int c = 0; c < 3; ++c)
+                dst[c] = src[c] * (4.0f / 255.0f);
+            dst[3] = 1.0f;
+        }
+        auto hdrInput = createTexture(device, hdr, TF::RGBA16Float);
+        for (size_t n = 0; n < std::size(formats); ++n)
+        {
+            auto texture = compressor.compress(formats[n] == TC::BC6H_UF16 ? hdrInput : input, formats[n]);
+            if (!texture || texture.GetFormat() != TextureCapabilities(device).blockFormat(formats[n]))
+            {
+                std::printf("BC output format failed at %zu\n", n);
+                return;
+            }
+            BindGroupEntry bindings[2];
+            bindings[0].binding = 0;
+            bindings[0].textureView = texture.CreateView();
+            bindings[1].binding = 1;
+            bindings[1].buffer = out;
+            BindGroupDescriptor group;
+            group.layout = pipeline.GetBindGroupLayout(0);
+            group.entryCount = 2;
+            group.entries = bindings;
+            auto encoder = device.CreateCommandEncoder();
+            auto pass = encoder.BeginComputePass();
+            pass.SetPipeline(pipeline);
+            pass.SetBindGroup(0,device.CreateBindGroup(&group));
+            pass.DispatchWorkgroups(1);
+            pass.End();
+            encoder.CopyBufferToBuffer(out,0,read,n*stride,stride);
+            auto commands = encoder.Finish();
+            device.GetQueue().Submit(1,&commands);
+        }
+        read.MapAsync(MapMode::Read,0,bytes,CallbackMode::AllowSpontaneous,
+            [read, reference](MapAsyncStatus status, StringView)
+            {
+                if (status != MapAsyncStatus::Success)
+                {
+                    std::puts("BC readback failed");
+                    return;
+                }
+                auto src = static_cast<const float*>(read.GetConstMappedRange(0,bytes));
+                unsigned failures = 0;
+                for (u32 fmt : formats)
+                {
+                    float peak = 0;
+                    const bool punch = fmt == TC::BC1_UNORM_ALPHA || fmt == TC::BC1_UNORM_ALPHA_SRGB;
+                    const bool opaque = fmt == TC::BC1_UNORM || fmt == TC::BC1_UNORM_SRGB ||
+                        fmt == TC::BC4_UNORM || fmt == TC::BC5_UNORM || fmt == TC::BC6H_UF16;
+                    for (int i = 0; i < 96; ++i)
+                    {
+                        auto p = reference->address(i%12,i/12);
+                        for (int c = 0; c < 4; ++c)
+                        {
+                            float expected = p[c]/255.0f;
+                            if ((punch && !p[3]) || (fmt == TC::BC4_UNORM && c > 0) || (fmt == TC::BC5_UNORM && c > 1))
+                                expected = 0;
+                            if (opaque && c == 3)
+                                expected = 1;
+                            float v = *src++;
+                            if (fmt == TC::BC6H_UF16 && c < 3)
+                                v *= 0.25f;
+                            peak = std::isfinite(v) ? std::max(peak, std::abs(v-expected)) : 1;
+                        }
+                    }
+                    if (peak > 0.045f)
+                    {
+                        std::printf("BC format %x peak error %.4f\n",fmt,peak);
+                        ++failures;
+                    }
+                }
+                read.Unmap();
+                std::printf("BC checks: %u failed out of %zu\n",failures,std::size(formats));
+            });
+    }
+}

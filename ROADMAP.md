@@ -83,6 +83,17 @@ remaining cost of texture copies and browser readback separately. Evaluate
 pipeline prewarming and fewer Huffman synchronization passes against a
 larger set of game assets and adapters.
 
+### Compressed textures
+
+[TextureCapabilities](include/mango/webgpu/texture_compressor.hpp) separates
+device sampling, Basis transcode targets and available WGSL encoders.
+[wgpuimage](examples/webgpu/wgpuimage.cpp) tests KTX2, JPEG to BC7 and
+hardware sampling of [BC encoder](source/mango/webgpu/bc_encode.wgsl)
+outputs. See the [setup guide](docs/installation/setup-emscripten.md#block-compression-and-ktx2).
+Further work includes measuring encoding quality and GPU time, testing
+ETC2 and ASTC hardware, adding compressed mip chains and porting additional
+Vulkan compute codecs and ICC conversion.
+
 ### Next milestone — textured quads
 
 **Start here after the Arch smoke test.** Add a small standalone example in

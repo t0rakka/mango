@@ -73,7 +73,9 @@ chromium --enable-features=Vulkan http://127.0.0.1:8000/
   white. This exercises padded rows, a flipped BGR patch and a destination
   offset. Rapidly switching images cancels the previous request.
   Press **5** for JPEG checks. Look for `JPEG checks: 0 failed` on screen
-  and individual results in the browser console.
+  and individual results in the browser console. Keys **6–8** load KTX2
+  assets, **9** checks BC encoding and **0** compresses the decoded JPEG
+  into a BC7 texture. The panel lists the enabled texture families.
 * [jpeg_benchmark](http://127.0.0.1:8000/jpeg_benchmark/) runs the CPU codecs
   in a Web Worker without requiring a GPU. It embeds `conquer.jpg` and runs
   `--nomt --count 10` by default. Mango reports ten decode and encode times, their mean
@@ -181,7 +183,8 @@ Include `<mango/webgpu/texture_decoder.hpp>` and link `mango::webgpu`.
 Use `createTexture(device, surface)` for existing pixels. Use
 `uploadTexture(queue, texture, surface, x, y)` to update a rectangle. Both
 accept Mango surfaces, including cropped views and flipped rows. Uploads
-target the base level of an RGBA8 UNORM or sRGB texture with CopyDst usage.
+target the base level of an RGBA8 UNORM, RGBA8 sRGB or RGBA16Float texture
+with CopyDst usage.
 
 For encoded bytes, keep a `webgpu::TextureDecoder` on the device owner
 thread. Pass `decode()` a memory range, filename and callback. It copies
@@ -260,3 +263,48 @@ intermediate texture for reuse. Every result owns a separate sRGB texture.
 Key **5** separately reads back full textures and checks each channel against
 the scalar CPU decoder with a tolerance of two levels for color rounding.
 It also verifies fallback for progressive and partial-row restart images.
+
+### Block compression and KTX2
+
+Both WebGPU presets build the bundled Basis Universal transcoder. Configure
+with `-DIMAGE_FORMAT_KTX2=OFF` to omit it and its example assets.
+`WebGPUWindow` requests each optional compression family reported by the
+adapter. For a device created elsewhere, query the features enabled when
+the device was created. See the [WebGPU BC feature](https://www.w3.org/TR/webgpu/#texture-compression-bc).
+
+```cpp
+using TC = mango::image::TextureCompression;
+mango::webgpu::TextureCapabilities caps(device);
+auto sampled = caps.blockFormat(TC::BC7_UNORM_SRGB);
+bool encodable = caps.canEncode(TC::BC7_UNORM_SRGB);
+auto target = caps.select(header);
+```
+
+* `blockFormat()` returns the WebGPU sampling format or `Undefined`.
+  BC includes signed BC4, BC5 and BC6H sampling. ETC2 includes EAC.
+  ASTC covers the 2D LDR footprints.
+* `basisTargets()` returns a mask of device-compatible Basis targets.
+  `select()` checks the image header and prefers BC7, ASTC 4×4, then ETC2
+  RGBA for standard LDR Basis files. HDR Basis uses unsigned BC6H. The
+  transcode ID and the sampled sRGB or linear format are separate.
+* `TextureDecodePath::Blocks` requests native upload of the base level.
+  `Compute` also tries this path for compressed images. The CPU extracts
+  existing blocks or transcodes Basis into the chosen format. WebGPU
+  receives the blocks directly. Unavailable formats, unaligned extents
+  and required block transforms fall back to CPU pixels. HDR Basis and
+  BC6H use RGBA16Float for that fallback. The example uses an SDR canvas
+  and does not tone map HDR highlights.
+* `TextureCompressor::compress(texture)` encodes an existing sampled RGBA8
+  texture to BC7 on the GPU, preserving the sRGB or linear format. Pass
+  an explicit second argument for another format. The fast WGSL encoders
+  cover BC1 (opaque or punch-through), BC2, BC3, unsigned BC4 and BC5,
+  unsigned BC6H mode 11 and BC7 mode 6. Use RGBA16Float input and explicit
+  `TC::BC6H_UF16` for nonnegative HDR without alpha. The encoder returns
+  a null texture for unsupported requests, including base dimensions
+  that are not multiples of four. Keep the original in that case.
+
+In `wgpuimage`, **6** loads ETC1S, **7** loads Zstd UASTC and **8** loads
+HDR UASTC. **9** exercises the selection rules and samples all 13 BC encoder
+variants when available. **0** runs JPEG decode followed by GPU BC7 encoding.
+Its READY time ends at encode submission, when subsequent draws on that
+queue can sample the output. It does not measure BC7 GPU execution time.

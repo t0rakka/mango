@@ -8,6 +8,7 @@
     canvas { display: block; width: 100vw; height: 100vh; }
     output { position: fixed; top: 1em; left: 1em; right: 1em; overflow-wrap: anywhere; white-space: pre-line; }
     aside { position: fixed; bottom: 1rem; left: 1rem; right: 1rem; width: fit-content; padding: .6rem .9rem; background: #10192ae6; border-radius: .4rem; pointer-events: none; }
+    .caps { margin-top: .3rem; font-size: .83em; color: #bccce0; }
     small { display: block; margin-top: .3rem; color: #b7eadf; font-variant-numeric: tabular-nums; }
 </style>
 <canvas id="canvas" tabindex="0" autofocus width="1280" height="720"></canvas>
@@ -28,13 +29,20 @@
     };
     if ('@example@' === 'wgpuimage') {
         const panel = document.createElement('aside');
-        panel.textContent = '1  CPU JPEG   ·   2  GPU JPEG   ·   3  PNG   ·   4  Upload check   ·   5  Verify';
+        panel.textContent = '1  CPU JPEG   ·   2  GPU JPEG   ·   3  PNG   ·   4  Upload check   ·   5  Verify JPEG';
+        const blocks = document.createElement('div');
+        blocks.textContent = '@block_keys@9  Verify BC   ·   0  JPEG to BC7';
+        const caps = document.createElement('div');
+        caps.className = 'caps';
         const stats = document.createElement('small');
-        panel.append(stats);
+        panel.append(blocks, caps, stats);
         document.body.append(panel);
         Module.print = message => {
             console.log(message);
-            stats.textContent = message;
+            if (message.startsWith('WebGPU texture sampling'))
+                caps.textContent = message;
+            else
+                stats.textContent = message;
         };
     }
     window.addEventListener('error', event => { error.textContent = event.message; });

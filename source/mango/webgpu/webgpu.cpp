@@ -104,12 +104,16 @@ namespace mango::webgpu
         window->m_config.alphaMode = wgpu::CompositeAlphaMode::Opaque;
 
         wgpu::DeviceDescriptor desc;
-        const auto timestamp = wgpu::FeatureName::TimestampQuery;
-        if (adapter.HasFeature(timestamp))
+        using Feature = wgpu::FeatureName;
+        const Feature optional[] = { Feature::TimestampQuery, Feature::TextureCompressionBC,
+                                     Feature::TextureCompressionETC2, Feature::TextureCompressionASTC };
+        Feature enabled[std::size(optional)];
+        for (auto feature : optional)
         {
-            desc.requiredFeatureCount = 1;
-            desc.requiredFeatures = &timestamp;
+            if (adapter.HasFeature(feature))
+                enabled[desc.requiredFeatureCount++] = feature;
         }
+        desc.requiredFeatures = enabled;
         desc.SetDeviceLostCallback(wgpu::CallbackMode::AllowSpontaneous,
             [weak = std::weak_ptr(window)](const wgpu::Device&, wgpu::DeviceLostReason reason, wgpu::StringView message)
             {

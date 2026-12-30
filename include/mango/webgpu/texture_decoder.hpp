@@ -17,7 +17,7 @@ namespace mango::image
 
 namespace mango::webgpu
 {
-    // Base level, 2D RGBA8Unorm or RGBA8UnormSrgb. The source can be released
+    // Base level, 2D RGBA8Unorm, RGBA8UnormSrgb or RGBA16Float. The source can be released
     // on return. Use a Surface subrectangle to select part of a larger image.
     bool uploadTexture(const wgpu::Queue& queue, const wgpu::Texture& texture,
                        const image::Surface& source, u32 x = 0, u32 y = 0);
@@ -26,8 +26,9 @@ namespace mango::webgpu
 
     enum class TextureStatus { Ready, Failed, Cancelled };
 
-    // Compute requests fall back to the CPU when unsupported or unverified.
-    enum class TextureDecodePath { Cpu, Compute };
+    // Compute tries JPEG compute or native block upload. Blocks requests
+    // only the latter. Both fall back to CPU pixels for unsupported inputs.
+    enum class TextureDecodePath { Cpu, Compute, Blocks };
 
     struct TextureInfo
     {
@@ -45,7 +46,8 @@ namespace mango::webgpu
         std::string error;
         TextureDecodePath path = TextureDecodePath::Cpu;
         std::string fallback;
-        u64 prepare_us = 0; // JPEG scan and table preparation
+        u32 compression = 0; // image::TextureCompression for block uploads
+        u64 prepare_us = 0; // JPEG scan preparation or compressed level extraction
         u64 compute_us = 0; // device setup through asynchronous validation readback
         u64 gpu_ns = 0; // compute pass timestamps, zero if unavailable
         u64 decode_us = 0;

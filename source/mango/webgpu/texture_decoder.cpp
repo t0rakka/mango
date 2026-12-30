@@ -15,6 +15,7 @@
 #include <mango/core/timer.hpp>
 #include <mango/image/surface.hpp>
 #include <mango/webgpu/texture_decoder.hpp>
+#include <mango/webgpu/texture_compressor.hpp>
 #include "jpeg_compute.hpp"
 
 namespace mango::webgpu
@@ -23,9 +24,17 @@ namespace mango::webgpu
     {
         const image::Format rgba(32, image::Format::UNORM, image::Format::RGBA, 8, 8, 8, 8);
 
+        const image::Format rgba16f(64, image::Format::FLOAT16, image::Format::RGBA, 16, 16, 16, 16);
+
+        const image::Format& pixelFormat(wgpu::TextureFormat format)
+        {
+            return format == wgpu::TextureFormat::RGBA16Float ? rgba16f : rgba;
+        }
+
         bool supported(wgpu::TextureFormat format)
         {
-            return format == wgpu::TextureFormat::RGBA8Unorm ||
+            return format == wgpu::TextureFormat::RGBA16Float ||
+                   format == wgpu::TextureFormat::RGBA8Unorm ||
                    format == wgpu::TextureFormat::RGBA8UnormSrgb;
         }
 
@@ -55,15 +64,16 @@ namespace mango::webgpu
         if (pitch < size_t(source.width) * source.format.bytes())
             return false;
 
-        if (source.format != rgba || source.stride != pitch || pitch > UINT32_MAX)
+        const auto& pixels = pixelFormat(texture.GetFormat());
+        if (source.format != pixels || source.stride != pitch || pitch > UINT32_MAX)
         {
-            image::Bitmap packed(source, rgba);
+            image::Bitmap packed(source, pixels);
             return uploadTexture(queue, texture, packed, x, y);
         }
 
         // WriteTexture accepts unaligned rows. A subview need not have padding
         // after its last pixel, so do not pass stride * height as the byte count.
-        const u64 bytes = u64(source.height - 1) * pitch + u64(source.width) * 4;
+        const u64 bytes = u64(source.height - 1) * pitch + u64(source.width) * pixels.bytes();
         if (bytes > SIZE_MAX)
             return false;
 
@@ -102,6 +112,8 @@ namespace mango::webgpu
             Callback callback;
             TextureResult result;
             std::unique_ptr<image::Bitmap> bitmap;
+            BlockTarget target;
+            ConstMemory blocks; // owned by decoder or input until WriteTexture returns
             std::unique_ptr<detail::JpegScan> scan;
             std::shared_ptr<detail::JpegTicket> ticket;
             std::atomic<bool> cancelled { false };
@@ -123,14 +135,74 @@ namespace mango::webgpu
                 return ok;
             }
 
+            bool prepareBlocks()
+            {
+                Timer timer;
+                image::ImageDecodeOptions options;
+                options.compression = target.compression;
+                blocks = decoder.memory(0, 0, 0, options);
+                result.prepare_us = timer.us();
+                image::TextureCompression tc(target.compression);
+                u64 bytes = tc.getBlockBytes(result.info.width, result.info.height);
+                if (!blocks.address || blocks.size < bytes)
+                {
+                    result.fallback = "compressed level unavailable";
+                    blocks = {};
+                    return false;
+                }
+                // WebGPU has only the RGBA interpretation of BC1. Selector
+                // three in a three-color RGB block must stay opaque black.
+                using TC = image::TextureCompression;
+                if (target.compression == TC::BC1_UNORM || target.compression == TC::BC1_UNORM_SRGB)
+                {
+                    for (size_t i = 0; i < bytes; i += 8)
+                    {
+                        const u8* b = blocks.address + i;
+                        if (littleEndian::uload16(b) <= littleEndian::uload16(b+2))
+                        {
+                            u32 selectors = littleEndian::uload32(b+4);
+                            if (selectors & (selectors >> 1) & 0x55555555u)
+                            {
+                                blocks = {};
+                                result.fallback = "opaque BC1 black selector";
+                                return false;
+                            }
+                        }
+                    }
+                }
+                blocks.size = size_t(bytes);
+                return true;
+            }
+
+            void uploadBlocks(const wgpu::Device& device)
+            {
+                Timer timer;
+                const image::TextureCompression tc(target.compression);
+                wgpu::TextureDescriptor desc;
+                desc.size = { result.info.width, result.info.height, 1 };
+                desc.format = target.format;
+                desc.usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst | wgpu::TextureUsage::CopySrc;
+                result.image = device.CreateTexture(&desc);
+                wgpu::TexelCopyTextureInfo dst;
+                dst.texture = result.image;
+                wgpu::TexelCopyBufferLayout layout;
+                layout.bytesPerRow = tc.getBlocksX(result.info.width) * tc.bytes;
+                device.GetQueue().WriteTexture(&dst, blocks.address, blocks.size, &layout, &desc.size);
+                result.info.format = target.format;
+                result.compression = target.compression;
+                result.path = TextureDecodePath::Blocks;
+                result.status = TextureStatus::Ready;
+                result.upload_us = timer.us();
+            }
+
             void run()
             {
-                if (cancelled || (scan && prepareScan()))
+                if (cancelled || (scan && prepareScan()) || (target && prepareBlocks()))
                     return;
 
                 Timer timer;
                 const auto& info = result.info;
-                bitmap = std::make_unique<image::Bitmap>(info.width, info.height, rgba);
+                bitmap = std::make_unique<image::Bitmap>(info.width, info.height, pixelFormat(info.format));
                 image::ImageDecodeOptions options;
                 options.multithread = false; // parallelize requests, not nested codec work
                 auto status = decoder.decode(*bitmap, options);
@@ -145,6 +217,7 @@ namespace mango::webgpu
 
         wgpu::Device device;
         detail::JpegCompute compute;
+        TextureCapabilities capabilities;
         Handle next = 1;
         std::list<std::unique_ptr<Job>> jobs;
         ConcurrentQueue workers { "webgpu.textures" };
@@ -221,6 +294,7 @@ namespace mango::webgpu
         : m(std::make_shared<Impl>())
     {
         m->device = device;
+        m->capabilities = TextureCapabilities(device);
         m->scheduling = scheduling;
     }
 
@@ -257,9 +331,31 @@ namespace mango::webgpu
         texture.handle = m->next++;
         texture.info = { u32(header.width), u32(header.height),
             header.linear ? wgpu::TextureFormat::RGBA8Unorm : wgpu::TextureFormat::RGBA8UnormSrgb };
+        if (path != TextureDecodePath::Cpu &&
+            ((header.supercompression & image::SUPERCOMPRESS_BASISU_UASTC_HDR) ||
+             header.compression == image::TextureCompression::BC6H_UF16 ||
+             header.compression == image::TextureCompression::BC6H_SF16))
+        {
+            if (u64(header.width) * header.height * 8 > SIZE_MAX)
+            {
+                texture.handle = 0;
+                texture.error = "Oversized HDR texture.";
+                return texture;
+            }
+            texture.info.format = wgpu::TextureFormat::RGBA16Float;
+        }
         job->result.handle = texture.handle;
         job->result.info = texture.info;
-        if (path == TextureDecodePath::Compute)
+        if (path == TextureDecodePath::Blocks ||
+            (path == TextureDecodePath::Compute && (header.compression || header.supercompression)))
+        {
+            job->target = m->capabilities.select(header);
+            if (job->target)
+                texture.info.format = job->target.format;
+            else
+                job->result.fallback = "no compatible native block format or extent";
+        }
+        else if (path == TextureDecodePath::Compute)
         {
             if (memory.size >= 2 && memory.address[0] == 0xff && memory.address[1] == 0xd8 && !header.linear)
                 job->scan = std::make_unique<detail::JpegScan>();
@@ -358,7 +454,9 @@ namespace mango::webgpu
                     jobs.push_back(std::move(job));
                     return;
                 }
-                if (job->bitmap)
+                if (job->blocks.address)
+                    job->uploadBlocks(device);
+                else if (job->bitmap)
                 {
                     Timer timer;
                     result.image = createTexture(device, *job->bitmap, result.info.format);

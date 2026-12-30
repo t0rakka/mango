@@ -431,11 +431,17 @@ if (BUILD_AUDIO)
 endif ()
 
 if (BUILD_WEBGPU)
+    set(bc_wgsl "${MANGO_SOURCE_DIR}/webgpu/bc_encode.wgsl")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${bc_wgsl}")
+    file(READ "${bc_wgsl}" BC_SHADER)
+    configure_file("${MANGO_SOURCE_DIR}/webgpu/bc_shader.hpp.in" webgpu/bc_shader.hpp @ONLY)
     set(jpeg_wgsl "${MANGO_SOURCE_DIR}/webgpu/jpeg_compute.wgsl")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${jpeg_wgsl}")
     file(READ "${jpeg_wgsl}" JPEG_SHADER)
     configure_file("${MANGO_SOURCE_DIR}/webgpu/jpeg_shader.hpp.in" webgpu/jpeg_shader.hpp @ONLY)
     add_library(mango-webgpu
+        ${MANGO_INCLUDE_DIR}/webgpu/texture_compressor.hpp
+        ${MANGO_SOURCE_DIR}/webgpu/texture_compressor.cpp
         ${MANGO_SOURCE_DIR}/webgpu/jpeg_compute.cpp
         ${MANGO_SOURCE_DIR}/webgpu/jpeg_compute.hpp
         ${MANGO_INCLUDE_DIR}/webgpu/webgpu.hpp
