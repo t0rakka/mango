@@ -21,7 +21,7 @@ namespace wobble
     constexpr int width = 512;
     constexpr int height = 288;
     constexpr float tau = 6.283185307f;
-    using RGB = float32x3;
+    using Rgb = float32x3;
 
     inline float saturate(float x)
     {
@@ -92,7 +92,7 @@ namespace wobble
     inline void palm(float t, int base, int ground, float scale, float lean, Plot plot)
     {
         float depth = 0;
-        auto stamp = [&](int x, int y, RGB color) { plot(x, y, depth, color); };
+        auto stamp = [&](int x, int y, Rgb color) { plot(x, y, depth, color); };
         float wind = std::sin(t * 1.7f + base);
         int trunk = int(188 * scale);
         int top = ground - trunk;
@@ -106,8 +106,8 @@ namespace wobble
             {
                 float light = square(0.5f + 0.5f * j / radius);
                 float band = fract((i + 2 * light) / (7 * scale));
-                RGB bark = RGB(0.36f, 0.16f, 0.065f) * ((0.21f + light) * (0.34f + band));
-                stamp(crown + j, ground - i, bark + RGB(0.018f, 0.026f, 0.04f));
+                Rgb bark = Rgb(0.36f, 0.16f, 0.065f) * ((0.21f + light) * (0.34f + band));
+                stamp(crown + j, ground - i, bark + Rgb(0.018f, 0.026f, 0.04f));
                 if (i == 0 && std::abs(j) < radius * 0.8f)
                     stamp(crown + j, ground + 1, bark);
             }
@@ -154,13 +154,13 @@ namespace wobble
                 // On drooping fronds the leaflets hang back towards the trunk.
                 float bend = side * (0.28f + 0.51f * u + 0.18f * split - 0.012f * leaf.drop) + 0.14f * gust;
                 float light = leaf.light * (0.64f + 0.5f * split);
-                RGB green = lerp(RGB(0.008f, 0.058f, 0.046f), RGB(0.13f, 0.66f, 0.058f), square(light * 0.79f));
+                Rgb green = lerp(Rgb(0.008f, 0.058f, 0.046f), Rgb(0.13f, 0.66f, 0.058f), square(light * 0.79f));
                 for (float k = 0; k < length; k += 0.5f)
                 {
                     float f = k / length;
                     int px = int(x + k * bend * (1.25f - 0.33f * f));
                     int py = int(y + k * (0.48f + 0.61f * f));
-                    RGB blade = green * (1.28f - 0.82f * f);
+                    Rgb blade = green * (1.28f - 0.82f * f);
                     float taper = saturate(k * 0.19f) * (1 - f * f * f);
                     int radius = int(scale * (3.8f + split) * taper);
                     for (int b = -radius; b <= radius; ++b)
@@ -175,12 +175,12 @@ namespace wobble
                 depth = tipDepth * u;
                 int x = crown + int(scale * (reach * u + 3 * wind * u * u));
                 int y = top + int(scale * (drop * u - 4 * arch * u * (1 - u)));
-                stamp(x, y, RGB(0.19f, 0.36f, 0.047f) * (leaf.light * (1 - 0.74f * u)));
+                stamp(x, y, Rgb(0.19f, 0.36f, 0.047f) * (leaf.light * (1 - 0.74f * u)));
             }
         }
     }
 
-    inline void tradeWinds(RGB* pixels, float t)
+    inline void tradeWinds(Rgb* pixels, float t)
     {
         constexpr int horizon = 146;
         constexpr float glintX = 291;
@@ -193,8 +193,8 @@ namespace wobble
                 float v = y / 30.0f;
                 float cloud = grain(u, v, 64) + 0.48f * grain(u * 2, v * 2, 128)
                     + 0.24f * grain(u * 5, v * 5, 256) + 0.1f * grain(u * 11, v * 11, 512);
-                RGB sky = lerp(RGB(0.82f, 2.64f, 5.2f), RGB(1.7f, 4.7f, 6), h);
-                sky += RGB(3.2f, 3.2f, 2.6f) * square(saturate(3.8f * (cloud - 0.26f)));
+                Rgb sky = lerp(Rgb(0.82f, 2.64f, 5.2f), Rgb(1.7f, 4.7f, 6), h);
+                sky += Rgb(3.2f, 3.2f, 2.6f) * square(saturate(3.8f * (cloud - 0.26f)));
                 pixels[y * width + x] = sky;
             }
         });
@@ -213,11 +213,11 @@ namespace wobble
                     float grit = grain(x / 4.0f, y / 9.0f, 256);
                     float flute = noise(x * 0.17f + y * 0.025f) + 0.5f * noise(x + y * 0.04f);
                     float light = saturate(0.52f - u * 0.46f + grit * 0.47f);
-                    RGB rock = RGB(0.11f, 0.21f, 0.28f) + RGB(1.65f, 1.24f, 0.82f) * (square(light) * flute);
+                    Rgb rock = Rgb(0.11f, 0.21f, 0.28f) + Rgb(1.65f, 1.24f, 0.82f) * (square(light) * flute);
                     if (y - top < peak * (0.08f + 0.27f * grit + 0.15f * flute) || y > horizon - 7 - grit * 9)
-                        rock = RGB(0.022f, 0.12f, 0.115f) + RGB(0.25f, 0.55f, 0.033f) * (square(light) * flute);
+                        rock = Rgb(0.022f, 0.12f, 0.115f) + Rgb(0.25f, 0.55f, 0.033f) * (square(light) * flute);
                     rock *= 0.72f + 0.54f * hash(y * width + x);
-                    pixels[y * width + x] = lerp(rock, RGB(0.55f, 1.65f, 2.28f), haze);
+                    pixels[y * width + x] = lerp(rock, Rgb(0.55f, 1.65f, 2.28f), haze);
                 }
             }
         };
@@ -243,7 +243,7 @@ namespace wobble
         {
             if (tree.ground >= height)
                 continue;
-            palm(t, tree.base, tree.ground, tree.scale, tree.lean, [&](int x, int y, float depth, RGB)
+            palm(t, tree.base, tree.ground, tree.scale, tree.lean, [&](int x, int y, float depth, Rgb)
             {
                 float elevation = float(tree.ground - y);
                 int sx = int(x + elevation * 0.34f);
@@ -263,7 +263,7 @@ namespace wobble
                 float fine = noise(y * 113 + x * 0.21f + 1.7f * t);
                 float shore = beach - y + 7 * ripple + 2 * fine;
                 float sparkle = square(saturate(5 * (fine + ripple - 0.98f)));
-                RGB sand = RGB(4.9f, 2.73f, 1.15f) * (0.86f + 0.28f * hash(y * width + x));
+                Rgb sand = Rgb(4.9f, 2.73f, 1.15f) * (0.86f + 0.28f * hash(y * width + x));
                 if (y >= first + 1)
                 {
                     // Soften the projected edges before blending the sand with the surf.
@@ -281,19 +281,19 @@ namespace wobble
                         float dy = (y - tree.ground) / (5 * tree.scale);
                         shadow = std::max(shadow, 1 - dx * dx - dy * dy);
                     }
-                    sand *= lerp(RGB(1), RGB(0.16f, 0.25f, 0.44f), shadow);
+                    sand *= lerp(Rgb(1), Rgb(0.16f, 0.25f, 0.44f), shadow);
                 }
                 float shallow = saturate((y - horizon) / (beach - horizon));
-                RGB sea = lerp(RGB(0.016f, 0.33f, 1.18f), RGB(0.055f, 3.5f, 2.37f), std::sqrt(shallow));
+                Rgb sea = lerp(Rgb(0.016f, 0.33f, 1.18f), Rgb(0.055f, 3.5f, 2.37f), std::sqrt(shallow));
                 sea *= 0.87f + 0.68f * ripple + 0.34f * fine;
                 int sy = horizon - 1 - std::clamp(int(1.3f * (y - horizon) + 21 * ripple), 0, horizon - 1);
                 int sx = std::clamp(x + int(ripple * 18), 0, width - 1);
                 sea += pixels[sy * width + sx] * (0.22f * square(1 - shallow));
-                sea += RGB(6, 6, 5) * sparkle * (0.13f + 1 / (1 + square((x - glintX) / 41.0f)));
-                RGB color = lerp(sand, sea, saturate((shore + 4) / 26));
+                sea += Rgb(6, 6, 5) * sparkle * (0.13f + 1 / (1 + square((x - glintX) / 41.0f)));
+                Rgb color = lerp(sand, sea, saturate((shore + 4) / 26));
                 float crest = fract((shore + t * 9) / 25);
                 if (shore > 0 && (shore < 2 + 4 * fine || (crest < 0.07f && shallow + ripple > 0.78f)))
-                    color += RGB(5, 7, 7) * (0.32f + fine);
+                    color += Rgb(5, 7, 7) * (0.32f + fine);
                 pixels[y * width + x] = color;
             }
         });
@@ -308,13 +308,13 @@ namespace wobble
             {
                 int y = cy - int(2 * std::sin(0.63f * std::abs(j)) + 0.45f * std::abs(j) * wing);
                 if (unsigned(cx + j) < width)
-                    pixels[y * width + cx + j] = RGB(0.045f, 0.14f, 0.24f);
+                    pixels[y * width + cx + j] = Rgb(0.045f, 0.14f, 0.24f);
             }
         }
 
         for (auto tree : trees)
         {
-            palm(t, tree.base, tree.ground, tree.scale, tree.lean, [&](int x, int y, float, RGB color)
+            palm(t, tree.base, tree.ground, tree.scale, tree.lean, [&](int x, int y, float, Rgb color)
             {
                 if (unsigned(x) < width && unsigned(y) < height)
                     pixels[y * width + x] = color;
@@ -323,23 +323,23 @@ namespace wobble
     }
 
     // Environment map evaluated from the reflected view vector.
-    inline RGB chrome(float32x3 n, float t)
+    inline Rgb chrome(float32x3 n, float t)
     {
         float32x3 r = n * (2 * n.z) - float32x3(0, 0, 1);
         float h = r.y + 0.23f * r.x + 0.17f * std::sin(t + r.z * 4);
         // A midnight blue environment with narrow strips of reflected sky.
-        RGB color = h < 0 ? RGB(0.002f, 0.023f, 0.21f) * (1.5f + h) :
-            RGB(0.001f, 0.009f, 0.071f) * (0.2f + h);
-        color += RGB(0.64f, 1.64f, 5.2f) / (1 + square((h + 0.23f) * 28));
-        color += RGB(0.012f, 0.18f, 2.8f) / (1 + square((h - 0.59f) * 18));
-        color += RGB(0.02f, 0.32f, 2.2f) / (1 + square((r.x + 0.78f) * 24));
-        color += RGB(1.8f, 3.4f, 8) / (1 + square((r.x - 0.84f) * 52));
-        return color + RGB(0.022f, 0.51f, 2.8f) * square(square(1 - n.z));
+        Rgb color = h < 0 ? Rgb(0.002f, 0.023f, 0.21f) * (1.5f + h) :
+            Rgb(0.001f, 0.009f, 0.071f) * (0.2f + h);
+        color += Rgb(0.64f, 1.64f, 5.2f) / (1 + square((h + 0.23f) * 28));
+        color += Rgb(0.012f, 0.18f, 2.8f) / (1 + square((h - 0.59f) * 18));
+        color += Rgb(0.02f, 0.32f, 2.2f) / (1 + square((r.x + 0.78f) * 24));
+        color += Rgb(1.8f, 3.4f, 8) / (1 + square((r.x - 0.84f) * 52));
+        return color + Rgb(0.022f, 0.51f, 2.8f) * square(square(1 - n.z));
     }
 
     // Orthographic trefoil. Intersect each scanline with short pieces of the
     // swept tube, keeping only the nearest surface at each pixel.
-    inline void quicksilver(RGB* pixels, float t)
+    inline void quicksilver(Rgb* pixels, float t)
     {
         constexpr int segments = 256;
         constexpr float radius = 23;
@@ -436,9 +436,9 @@ namespace wobble
                 float dx = x - 256;
                 float dy = y - 144;
                 float r = std::sqrt(dx * dx + dy * dy);
-                RGB color = RGB(0.004f, 0.002f, 0.028f) + RGB(0.005f, 0.035f, 0.23f) / (1 + square((r - 108) / 46));
-                color += RGB(0.055f, 0.45f, 2.45f) / (1 + square((r - 125) * 2));
-                color += RGB(0.15f, 0.65f, 2) * stars(x, y, t);
+                Rgb color = Rgb(0.004f, 0.002f, 0.028f) + Rgb(0.005f, 0.035f, 0.23f) / (1 + square((r - 108) / 46));
+                color += Rgb(0.055f, 0.45f, 2.45f) / (1 + square((r - 125) * 2));
+                color += Rgb(0.15f, 0.65f, 2) * stars(x, y, t);
                 if (depth[x] > -1000)
                     color = chrome(normal[x], t) * (0.85f + 0.003f * depth[x]);
                 pixels[y * width + x] = color;
@@ -540,7 +540,7 @@ namespace wobble
         }
     };
 
-    inline void slipstream(RGB* pixels, float t)
+    inline void slipstream(Rgb* pixels, float t)
     {
         static const Masonry wall;
         float cx = 256 + 66 * std::sin(t * 0.73f);
@@ -576,11 +576,11 @@ namespace wobble
                 specular = square(square(square(square(square(specular)))));
                 float beam = 0.22f + 1.5f * square(0.5f + 0.5f * std::cos(a));
                 float falloff = 1 / (1 + square(square(z / 3.4f)));
-                RGB tint = lerp(RGB(0.15f, 0.185f, 0.235f), RGB(2.85f, 0.86f, 0.14f), rock.w / 255.0f);
-                RGB ambient(0.18f, 0.28f, 0.42f);
-                RGB sun(1.98f, 1.68f, 1.41f);
-                RGB color = tint * (ambient + sun * (beam * diffuse));
-                color += RGB(3.9f, 3.65f, 3.32f) * (specular * beam * diffuse);
+                Rgb tint = lerp(Rgb(0.15f, 0.185f, 0.235f), Rgb(2.85f, 0.86f, 0.14f), rock.w / 255.0f);
+                Rgb ambient(0.18f, 0.28f, 0.42f);
+                Rgb sun(1.98f, 1.68f, 1.41f);
+                Rgb color = tint * (ambient + sun * (beam * diffuse));
+                color += Rgb(3.9f, 3.65f, 3.32f) * (specular * beam * diffuse);
                 pixels[y * width + x] = color * (rock.z / 255.0f * falloff);
             }
         });
@@ -589,7 +589,7 @@ namespace wobble
     struct Scene
     {
         const char* name;
-        void (*draw)(RGB*, float);
+        void (*draw)(Rgb*, float);
     };
 
     constexpr Scene scenes[] =
@@ -602,8 +602,8 @@ namespace wobble
     // Separable bloom in linear light. Keep the centre sample sharp.
     struct Renderer
     {
-        std::vector<RGB> pixels = std::vector<RGB>(width * height);
-        std::vector<RGB> blur = std::vector<RGB>(width * height);
+        std::vector<Rgb> pixels = std::vector<Rgb>(width * height);
+        std::vector<Rgb> blur = std::vector<Rgb>(width * height);
 
         void render(const Surface& surface, int scene, float time, float brightness)
         {
@@ -612,7 +612,7 @@ namespace wobble
             {
                 for (int x = 0; x < width; ++x)
                 {
-                    RGB sum(0);
+                    Rgb sum(0);
                     for (int i = -6; i <= 6; ++i)
                         sum += pixels[y * width + std::clamp(x + i, 0, width - 1)] * float(7 - std::abs(i));
                     blur[y * width + x] = sum / 49.0f;
@@ -623,11 +623,11 @@ namespace wobble
                 auto* out = surface.address<float32x4>(0, y);
                 for (int x = 0; x < width; ++x)
                 {
-                    RGB sum(0);
+                    Rgb sum(0);
                     for (int i = -6; i <= 6; ++i)
                         sum += blur[std::clamp(y + i, 0, height - 1) * width + x] * float(7 - std::abs(i));
                     float vignette = 1 - 0.24f * (square((x - 256) / 256.0f) + square((y - 144) / 144.0f));
-                    RGB c = (pixels[y * width + x] + sum * (0.39f / 49)) * (brightness * vignette);
+                    Rgb c = (pixels[y * width + x] + sum * (0.39f / 49)) * (brightness * vignette);
                     out[x] = float32x4(c.x, c.y, c.z, 1);
                 }
             });
