@@ -22,6 +22,12 @@ namespace mango::webgpu
         static void run(std::shared_ptr<WebGPUWindow> window, std::string selector = "#canvas");
         void requestQuit() { m_running = false; }
 
+        // Like Window, affect only the client area and leave input uncaptured.
+        void setCursorVisible(bool visible);
+        bool isCursorVisible() const { return m_cursorVisible; }
+        float getContentScale() const { return m_contentScale; }
+        void toggleFullscreen();
+
     protected:
         const wgpu::Device& device() const { return m_device; }
         const wgpu::Queue& queue() const { return m_queue; }
@@ -49,6 +55,10 @@ namespace mango::webgpu
         uint32_t m_limit = 0;
         double m_start = -1;
         bool m_running = false;
+        bool m_cursorVisible = true;
+        float m_contentScale = 1.0f;
+
+        void applyCursor(bool visible);
 
         void setInputCallbacks(bool enable);
         void fail(std::string_view message);

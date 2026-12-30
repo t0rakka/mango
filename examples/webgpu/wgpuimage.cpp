@@ -3,8 +3,9 @@
     Copyright (C) 2012-2026 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
 #include <algorithm>
+#include <array>
+#include <numeric>
 #include <cstdio>
-#include <emscripten/emscripten.h>
 #include <mango/core/timer.hpp>
 #include <mango/image/surface.hpp>
 #include <mango/webgpu/texture_decoder.hpp>
@@ -18,6 +19,9 @@ using namespace mango::webgpu;
 
 namespace
 {
+    enum class Demo { Jpeg, Png, Upload, JpegCheck, BcCheck, Encode, Etc1s, Uastc, Hdr };
+    constexpr Demo demo = Demo::MANGO_IMAGE_DEMO;
+
     constexpr auto shader = R"(
         struct Vertex {
             @builtin(position) position: vec4f,
@@ -51,7 +55,6 @@ namespace
         TextureDecoder::Handle m_request = 0;
         std::unique_ptr<TextureCompressor> m_compressor;
         std::unique_ptr<TextureDecoder> m_decoder;
-        std::shared_ptr<jpeg_check::Check> m_check;
 
         void display(const wgpu::Texture& texture, wgpu::FilterMode filter)
         {
@@ -71,11 +74,85 @@ namespace
             m_group = device().CreateBindGroup(&group);
         }
 
-        void load(const std::string& filename, TextureDecodePath path = TextureDecodePath::Cpu, bool encode = false)
+        static constexpr int sampleCount = 5;
+        using Timings = std::array<double, sampleCount>;
+        Timings m_ready, m_decode, m_stage;
+
+        static double median(Timings values)
+        {
+            std::sort(values.begin(), values.end());
+            return values[sampleCount / 2];
+        }
+
+        // Reuse the decoder and run one request at a time. Sample zero
+        // primes the actual upload/compute path, including shader compilation.
+        void benchmark(TextureDecodePath path, int run = 0, bool compare = false)
+        {
+            const bool gpu = path == TextureDecodePath::Compute;
+            const char* name = gpu ? "GPU" : "CPU";
+            if (!run)
+            {
+                m_decoder->cancel(m_request);
+                std::printf("%s  Warming up…\n", name);
+            }
+
+            filesystem::File file("conquer.jpg");
+            auto request = m_decoder->decode(file, "conquer.jpg",
+                [this, path, run, compare, gpu, name, timer = Timer()](const TextureResult& result)
+            {
+                const double ready = timer.us() / 1000.0;
+                if (result.status == TextureStatus::Cancelled)
+                    return;
+                m_request = 0;
+                if (result.status == TextureStatus::Failed)
+                {
+                    onError(result.error);
+                    return;
+                }
+                if (result.path != path)
+                {
+                    display(result.image, wgpu::FilterMode::Linear);
+                    std::printf("%s  CPU fallback · %s\n", name, result.fallback.c_str());
+                    return;
+                }
+                if (!run)
+                {
+                    display(result.image, wgpu::FilterMode::Linear);
+                    std::printf("Warmup %s IMAGE: %.2f ms (excluded)\n", name, ready);
+                    std::printf("%s  Measuring…\n", name);
+                }
+                else
+                {
+                    m_ready[run - 1] = ready;
+                    m_decode[run - 1] = gpu ? result.gpu_ns / 1e6 : result.decode_us / 1000.0;
+                    m_stage[run - 1] = (gpu ? result.prepare_us : result.upload_us) / 1000.0;
+                }
+                if (run < sampleCount)
+                {
+                    benchmark(path, run + 1, compare);
+                    return;
+                }
+
+                display(result.image, wgpu::FilterMode::Linear);
+                const double total = std::accumulate(m_ready.begin(), m_ready.end(), 0.0);
+                const double rate = double(m_width) * m_height * sampleCount / (total * 1000.0);
+                std::printf("%s IMAGE: %.2f ms  |  %.0f MP/s", name, median(m_ready), rate);
+                if (const double decode = median(m_decode); decode > 0)
+                    std::printf("  |  decode %.2f ms", decode);
+                std::printf("  |  %s %.2f ms\n", gpu ? "prepare" : "upload submission", median(m_stage));
+                if (compare)
+                    benchmark(TextureDecodePath::Compute);
+            }, path);
+            m_request = request.handle;
+            if (!request)
+                onError(request.error);
+        }
+
+        void load(const std::string& filename, TextureDecodePath path = TextureDecodePath::Cpu)
         {
             m_decoder->cancel(m_request);
             filesystem::File file(filename);
-            auto request = m_decoder->decode(file, filename, [this, filename, encode, timer = Timer()](const TextureResult& result)
+            auto request = m_decoder->decode(file, filename, [this, filename, timer = Timer()](const TextureResult& result)
             {
                 if (result.status == TextureStatus::Cancelled)
                     return;
@@ -85,7 +162,7 @@ namespace
                     onError(result.error);
                     return;
                 }
-                if (encode)
+                if constexpr (demo == Demo::Encode)
                 {
                     if (auto bc = m_compressor->compress(result.image))
                     {
@@ -115,14 +192,6 @@ namespace
                     std::printf("%s  |  prepare %.2f ms  |  upload submission %.2f ms\n",
                         name, result.prepare_us / 1000.0, result.upload_us / 1000.0);
                 }
-                else if (result.path == TextureDecodePath::Compute)
-                {
-                    std::printf("GPU JPEG  |  ");
-                    if (result.gpu_ns)
-                        std::printf("decode %.2f ms  |  ", result.gpu_ns / 1e6);
-                    std::printf("prepare %.2f ms  |  setup to readback %.2f ms\n",
-                        result.prepare_us / 1000.0, result.compute_us / 1000.0);
-                }
                 else
                 {
                     std::printf("CPU decode %.2f ms  |  upload submission %.2f ms",
@@ -139,8 +208,6 @@ namespace
 
         void pattern()
         {
-            m_decoder->cancel(m_request);
-            m_request = 0;
             // Five pixels in a padded row, then a flipped BGR patch in the center.
             image::Bitmap base(5, 2, image::Format(32, image::Format::UNORM, image::Format::RGBA, 8, 8, 8, 8), 32);
             base.clear(1, 1, 1, 1);
@@ -162,6 +229,14 @@ namespace
 
         void onDeviceReady() override
         {
+            if constexpr (demo == Demo::Etc1s || demo == Demo::Uastc || demo == Demo::Hdr ||
+                          demo == Demo::BcCheck || demo == Demo::Encode)
+            {
+                const TextureCapabilities caps(device());
+                std::printf("WebGPU texture sampling: BC1-7 %s, ETC2/EAC %s, ASTC %s\n",
+                    caps.bc ? "yes" : "no", caps.etc2 ? "yes" : "no", caps.astc ? "yes" : "no");
+            }
+
             auto module = createShader(device(), shader);
             wgpu::ColorTargetState target;
             target.format = format();
@@ -175,49 +250,43 @@ namespace
             desc.vertex.entryPoint = "vs";
             desc.fragment = &fragment;
             m_pipeline = device().CreateRenderPipeline(&desc);
-            m_compressor = std::make_unique<TextureCompressor>(device());
-            const TextureCapabilities caps(device());
-            std::printf("WebGPU texture sampling: BC1-7 %s, ETC2/EAC %s, ASTC %s\n",
-                caps.bc ? "yes" : "no", caps.etc2 ? "yes" : "no", caps.astc ? "yes" : "no");
-            m_decoder = std::make_unique<TextureDecoder>(device(), TextureDecoder::Scheduling::Automatic);
-            const int key = EM_ASM_INT({ return Module.initialTest; });
-            if (!onKey("Digit" + std::to_string(key), true, false))
-                load("conquer.jpg");
+            if constexpr (demo == Demo::BcCheck || demo == Demo::Encode)
+                m_compressor = std::make_unique<TextureCompressor>(device());
+            if constexpr (demo != Demo::BcCheck && demo != Demo::Upload)
+                m_decoder = std::make_unique<TextureDecoder>(device(), TextureDecoder::Scheduling::Automatic);
+
+            if constexpr (demo == Demo::Upload)
+                pattern();
+            else if constexpr (demo == Demo::BcCheck)
+                bc_check::run(device(), *m_compressor);
+            else if constexpr (demo == Demo::JpegCheck)
+            {
+                auto check = std::make_shared<jpeg_check::Check>();
+                check->device = device();
+                check->run(*m_decoder);
+            }
+            else if constexpr (demo == Demo::Jpeg)
+                benchmark(TextureDecodePath::Cpu, 0, true);
+            else if constexpr (demo == Demo::Encode)
+                load("conquer.jpg", TextureDecodePath::Compute);
+            else if constexpr (demo == Demo::Png)
+                load("ball.png");
+            else if constexpr (demo == Demo::Etc1s)
+                load("etc1s_red5.ktx2", TextureDecodePath::Blocks);
+            else if constexpr (demo == Demo::Uastc)
+                load("uastc_piwelflower.ktx2", TextureDecodePath::Blocks);
+            else if constexpr (demo == Demo::Hdr)
+                load("uastc_hdr_entrance.ktx2", TextureDecodePath::Blocks);
         }
 
         bool onKey(std::string_view code, bool pressed, bool repeat) override
         {
-            if (!pressed || repeat)
+            if (demo != Demo::Jpeg || !pressed || repeat || !m_decoder)
                 return false;
-            if (code == "Digit0")
-                load("conquer.jpg", TextureDecodePath::Compute, true);
-            else if (code == "Digit1")
-                load("conquer.jpg");
+            if (code == "Digit1")
+                benchmark(TextureDecodePath::Cpu);
             else if (code == "Digit2")
-                load("conquer.jpg", TextureDecodePath::Compute);
-            else if (code == "Digit3")
-                load("ball.png");
-            else if (code == "Digit4")
-                pattern();
-            else if (code == "Digit5")
-            {
-                if (!m_check || !m_check->pending)
-                {
-                    m_check = std::make_shared<jpeg_check::Check>();
-                    m_check->device = device();
-                    m_check->run(*m_decoder);
-                }
-            }
-#if defined(IMAGE_FORMAT_KTX2)
-            else if (code == "Digit6")
-                load("etc1s_red5.ktx2", TextureDecodePath::Blocks);
-            else if (code == "Digit7")
-                load("uastc_piwelflower.ktx2", TextureDecodePath::Blocks);
-            else if (code == "Digit8")
-                load("uastc_hdr_entrance.ktx2", TextureDecodePath::Blocks);
-#endif
-            else if (code == "Digit9")
-                bc_check::run(device(), *m_compressor);
+                benchmark(TextureDecodePath::Compute);
             else
                 return false;
             return true;

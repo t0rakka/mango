@@ -30,6 +30,7 @@ namespace mango::font
 
     bool Face::load(ConstMemory memory)
     {
+        discardShapeCache(*this);
         m_info.reset();
         m_data.reset();
         m_data.append(memory);

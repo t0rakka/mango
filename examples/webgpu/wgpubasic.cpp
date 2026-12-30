@@ -93,6 +93,7 @@ namespace
                 m_yaw += float((x - m_x) * 6.28 / width());
                 m_pitch += float((y - m_y) * 6.28 / height());
             }
+            setCursorVisible(!dragging);
             m_dragging = dragging;
             m_x = x;
             m_y = y;
@@ -101,7 +102,10 @@ namespace
         void onFocus(bool focused) override
         {
             if (!focused)
+            {
                 m_dragging = false;
+                setCursorVisible(true);
+            }
         }
 
         void onDeviceReady() override

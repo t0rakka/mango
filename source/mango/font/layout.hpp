@@ -7,7 +7,7 @@
 #include <string>
 
 #include <mango/math/geometry.hpp>
-#include <mango/vulkan/font.hpp>
+#include <mango/font/renderer.hpp>
 
 #include "font_internal.hpp"
 
@@ -31,12 +31,12 @@ namespace mango::font
     struct LayoutResult
     {
         std::vector<LayoutLine> lines;
-        vulkan::TextMetrics metrics;
+        TextMetrics metrics;
     };
 
     float measureTextWidth(const Face& face, const std::u32string& codepoints);
     LayoutResult layoutParagraph(const Face& face, const math::Rectangle& bounds,
                                  const std::u32string& codepoints,
-                                 const vulkan::ParagraphStyle& style);
+                                 const ParagraphStyle& style);
 
 } // namespace mango::font

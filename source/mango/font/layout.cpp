@@ -35,7 +35,7 @@ namespace mango::font
 
         // One HarfBuzz run for the whole segment, then wrap on its advances.
         void layoutSegment(LayoutResult& result, const Face& face, std::u32string_view segment,
-            float origin_x, float max_width, bool word_wrap, vulkan::TextAlign align,
+            float origin_x, float max_width, bool word_wrap, TextAlign align,
             float line_height, float bottom, bool clip, bool& truncated,
             float& y, float& max_line_width)
         {
@@ -150,13 +150,13 @@ namespace mango::font
                 float pen_x = origin_x;
                 switch (align)
                 {
-                    case vulkan::TextAlign::Center:
+                    case TextAlign::Center:
                         pen_x = origin_x + (max_width - line.width) * 0.5f;
                         break;
-                    case vulkan::TextAlign::Right:
+                    case TextAlign::Right:
                         pen_x = origin_x + max_width - line.width;
                         break;
-                    case vulkan::TextAlign::Left:
+                    case TextAlign::Left:
                     default:
                         break;
                 }
@@ -189,7 +189,7 @@ namespace mango::font
 
     LayoutResult layoutParagraph(const Face& face, const math::Rectangle& bounds,
                                  const std::u32string& codepoints,
-                                 const vulkan::ParagraphStyle& style)
+                                 const ParagraphStyle& style)
     {
         LayoutResult result;
 
@@ -197,7 +197,7 @@ namespace mango::font
         float max_width = 0.0f;
         float y = bounds.position.y + face.ascenderPixels();
         const float bottom = bounds.position.y + bounds.size.y;
-        const bool clip = style.overflow == vulkan::TextOverflow::Clip;
+        const bool clip = style.overflow == TextOverflow::Clip;
         bool truncated = false;
 
         size_t begin = 0;

@@ -147,10 +147,27 @@ namespace mango::font
         bool size_valid = false;
         Hinting hinting = Hinting::None;
 #ifdef MANGO_HAS_HARFBUZZ
-        hb_font_t* hb_font = nullptr;
+        // Older HarfBuzz (including the Emscripten port) caches advances
+        // by scale alone. Do not mix load flags at the same pixel height.
+        hb_font_t* hb_fonts[4] = {};
         hb_buffer_t* hb_buffer = nullptr;
         bool hb_dirty = true;
 #endif
+
+        ~FontInfo()
+        {
+#ifdef MANGO_HAS_HARFBUZZ
+            if (hb_buffer)
+                hb_buffer_destroy(hb_buffer);
+            for (auto font : hb_fonts)
+            {
+                if (font)
+                    hb_font_destroy(font);
+            }
+#endif
+            if (face)
+                FT_Done_Face(face);
+        }
     };
 
     Face::Face() = default;
@@ -158,31 +175,11 @@ namespace mango::font
     Face::~Face()
     {
         discardShapeCache(*this);
-        if (m_info)
-        {
-#ifdef MANGO_HAS_HARFBUZZ
-            if (m_info->hb_buffer)
-            {
-                hb_buffer_destroy(m_info->hb_buffer);
-                m_info->hb_buffer = nullptr;
-            }
-
-            if (m_info->hb_font)
-            {
-                hb_font_destroy(m_info->hb_font);
-                m_info->hb_font = nullptr;
-            }
-#endif
-            if (m_info->face)
-            {
-                FT_Done_Face(m_info->face);
-                m_info->face = nullptr;
-            }
-        }
     }
 
     bool Face::load(ConstMemory memory)
     {
+        discardShapeCache(*this);
         m_info.reset();
         m_data.reset();
         m_data.append(memory);
@@ -398,12 +395,14 @@ namespace mango::font
             return nullptr;
         }
 
-        if (!m_info->hb_font)
+        auto& font = m_info->hb_fonts[u32(m_info->hinting)];
+        if (!font)
         {
-            m_info->hb_font = hb_ft_font_create_referenced(m_info->face);
+            font = hb_ft_font_create_referenced(m_info->face);
+            hb_ft_font_set_load_flags(font, loadFlagsFor(m_info->hinting).shape);
         }
 
-        return m_info->hb_font;
+        return font;
     }
 
     void Face::syncHarfbuzzFont()
@@ -414,11 +413,6 @@ namespace mango::font
             return;
         }
 
-        // hb_ft_font_changed drops HarfBuzz's glyph cache and makes the next
-        // shape reload every advance from FreeType. Only after a real size
-        // or hinting change.
-        const HintLoadFlags flags = loadFlagsFor(m_info->hinting);
-        hb_ft_font_set_load_flags(font, flags.shape);
         hb_ft_font_changed(font);
         m_info->hb_dirty = false;
     }

@@ -116,8 +116,8 @@ OPTION(LIBRARY_LZFSE        "Enable LZFSE compression support"           ON)
 
 OPTION(LIBRARY_ASTC         "Enable ASTC block compression support"      ON)
 
-# Vulkan FontRenderer: FreeType (+ HarfBuzz) for deluxe text; stb_truetype fallback when OFF.
-OPTION(LIBRARY_FREETYPE     "Use FreeType for Vulkan FontRenderer (OFF = stb_truetype even if installed)" ON)
+# Vulkan and WebGPU share font loading and shaping.
+OPTION(LIBRARY_FREETYPE     "Use FreeType for FontRenderer (OFF = stb_truetype even if installed)" ON)
 cmake_dependent_option(LIBRARY_HARFBUZZ "Use HarfBuzz text shaping (OFF even if installed; requires FreeType)" ON "LIBRARY_FREETYPE" OFF)
 
 OPTION(IMAGE_FORMAT_IFF     "Enable IFF image format support"            ON)
@@ -174,16 +174,17 @@ if (MANGO_IS_TOP_LEVEL AND LIBRARY_DISABLE)
     set(IMAGE_FORMAT_HEIF     OFF)
     set(IMAGE_FORMAT_CAMERA   OFF)
     set(IMAGE_FORMAT_RETRO    OFF)
-    # WebGPU uses the bundled Basis transcoder for native compressed textures.
+    # The browser presets use bundled Basis and SDK font ports. Keep
+    # their individual switches available without probing host libraries.
     if (NOT BUILD_WEBGPU)
         set(IMAGE_FORMAT_KTX2 OFF)
+        set(LIBRARY_FREETYPE OFF)
+        set(LIBRARY_HARFBUZZ OFF)
     endif ()
     set(LIBRARY_BZIP2         OFF)
     set(LIBRARY_LZ4           OFF)
     set(LIBRARY_LZMA          OFF)
     set(LIBRARY_LZFSE         OFF)
-    set(LIBRARY_FREETYPE      OFF)
-    set(LIBRARY_HARFBUZZ      OFF)
 endif ()
 
 # Option to build everything
@@ -705,10 +706,11 @@ if (BUILD_VULKAN)
         ${MANGO_SOURCE_DIR}/vulkan/compress/etc2_rgba_compute.cpp
 
         ${MANGO_SOURCE_DIR}/vulkan/font/font.cpp
-        ${MANGO_SOURCE_DIR}/vulkan/font/glyph.cpp
-        ${MANGO_SOURCE_DIR}/vulkan/font/layout.cpp
+        ${MANGO_SOURCE_DIR}/font/renderer.cpp
+        ${MANGO_SOURCE_DIR}/font/glyph.cpp
+        ${MANGO_SOURCE_DIR}/font/layout.cpp
         ${MANGO_SOURCE_DIR}/vulkan/font/shaders.cpp
-        ${MANGO_SOURCE_DIR}/vulkan/font/shape.cpp
+        ${MANGO_SOURCE_DIR}/font/shape.cpp
     )
 
     # Opt-in: mango-window context, swapchain, and surface helpers.
@@ -1312,9 +1314,9 @@ mango_probe_font_dependencies()
 
 if (BUILD_VULKAN)
     if (MANGO_HAS_FREETYPE)
-        list(APPEND VULKAN_SOURCES ${MANGO_SOURCE_DIR}/vulkan/font/face_freetype.cpp)
+        list(APPEND VULKAN_SOURCES ${MANGO_SOURCE_DIR}/font/face_freetype.cpp)
     else ()
-        list(APPEND VULKAN_SOURCES ${MANGO_SOURCE_DIR}/vulkan/font/face_stb.cpp)
+        list(APPEND VULKAN_SOURCES ${MANGO_SOURCE_DIR}/font/face_stb.cpp)
     endif ()
 endif ()
 

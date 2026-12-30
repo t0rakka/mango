@@ -5,10 +5,7 @@
 #pragma once
 
 #include <algorithm>
-#include <algorithm>
 #include <cmath>
-#include <memory>
-#include <mango/core/half.hpp>
 #include <memory>
 #include <mango/core/half.hpp>
 #include <cstdio>
@@ -43,11 +40,6 @@ namespace bc_check
         caps.bc = true;
         if (caps.select(h).format != TF::BC7RGBAUnormSrgb || caps.canEncode(TC::BC6H_SF16))
             return false;
-        h.supercompression = 0;
-        h.compression = TC::BC5_SNORM;
-        if (caps.select(h).format != TF::BC5RGSnorm || caps.canEncode(h.compression))
-            return false;
-        h.compression = TC::NONE;
         h.supercompression = 0;
         h.compression = TC::BC5_SNORM;
         if (caps.select(h).format != TF::BC5RGSnorm || caps.canEncode(h.compression))
@@ -125,16 +117,6 @@ namespace bc_check
             dst[3] = 1.0f;
         }
         auto hdrInput = createTexture(device, hdr, TF::RGBA16Float);
-        image::Bitmap hdr(12, 8, image::Format(64, image::Format::FLOAT16, image::Format::RGBA, 16,16,16,16));
-        for (int i = 0; i < 96; ++i)
-        {
-            auto src = reference->address(i%12, i/12);
-            auto dst = reinterpret_cast<float16*>(hdr.address(i%12, i/12));
-            for (int c = 0; c < 3; ++c)
-                dst[c] = src[c] * (4.0f / 255.0f);
-            dst[3] = 1.0f;
-        }
-        auto hdrInput = createTexture(device, hdr, TF::RGBA16Float);
         for (size_t n = 0; n < std::size(formats); ++n)
         {
             auto texture = compressor.compress(formats[n] == TC::BC6H_UF16 ? hdrInput : input, formats[n]);
@@ -189,8 +171,6 @@ namespace bc_check
                             if (opaque && c == 3)
                                 expected = 1;
                             float v = *src++;
-                            if (fmt == TC::BC6H_UF16 && c < 3)
-                                v *= 0.25f;
                             if (fmt == TC::BC6H_UF16 && c < 3)
                                 v *= 0.25f;
                             peak = std::isfinite(v) ? std::max(peak, std::abs(v-expected)) : 1;

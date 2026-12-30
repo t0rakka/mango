@@ -35,7 +35,7 @@ disables pthreads, native windows, OpenGL and Vulkan. The two
 
 From the Mango root, activate the SDK in your shell (adjust the path if
 needed). The first build needs internet access. CMake builds fmt 12.1.0 and Zstd 1.5.7
-for WebAssembly. Emscripten downloads Emdawnwebgpu and libjpeg.
+for WebAssembly. Emscripten downloads Emdawnwebgpu, libjpeg, FreeType and HarfBuzz.
 To reuse an existing wasm build of fmt, add
 `-Dfmt_DIR=/path/to/wasm/lib/cmake/fmt` to the configure command.
 
@@ -76,16 +76,21 @@ WebAssembly benchmarks, and compression and archive tests.
 * [Sky Harbor](http://127.0.0.1:8000/wgpuquads/) renders instanced sprites
   to a 640 × 384 target. Move with the arrow keys or drag. Space pauses the scene.
   The startup check reads back a test pattern before displaying the scene.
-* [wgpuimage](http://127.0.0.1:8000/wgpuimage/) displays a sampled WebGPU texture.
-  Press **1** for CPU JPEG decoding, **2** for WebGPU JPEG decoding and **3**
-  for the transparent PNG. Press **4** to check upload layout. The five columns
-  should be white, red, green, blue, white above white, cyan, magenta, yellow,
-  white. This exercises padded rows, a flipped BGR patch and a destination
-  offset. Rapidly switching images cancels the previous request.
-  Press **5** for JPEG checks. Look for `JPEG checks: 0 failed` on screen
-  and individual results in the browser console. Keys **6–8** load KTX2
-  assets, **9** checks BC encoding and **0** compresses the decoded JPEG
-  into a BC7 texture. The panel lists the enabled texture families.
+* [Vector fonts](http://127.0.0.1:8000/wgpufont/) runs the desktop font
+  sample with fractional zoom, four hinting modes and OpenType ligatures.
+  Press **S** to cycle preview scale and **F** to toggle fullscreen.
+* [JPEG texture](http://127.0.0.1:8000/wgpuimage/) compares CPU (**1**)
+  and GPU (**2**) decoding. Both run automatically. Press either key or
+  button to repeat that path and cancel any active measurement.
+* [PNG transparency](http://127.0.0.1:8000/wgpupng/) composites a transparent
+  texture over a checkerboard in linear color.
+* [Upload layout](http://127.0.0.1:8000/wgpuupload/) exercises padded rows,
+  a flipped BGR patch and a destination offset. Expect white, red, green,
+  blue, white above white, cyan, magenta, yellow, white.
+* [JPEG verification](http://127.0.0.1:8000/wgpujpeg/) reports channel
+  differences and CPU fallbacks. Look for `JPEG checks: 0 failed`.
+* [Block compression and KTX2](#block-compression-and-ktx2) have separate
+  pages for encoding, hardware sampling and each input format.
 * [jpeg_benchmark](http://127.0.0.1:8000/jpeg_benchmark/) runs the CPU codecs
   in a Web Worker without requiring a GPU. It embeds `conquer.jpg` and runs
   `--nomt --count 10` by default. Mango reports ten decode and encode times, their mean
@@ -102,6 +107,41 @@ cmake --build build --target jpeg_benchmark
 Each example directory is self-contained. Serve its HTML, JS and wasm files
 together over localhost or HTTPS with the wasm MIME type `application/wasm`.
 Only the WebGPU demos, WebGPU tests and Compute JPEG need a WebGPU adapter.
+
+### Vector fonts
+
+The [Vulkan](../../examples/vulkan/font.cpp) and [WebGPU](../../examples/webgpu/wgpufont.cpp)
+examples use the [same drawing code](../../examples/font_sample.hpp).
+Include `<mango/webgpu/font.hpp>` and construct a `webgpu::FontRenderer`
+with the device and color attachment format. Pass either backend to the same UI function.
+
+```cpp
+void drawTitle(mango::font::TextRenderer& renderer, mango::font::Font face, float height)
+{
+    mango::font::TextStyle style { .pixelHeight = height };
+    auto cursor = renderer.cursorTopLeft(face, 16, 24, style);
+    renderer.drawLine(cursor, face, "Office", style);
+}
+```
+
+Load the same font bytes on both platforms. Call `resize(width, height)`
+on the WebGPU renderer when the canvas size changes. Each frame, call
+`beginFrame()`, queue text, then call `encode(encoder, view, width, height)`
+after drawing the background. The pass loads a single-sample color attachment
+and blends over it. Use an opaque UNORM target for comparison with the
+desktop example. Submit all layers before the next `beginFrame()`.
+
+Use the default unhinted outlines for smooth fractional zoom. For static
+text, Light, Medium and Mono use FreeType grid fitting. The demo embeds
+Noto Sans and Great Vibes. Deploy `wgpufont/OFL.txt` with it.
+
+For comparable output, use the same font libraries on both platforms.
+`-DLIBRARY_HARFBUZZ=OFF` disables OpenType shaping.
+`-DLIBRARY_FREETYPE=OFF` selects stb_truetype without hinting or shaping.
+
+`WebGPUWindow::getContentScale()` reports the backing scale, including the
+device texture limit. `setCursorVisible(false)` hides the cursor only over
+the canvas without capturing the pointer. The cube demonstrates this during drag.
 
 ### Standalone Compute JPEG comparison
 
@@ -280,8 +320,11 @@ must cover whole MCU rows. Progressive images, unsupported layouts, scans
 over 32 MiB, coefficient buffers over 128 MiB and unsuccessful GPU verification
 fall back to CPU decoding. Device storage limits also apply.
 
-In `wgpuimage`, compare **1** and **2** on the same JPEG. The first compute
-request builds pipelines. The decoder retains its scratch buffers and one
+In `wgpuimage`, each path decodes the same JPEG once to warm up, then
+runs five sequential requests. Warmup times go to the console only.
+The panel reports median timings and divides the total measured megapixels
+by the sum of the five image-ready intervals for MP/s. The first compute request
+builds pipelines. The decoder retains its scratch buffers and one
 intermediate texture for reuse. Every result owns a separate sRGB texture.
 
 * **Decode** uses WebGPU timestamp queries (`gpu_ns`) for the compute pass,
@@ -292,13 +335,13 @@ intermediate texture for reuse. Every result owns a separate sRGB texture.
 * **Setup to readback** (`compute_us`) includes pipeline setup, allocation,
   submission, GPU work, the copy and the wait for asynchronous status readback.
   It includes the decode interval.
-* **READY** means ready to render. Both modes time the decode request through
+* **CPU IMAGE:** and **GPU IMAGE:** show time until the texture is ready to render. Both modes time the decode request through
   the result callback, when the next draw on the same queue can sample the
   texture. CPU mode reaches this point after queuing the upload. GPU mode
-  waits for verification readback. READY includes the preceding stages and
+  waits for verification readback. The time includes the preceding stages and
   excludes file loading, drawing and presentation.
 
-Key **5** separately reads back full textures and checks each channel against
+[JPEG verification](http://127.0.0.1:8000/wgpujpeg/) reads back full textures and checks each channel against
 the scalar CPU decoder with a tolerance of two levels for color rounding.
 It also verifies fallback for progressive and partial-row restart images.
 
@@ -341,8 +384,11 @@ auto target = caps.select(header);
   a null texture for unsupported requests, including base dimensions
   that are not multiples of four. Keep the original in that case.
 
-In `wgpuimage`, **6** loads ETC1S, **7** loads Zstd UASTC and **8** loads
-HDR UASTC. **9** exercises the selection rules and samples all 13 BC encoder
-variants when available. **0** runs JPEG decode followed by GPU BC7 encoding.
+Open [ETC1S](http://127.0.0.1:8000/wgpuetc1s/),
+[Zstd UASTC](http://127.0.0.1:8000/wgpuuastc/) or
+[HDR UASTC](http://127.0.0.1:8000/wgpuhdr/) to inspect the chosen format.
+[BC encoding](http://127.0.0.1:8000/wgpubc/) exercises the selection rules
+and samples all 13 BC encoder variants when available.
+[JPEG to BC7](http://127.0.0.1:8000/wgpuencode/) runs JPEG decode followed by GPU BC7 encoding.
 Its READY time ends at encode submission, when subsequent draws on that
 queue can sample the output. It does not measure BC7 GPU execution time.

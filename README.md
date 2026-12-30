@@ -77,7 +77,7 @@ Run parallel loops, queue work in order or express dependencies as a task graph.
 
 ![Vulkan font rendering — ligatures and scaled text](docs/vulkan-font-2.png)
 
-`mango::vulkan::FontRenderer` draws text from vector outlines on the GPU. The [font example](examples/vulkan/font.cpp) shows real-time scaling, hinting and OpenType ligatures.
+Vulkan and WebGPU draw text from the same vector outlines. The [desktop](examples/vulkan/font.cpp) and [browser](examples/webgpu/wgpufont.cpp) examples share [drawing code](examples/font_sample.hpp) for real-time scaling, hinting and OpenType ligatures.
 
 ---
 

@@ -1,15 +1,7 @@
-set(ktx_links "")
 set(archive_links "")
-set(block_keys "")
-if (IMAGE_FORMAT_KTX2)
-    set(ktx_links [[
-        <a class="card" href="wgpuimage/#etc1s"><h3>KTX2 · ETC1S</h3><p>Transcode Basis data to a supported block format.</p></a>
-        <a class="card" href="wgpuimage/#uastc"><h3>KTX2 · UASTC</h3><p>Load a Zstd-compressed color texture.</p></a>
-        <a class="card" href="wgpuimage/#hdr"><h3>KTX2 · HDR</h3><p>Compare BC6H support and half-float fallback.</p></a>]])
-    set(block_keys "6  ETC1S   ·   7  UASTC   ·   8  HDR   ·   ")
-endif ()
-set(webgpu_examples wgpubasic wgpuwobble wgpuquads wgpuimage)
+set(webgpu_examples wgpubasic wgpuwobble wgpuquads wgpufont)
 foreach (example IN LISTS webgpu_examples)
+    set(page_title "${example}")
     add_executable(${example} ${example}.cpp)
     target_link_libraries(${example} PRIVATE mango::webgpu)
     set(output "${CMAKE_BINARY_DIR}/site/${example}")
@@ -18,6 +10,13 @@ foreach (example IN LISTS webgpu_examples)
 endforeach ()
 
 target_link_options(wgpuwobble PRIVATE "-sSTACK_SIZE=2097152")
+
+set(font_dir "${CMAKE_CURRENT_SOURCE_DIR}/../vulkan/data/fonts")
+foreach(face IN ITEMS NotoSans-Regular.ttf GreatVibes-Regular.ttf)
+    target_link_options(wgpufont PRIVATE "SHELL:--embed-file \"${font_dir}/${face}@/data/fonts/${face}\"")
+    set_property(TARGET wgpufont APPEND PROPERTY LINK_DEPENDS "${font_dir}/${face}")
+endforeach ()
+configure_file("${font_dir}/OFL.txt" "${CMAKE_BINARY_DIR}/site/wgpufont/OFL.txt" COPYONLY)
 
 # Run CPU tests off the browser UI thread. Each launch gets a fresh filesystem.
 function(browser_test name title description arguments)
@@ -44,22 +43,50 @@ endif ()
 set(benchmark_dir "${CMAKE_CURRENT_SOURCE_DIR}/../image/jpeg_benchmark")
 set(sample "${CMAKE_CURRENT_SOURCE_DIR}/../image/blitter/conquer.jpg")
 set(png_sample "${CMAKE_CURRENT_SOURCE_DIR}/../opengl/data/ball.png")
-target_link_options(wgpuimage PRIVATE "SHELL:--embed-file \"${sample}@/conquer.jpg\""
-    "SHELL:--embed-file \"${png_sample}@/ball.png\"")
-set_property(TARGET wgpuimage PROPERTY LINK_DEPENDS "${sample};${png_sample}")
-if (IMAGE_FORMAT_KTX2)
-    target_compile_definitions(wgpuimage PRIVATE IMAGE_FORMAT_KTX2)
-    foreach(asset IN ITEMS etc1s_red5 uastc_piwelflower uastc_hdr_entrance)
-        set(ktx "${CMAKE_CURRENT_SOURCE_DIR}/../vulkan/data/ktx2/${asset}.ktx2")
-        target_link_options(wgpuimage PRIVATE "SHELL:--embed-file \"${ktx}@/${asset}.ktx2\"")
-        set_property(TARGET wgpuimage APPEND PROPERTY LINK_DEPENDS "${ktx}")
+set(tests "${CMAKE_CURRENT_SOURCE_DIR}/../../tests")
+
+# Each topic links only its own fixtures. Generate the title, card and
+# page together so the launcher always describes the installed build.
+set(image_links "")
+function(image_demo example mode page_title description)
+    add_executable(${example} wgpuimage.cpp)
+    target_link_libraries(${example} PRIVATE mango::webgpu)
+    target_compile_definitions(${example} PRIVATE MANGO_IMAGE_DEMO=${mode})
+    foreach(asset IN LISTS ARGN)
+        get_filename_component(name "${asset}" NAME)
+        target_link_options(${example} PRIVATE "SHELL:--embed-file \"${asset}@/${name}\"")
+        set_property(TARGET ${example} APPEND PROPERTY LINK_DEPENDS "${asset}")
     endforeach ()
-endif ()
+    set(output "${CMAKE_BINARY_DIR}/site/${example}")
+    set_target_properties(${example} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${output}")
+    configure_file(index.html.in "${output}/index.html" @ONLY)
+    string(APPEND image_links
+        "<a class='card' href='${example}/'><h3>${page_title}</h3><p>${description}</p></a>\n")
+    set(image_links "${image_links}" PARENT_SCOPE)
+    set(webgpu_examples ${webgpu_examples} ${example} PARENT_SCOPE)
+endfunction()
+
+image_demo(wgpuimage Jpeg "JPEG texture" "Switch between CPU and GPU decoding of the same photograph." "${sample}")
+image_demo(wgpupng Png "PNG transparency" "Inspect alpha compositing over a checkerboard." "${png_sample}")
+image_demo(wgpuupload Upload "Upload layout" "Check padded rows, flipped pixels and partial updates.")
+set(fixtures "")
 foreach(fixture IN ITEMS gray_huff_seq_rst0 color_huff_seq_rst0 color_huff_prog_rst0 color_huff_seq_rst1)
-    set(jpeg "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/data/jpeg/${fixture}.jpg")
-    target_link_options(wgpuimage PRIVATE "SHELL:--embed-file \"${jpeg}@/${fixture}.jpg\"")
-    set_property(TARGET wgpuimage APPEND PROPERTY LINK_DEPENDS "${jpeg}")
+    list(APPEND fixtures "${tests}/data/jpeg/${fixture}.jpg")
 endforeach ()
+image_demo(wgpujpeg JpegCheck "JPEG verification" "Compare GPU output to scalar CPU pixels and test fallbacks."
+    "${sample}" ${fixtures})
+image_demo(wgpubc BcCheck "BC encoding" "Verify format selection and sample 13 BC encoder variants.")
+image_demo(wgpuencode Encode "JPEG to BC7" "Decode and recompress a full-size texture on the GPU." "${sample}")
+if (IMAGE_FORMAT_KTX2)
+    set(ktx "${CMAKE_CURRENT_SOURCE_DIR}/../vulkan/data/ktx2")
+    image_demo(wgpuetc1s Etc1s "KTX2 · ETC1S" "Transcode Basis data to a supported block format."
+        "${ktx}/etc1s_red5.ktx2")
+    image_demo(wgpuuastc Uastc "KTX2 · UASTC" "Load a Zstd-compressed color texture."
+        "${ktx}/uastc_piwelflower.ktx2")
+    image_demo(wgpuhdr Hdr "KTX2 · HDR" "Inspect BC6H support and half-float fallback."
+        "${ktx}/uastc_hdr_entrance.ktx2")
+endif ()
+
 browser_test(jpeg_benchmark "JPEG benchmark"
     "2560 × 1600 JPEG. Mango runs ten times. Each comparison codec runs once with its own settings."
     "${jpeg_options}'--count', '10', 'conquer.jpg'"
@@ -69,7 +96,6 @@ target_compile_options(jpeg_benchmark PRIVATE --use-port=libjpeg)
 target_link_options(jpeg_benchmark PRIVATE --use-port=libjpeg --embed-file "${sample}@/conquer.jpg")
 set_property(TARGET jpeg_benchmark PROPERTY LINK_DEPENDS "${sample}")
 
-set(tests "${CMAKE_CURRENT_SOURCE_DIR}/../../tests")
 browser_test(aes "AES" "Known answers and throughput for AES-128, AES-192 and AES-256." "" "${tests}/aes.cpp")
 browser_test(hash "Hash" "Digest checks and throughput on a 256 MiB buffer." "" "${tests}/hash.cpp")
 browser_test(checksum "Checksum" "CRC32, CRC32C and Adler-32 on a 256 MiB buffer." "" "${tests}/checksum.cpp")

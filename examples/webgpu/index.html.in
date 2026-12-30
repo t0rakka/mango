@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Mango · @example@</title>
+<title>Mango · @page_title@</title>
 <style>
     body { margin: 0; background: #1a243b; color: white; font: 16px system-ui; }
     canvas { display: block; width: 100vw; height: 100vh; }
@@ -11,7 +11,10 @@
     :fullscreen nav { display: none }
     output { position: fixed; top: 4em; left: 1em; right: 1em; overflow-wrap: anywhere; white-space: pre-line; }
     aside { position: fixed; bottom: 1rem; left: 1rem; right: 1rem; width: fit-content; padding: .6rem .9rem; background: #10192ae6; border-radius: .4rem; pointer-events: none; }
-    .caps { margin-top: .3rem; font-size: .83em; color: #bccce0; }
+    nav.bottom { top: auto; bottom: .8rem; }
+    nav button { color: #b7eadf; background: transparent; border: 1px solid #7998a8; border-radius: .3rem; cursor: pointer; padding: .2rem .45rem; }
+    aside.report { top: 50%; left: 50%; transform: translate(-50%, -50%); bottom: auto; right: auto; width: min(38rem, 85%); max-height: 65vh; overflow: auto; pointer-events: auto; }
+    .report small { white-space: pre-line; font: .9rem/1.6 monospace; }
     small { display: block; margin-top: .3rem; color: #b7eadf; font-variant-numeric: tabular-nums; }
 </style>
 <canvas id="canvas" tabindex="0" autofocus width="1280" height="720"></canvas>
@@ -35,32 +38,77 @@
         document.querySelector('nav').append('Sky Harbor · Arrows or drag to fly · Space to pause');
     if ('@example@' === 'wgpuwobble')
         document.querySelector('nav').append('1–3 Scenes · A Auto · Space Pause · F Fullscreen');
-    if ('@example@' === 'wgpuimage') {
-        const tests = { upload: 4, jpeg: 5, bc: 9, encode: 0, etc1s: 6, uastc: 7, hdr: 8 };
-        Module.initialTest = tests[location.hash.slice(1)] ?? 1;
-        window.addEventListener('hashchange', () => location.reload());
+    const nav = document.querySelector('nav');
+    if ('@example@' === 'wgpufont') {
+        nav.className = 'bottom';
+        nav.append('Vector fonts · S Scale · F Fullscreen');
+    }
+    const mode = '@mode@';
+    if (mode) {
+        nav.append('@page_title@');
         const panel = document.createElement('aside');
-        panel.textContent = '1  CPU JPEG   ·   2  GPU JPEG   ·   3  PNG   ·   4  Upload check   ·   5  Verify JPEG';
-        const blocks = document.createElement('div');
-        blocks.textContent = '@block_keys@9  Verify BC   ·   0  JPEG to BC7';
-        const caps = document.createElement('div');
-        caps.className = 'caps';
+        const report = mode === 'JpegCheck' || mode === 'BcCheck';
+        if (report) {
+            panel.className = 'report';
+            panel.append('@description@');
+        }
         const stats = document.createElement('small');
-        panel.append(blocks, caps, stats);
+        stats.textContent = 'Initializing…';
+        const caps = document.createElement('div');
+        panel.append(caps, stats);
         document.body.append(panel);
+        const rows = new Map();
+        if (mode === 'Jpeg') {
+            caps.textContent = 'conquer.jpg · 2560 × 1600 · 5 warm runs · median times';
+            stats.style.whiteSpace = 'pre-line';
+        }
+        const lines = [];
         Module.print = message => {
             console.log(message);
-            if (message.startsWith('WebGPU texture sampling'))
+            if (mode === 'Jpeg') {
+                const path = message.slice(0, 3);
+                if (path !== 'CPU' && path !== 'GPU') return;
+                // Keep completed results when a key switch interrupts a rerun.
+                if (message.includes('IMAGE:') || message.includes('fallback'))
+                    rows.set(path, message);
+                stats.textContent = ['CPU', 'GPU']
+                    .map(key => key === path ? message : rows.get(key))
+                    .filter(Boolean).join('\n');
+            } else if (message.startsWith('WebGPU texture sampling')) {
                 caps.textContent = message;
-            else
-                if (message.startsWith('WebGPU texture sampling'))
-                caps.textContent = message;
-            else
+            } else if (report) {
+                lines.push(message);
+                stats.textContent = lines.join('\n');
+                panel.scrollTop = panel.scrollHeight;
+            } else {
                 stats.textContent = message;
+            }
         };
+    }
+    let redirect;
+    if (mode === 'Jpeg') {
+        // Preserve bookmarks from the original multi-mode viewer.
+        const old = ['upload', 'jpeg', 'bc', 'encode', 'etc1s', 'uastc', 'hdr'];
+        const topic = location.hash.slice(1);
+        if (old.includes(topic)) redirect = '../wgpu' + topic + '/';
+        for (const [digit, label] of [['1', 'CPU'], ['2', 'GPU']]) {
+            const button = document.createElement('button');
+            button.textContent = digit + ' ' + label;
+            button.onclick = () => {
+                Module.canvas.focus();
+                Module.canvas.dispatchEvent(new KeyboardEvent('keydown', {code: 'Digit' + digit, key: digit}));
+            };
+            nav.append(button);
+        }
     }
     window.addEventListener('error', event => { error.textContent = event.message; });
     window.addEventListener('unhandledrejection', event => { error.textContent = event.reason; });
+    if (redirect) {
+        location.replace(redirect);
+    } else {
+        const script = document.createElement('script');
+        script.src = '@example@.js';
+        document.body.append(script);
+    }
 </script>
-<script src="@example@.js"></script>
 </html>

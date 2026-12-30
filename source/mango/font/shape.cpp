@@ -30,7 +30,7 @@ namespace mango::font
 
             size_t operator () (std::u32string_view text) const noexcept
             {
-                size_t hash = 1469598103934665603ull;
+                size_t hash = size_t(1469598103934665603ull);
                 for (char32_t code : text)
                 {
                     hash ^= size_t(code);
@@ -92,6 +92,10 @@ namespace mango::font
                 it->second.run = run;
                 return;
             }
+
+            // Limit the number of distinct strings retained by dynamic HUDs.
+            if (map.size() >= 1024)
+                map.clear();
 
             ShapeEntry entry;
             entry.height = face.pixelHeight();

@@ -17,6 +17,40 @@ namespace mango::webgpu
         std::fprintf(stderr, "WebGPU: %.*s\n", int(message.size()), message.data());
     }
 
+    void WebGPUWindow::applyCursor(bool visible)
+    {
+        EM_ASM({
+            const canvas = document.querySelector(UTF8ToString($0));
+            if (!canvas) return;
+            if (!$1) {
+                canvas.mangoPreviousCursor = canvas.style.cursor;
+                canvas.style.cursor = 'none';
+            } else if (canvas.mangoPreviousCursor !== undefined) {
+                canvas.style.cursor = canvas.mangoPreviousCursor;
+                delete canvas.mangoPreviousCursor;
+            }
+        }, m_selector.c_str(), visible);
+    }
+
+    void WebGPUWindow::setCursorVisible(bool visible)
+    {
+        if (m_cursorVisible == visible)
+            return;
+        m_cursorVisible = visible;
+        if (m_device && m_running)
+            applyCursor(visible);
+    }
+
+    void WebGPUWindow::toggleFullscreen()
+    {
+        EM_ASM({
+            if (document.fullscreenElement)
+                document.exitFullscreen();
+            else
+                document.documentElement.requestFullscreen();
+        });
+    }
+
     void WebGPUWindow::setInputCallbacks(bool enable)
     {
         const char* canvas = m_selector.c_str();
@@ -146,6 +180,9 @@ namespace mango::webgpu
                 window->m_device = device;
                 window->m_config.device = device;
                 window->m_queue = device.GetQueue();
+                window->m_contentScale = float(emscripten_get_device_pixel_ratio());
+                if (!window->m_cursorVisible)
+                    window->applyCursor(false);
                 window->onDeviceReady();
                 window->setInputCallbacks(true);
                 emscripten_request_animation_frame_loop(frame, new std::shared_ptr<WebGPUWindow>(window));
@@ -159,6 +196,7 @@ namespace mango::webgpu
             return true;
 
         (*owner)->setInputCallbacks(false);
+        (*owner)->applyCursor(true);
         (*owner)->m_surface.Unconfigure();
         delete owner;
         return false;
@@ -177,6 +215,7 @@ namespace mango::webgpu
 
         // Configure sets the canvas backing dimensions. CSS sets its display size.
         double scale = std::min(emscripten_get_device_pixel_ratio(), m_limit / std::max(width, height));
+        m_contentScale = float(scale);
         uint32_t w = std::max(1u, uint32_t(std::round(width * scale)));
         uint32_t h = std::max(1u, uint32_t(std::round(height * scale)));
         if (w != m_config.width || h != m_config.height)

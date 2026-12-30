@@ -76,7 +76,7 @@ namespace
             if (code == "Space")
                 paused = !paused;
             else if (code == "KeyF")
-                EM_ASM({ if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen(); });
+                toggleFullscreen();
             else if (code == "KeyA")
             {
                 cycle = !cycle;

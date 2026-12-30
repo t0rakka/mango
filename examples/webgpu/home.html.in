@@ -40,17 +40,20 @@
             </svg>
             <h3>Sky Harbor</h3><p>Fly an airship with the arrow keys. Inspect sprite flips, clipping and translucent layers.</p>
         </a>
+        <a class="card" href="wgpufont/">
+            <svg viewBox="0 0 260 72" aria-hidden="true">
+                <path d="M56 59H204M56 22H204" stroke="#435574" stroke-dasharray="4 4"/>
+                <text x="74" y="59" font-family="serif" font-size="68" fill="#78ebcf">A</text>
+                <text x="125" y="59" font-family="serif" font-style="italic" font-size="68" fill="#ffb260">fi</text>
+            </svg>
+            <h3>Vector fonts</h3><p>Zoom through glyph outlines and compare hinting and ligatures. Press S to change scale.</p>
+        </a>
     </div>
 </section>
 <section>
     <h2>WebGPU tests</h2>
     <div class="grid">
-        <a class="card" href="wgpuimage/"><h3>Texture viewer</h3><p>Compare JPEG paths, PNG transparency and device features.</p></a>
-        <a class="card" href="wgpuimage/#upload"><h3>Upload layout</h3><p>Padded rows, flipped pixels and partial updates.</p></a>
-        <a class="card" href="wgpuimage/#jpeg"><h3>JPEG verification</h3><p>Compare GPU output to scalar CPU pixels and test fallbacks.</p></a>
-        <a class="card" href="wgpuimage/#bc"><h3>BC encoding</h3><p>Verify format selection and sample 13 BC encoder variants.</p></a>
-        <a class="card" href="wgpuimage/#encode"><h3>JPEG to BC7</h3><p>Decode and recompress a full-size texture on the GPU.</p></a>
-        @ktx_links@
+        @image_links@
     </div>
 </section>
 <section>

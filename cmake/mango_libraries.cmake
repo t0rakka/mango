@@ -439,7 +439,17 @@ if (BUILD_WEBGPU)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${jpeg_wgsl}")
     file(READ "${jpeg_wgsl}" JPEG_SHADER)
     configure_file("${MANGO_SOURCE_DIR}/webgpu/jpeg_shader.hpp.in" webgpu/jpeg_shader.hpp @ONLY)
+    set(font_wgsl "${MANGO_SOURCE_DIR}/webgpu/font.wgsl")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${font_wgsl}")
+    file(READ "${font_wgsl}" FONT_SHADER)
+    configure_file("${MANGO_SOURCE_DIR}/webgpu/font_shader.hpp.in" webgpu/font_shader.hpp @ONLY)
     add_library(mango-webgpu
+        ${MANGO_INCLUDE_DIR}/webgpu/font.hpp
+        ${MANGO_SOURCE_DIR}/webgpu/font.cpp
+        ${MANGO_SOURCE_DIR}/font/renderer.cpp
+        ${MANGO_SOURCE_DIR}/font/glyph.cpp
+        ${MANGO_SOURCE_DIR}/font/layout.cpp
+        ${MANGO_SOURCE_DIR}/font/shape.cpp
         ${MANGO_INCLUDE_DIR}/webgpu/texture_compressor.hpp
         ${MANGO_SOURCE_DIR}/webgpu/texture_compressor.cpp
         ${MANGO_SOURCE_DIR}/webgpu/jpeg_compute.cpp
@@ -456,6 +466,24 @@ if (BUILD_WEBGPU)
     target_link_libraries(mango-webgpu PUBLIC mango-image)
     target_compile_features(mango-webgpu PUBLIC cxx_std_20)
     target_compile_definitions(mango-webgpu PUBLIC MANGO_BUILD_WEBGPU=1)
+    if (LIBRARY_FREETYPE)
+        target_sources(mango-webgpu PRIVATE ${MANGO_SOURCE_DIR}/font/face_freetype.cpp)
+        target_compile_definitions(mango-webgpu PRIVATE MANGO_HAS_FREETYPE)
+        set(font_ports --use-port=freetype)
+        if (LIBRARY_HARFBUZZ)
+            target_compile_definitions(mango-webgpu PRIVATE MANGO_HAS_HARFBUZZ)
+            list(APPEND font_ports --use-port=harfbuzz)
+        endif ()
+        set_source_files_properties(
+            ${MANGO_SOURCE_DIR}/font/face_freetype.cpp
+            ${MANGO_SOURCE_DIR}/font/glyph.cpp
+            ${MANGO_SOURCE_DIR}/font/shape.cpp
+            PROPERTIES COMPILE_OPTIONS "${font_ports}")
+        target_link_options(mango-webgpu INTERFACE ${font_ports})
+    else ()
+        target_sources(mango-webgpu PRIVATE ${MANGO_SOURCE_DIR}/font/face_stb.cpp)
+        target_include_directories(mango-webgpu PRIVATE "${EXTERNAL_SOURCE_DIR}/stb")
+    endif ()
     target_compile_options(mango-webgpu PUBLIC --use-port=emdawnwebgpu)
     target_link_options(mango-webgpu PUBLIC --use-port=emdawnwebgpu
         "-sENVIRONMENT=web,worker" "-sALLOW_MEMORY_GROWTH=1")

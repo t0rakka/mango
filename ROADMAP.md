@@ -2,20 +2,14 @@
 
 ## WebGPU
 
-**Status — experimental.** The browser backend now renders a textured 2D batch. The first full application we want to bring over is
+**Status — experimental.** The browser backend renders textured sprites and vector text. The first full application we want to bring over is
 Commando. Its browser port has not started.
-
-Work on `experimental/webgpu` in the Mango repository. Keep the desktop Vulkan
-backend working throughout. The plan is to merge after the browser backend
-has proved itself in an application and the API has had a review.
 
 ### Resume on a new machine
 
-1. From a Mango clone, run `git fetch origin` and `git switch experimental/webgpu`.
-   Confirm the branch with `git status -sb`. The original development machine
-   used a separate Git worktree. Its directory layout is optional.
+1. Start from the Mango `main` branch. WebGPU is opt-in.
 2. Activate Emscripten 7.0.5 and follow the [build instructions](docs/installation/setup-emscripten.md#build-and-serve).
-   The preset fetches fmt 12.1.0 and Zstd 1.5.7, and the SDK supplies Emdawnwebgpu and libjpeg.
+   The preset fetches fmt 12.1.0 and Zstd 1.5.7, and the SDK supplies Emdawnwebgpu, libjpeg, FreeType and HarfBuzz.
 3. From the Mango root, build and serve the graphics examples and the
    [JPEG benchmark](http://127.0.0.1:8000/jpeg_benchmark/).
 
@@ -52,6 +46,7 @@ for the Flatpak command.
 | Browser runtime | [WebGPUWindow](include/mango/webgpu/webgpu.hpp) and [implementation](source/mango/webgpu/webgpu.cpp) handle asynchronous adapter and device requests, canvas configuration, animation frames, resize and device loss reporting. |
 | Graphics | [wgpubasic](examples/webgpu/wgpubasic.cpp) ports [vkbasic](examples/vulkan/vkbasic.cpp). It exercises indexed geometry, uniform uploads, depth testing, back-face culling and Mango matrices in WGSL. |
 | Textures | [wgpuimage](examples/webgpu/wgpuimage.cpp) uses [TextureDecoder](include/mango/webgpu/texture_decoder.hpp) for CPU JPEG and PNG decoding and optional WebGPU JPEG decoding. It checks flipped partial uploads, format conversion and odd row widths. |
+| Fonts | [Vulkan](examples/vulkan/font.cpp) and [WebGPU](examples/webgpu/wgpufont.cpp) share [layout and drawing](include/mango/font/renderer.hpp) and the [animated example](examples/font_sample.hpp). The [WGSL shader](source/mango/webgpu/font.wgsl) integrates quadratic outlines per fragment. |
 | Demos | [wgpuwobble](examples/webgpu/wgpuwobble.cpp) shares the [Wobble renderer](examples/wobble.hpp) with Vulkan. [Sky Harbor](examples/webgpu/wgpuquads.cpp) draws instanced sprites. |
 | Regression checks | Captured changing frames at 800 × 540 and 630 × 840 backing resolution. Built desktop `vkbasic` and ran the Node `container` example. These were manual checks. |
 
@@ -64,8 +59,22 @@ with pthreads and native filesystem access. Preserve both use cases.
 
 The first implementation is in `5e476b2e`. Linux adapter diagnostics followed
 in `a7baf62e`. Device loss currently stops the loop.
-The cube supports keyboard pause, mouse rotation and focus changes.
+The cube supports keyboard pause, mouse rotation, cursor visibility and focus changes.
 Automatic recovery and audio output remain open.
+
+### Font comparison
+
+The [font demo](examples/font_sample.hpp) uses an 18-second cycle from
+16 to 128 pixels and back. For a repeatable comparison, render at 1280 × 720
+with content and preview scales of 1, using the bundled fonts and an opaque
+UNORM8 target. Compare the Vulkan attachment before resolve with the
+WebGPU canvas at 0, 3, 5.375 and 9 seconds. Exclude the live timing HUD,
+browser focus ring and navigation. The tested Chromium builds differed
+by at most one RGB level across x = [2, 1278) and y = [35, 640).
+
+Check the small text at the 64-pixel tile boundaries and compare Light,
+Medium and Mono at the same size. These checks caught clipping of fractional
+edges and reuse of advances across different hinting modes.
 
 ### JPEG compute
 
@@ -73,7 +82,7 @@ The [WGSL decoder](source/mango/webgpu/jpeg_compute.wgsl) shares JPEG scan
 preparation and Huffman tables with Vulkan. It uploads compressed scan data,
 reconstructs coefficients on the GPU and produces an sRGB texture. In
 `wgpuimage`, keys **1** and **2** compare CPU and compute on the same JPEG.
-Key **5** checks texture bytes and CPU fallback. See the
+The separate `wgpujpeg` page checks texture bytes and CPU fallback. See the
 [setup guide](docs/installation/setup-emscripten.md#webgpu-jpeg-decoding).
 
 The [standalone comparison](examples/webgpu/compute_jpeg.html) times Mango
