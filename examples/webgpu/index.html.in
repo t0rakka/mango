@@ -28,7 +28,7 @@
     };
     if ('@example@' === 'wgpuimage') {
         const panel = document.createElement('aside');
-        panel.textContent = '1  JPEG   ·   2  PNG   ·   3  Upload check';
+        panel.textContent = '1  CPU JPEG   ·   2  GPU JPEG   ·   3  PNG   ·   4  Upload check   ·   5  Verify';
         const stats = document.createElement('small');
         panel.append(stats);
         document.body.append(panel);

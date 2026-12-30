@@ -1,0 +1,5 @@
+#pragma once
+namespace mango::webgpu::detail
+{
+    inline constexpr char jpeg_shader[] = R"wgsl(@JPEG_SHADER@)wgsl";
+}

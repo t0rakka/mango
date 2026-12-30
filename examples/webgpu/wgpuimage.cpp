@@ -4,9 +4,11 @@
 */
 #include <algorithm>
 #include <cstdio>
+#include <mango/core/timer.hpp>
 #include <mango/image/surface.hpp>
 #include <mango/webgpu/texture_decoder.hpp>
 #include <mango/webgpu/webgpu.hpp>
+#include "jpeg_check.hpp"
 
 using namespace mango;
 using namespace mango::webgpu;
@@ -45,6 +47,7 @@ namespace
         u32 m_width = 0, m_height = 0;
         TextureDecoder::Handle m_request = 0;
         std::unique_ptr<TextureDecoder> m_decoder;
+        std::shared_ptr<jpeg_check::Check> m_check;
 
         void display(const wgpu::Texture& texture, wgpu::FilterMode filter)
         {
@@ -64,11 +67,11 @@ namespace
             m_group = device().CreateBindGroup(&group);
         }
 
-        void load(const std::string& filename)
+        void load(const std::string& filename, TextureDecodePath path = TextureDecodePath::Cpu)
         {
             m_decoder->cancel(m_request);
             filesystem::File file(filename);
-            auto request = m_decoder->decode(file, filename, [this, filename](const TextureResult& result)
+            auto request = m_decoder->decode(file, filename, [this, filename, timer = Timer()](const TextureResult& result)
             {
                 if (result.status == TextureStatus::Cancelled)
                     return;
@@ -78,10 +81,26 @@ namespace
                     onError(result.error);
                     return;
                 }
+                const double ready = timer.us() / 1000.0;
                 display(result.image, wgpu::FilterMode::Linear);
-                std::printf("%s  %u x %u  |  CPU decode %.2f ms  |  upload submission %.2f ms\n",
-                    filename.c_str(), m_width, m_height, result.decode_us / 1000.0, result.upload_us / 1000.0);
-            });
+                std::printf("%s  %u x %u  |  READY %.2f ms  |  ", filename.c_str(), m_width, m_height, ready);
+                if (result.path == TextureDecodePath::Compute)
+                {
+                    std::printf("GPU JPEG  |  ");
+                    if (result.gpu_ns)
+                        std::printf("decode %.2f ms  |  ", result.gpu_ns / 1e6);
+                    std::printf("prepare %.2f ms  |  setup to readback %.2f ms\n",
+                        result.prepare_us / 1000.0, result.compute_us / 1000.0);
+                }
+                else
+                {
+                    std::printf("CPU decode %.2f ms  |  upload submission %.2f ms",
+                        result.decode_us / 1000.0, result.upload_us / 1000.0);
+                    if (!result.fallback.empty())
+                        std::printf("  |  CPU fallback: %s", result.fallback.c_str());
+                    std::printf("\n");
+                }
+            }, path);
             m_request = request.handle;
             if (!request)
                 onError(request.error);
@@ -125,7 +144,7 @@ namespace
             desc.vertex.entryPoint = "vs";
             desc.fragment = &fragment;
             m_pipeline = device().CreateRenderPipeline(&desc);
-            m_decoder = std::make_unique<TextureDecoder>(device());
+            m_decoder = std::make_unique<TextureDecoder>(device(), TextureDecoder::Scheduling::Automatic);
             load("conquer.jpg");
         }
 
@@ -136,9 +155,20 @@ namespace
             if (code == "Digit1")
                 load("conquer.jpg");
             else if (code == "Digit2")
-                load("ball.png");
+                load("conquer.jpg", TextureDecodePath::Compute);
             else if (code == "Digit3")
+                load("ball.png");
+            else if (code == "Digit4")
                 pattern();
+            else if (code == "Digit5")
+            {
+                if (!m_check || !m_check->pending)
+                {
+                    m_check = std::make_shared<jpeg_check::Check>();
+                    m_check->device = device();
+                    m_check->run(*m_decoder);
+                }
+            }
             else
                 return false;
             return true;
@@ -146,7 +176,6 @@ namespace
 
         void onDraw(const wgpu::TextureView& target, double) override
         {
-            m_decoder->process();
             wgpu::RenderPassColorAttachment color;
             color.view = target;
             color.loadOp = wgpu::LoadOp::Clear;

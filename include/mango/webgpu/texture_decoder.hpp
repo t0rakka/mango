@@ -26,6 +26,9 @@ namespace mango::webgpu
 
     enum class TextureStatus { Ready, Failed, Cancelled };
 
+    // Compute requests fall back to the CPU when unsupported or unverified.
+    enum class TextureDecodePath { Cpu, Compute };
+
     struct TextureInfo
     {
         u32 width = 0;
@@ -40,6 +43,11 @@ namespace mango::webgpu
         wgpu::Texture image;
         TextureInfo info;
         std::string error;
+        TextureDecodePath path = TextureDecodePath::Cpu;
+        std::string fallback;
+        u64 prepare_us = 0; // JPEG scan and table preparation
+        u64 compute_us = 0; // device setup through asynchronous validation readback
+        u64 gpu_ns = 0; // compute pass timestamps, zero if unavailable
         u64 decode_us = 0;
         u64 upload_us = 0; // allocation and queue write on the CPU, not GPU completion
     };
@@ -61,13 +69,17 @@ namespace mango::webgpu
             explicit operator bool () const { return handle != 0; }
         };
 
-        explicit TextureDecoder(const wgpu::Device& device);
+        // Automatic posts work and callbacks to the owner event loop as
+        // soon as they are ready. Manual leaves scheduling to process().
+        enum class Scheduling { Manual, Automatic };
+        explicit TextureDecoder(const wgpu::Device& device, Scheduling scheduling = Scheduling::Manual);
         ~TextureDecoder();
 
         // Copies compressed input and parses the header immediately. A zero
         // handle reports an error without scheduling a callback. Accepted jobs
         // fire once, including cancellations when the decoder is destroyed.
-        Texture decode(ConstMemory memory, const std::string& filename, Callback callback);
+        Texture decode(ConstMemory memory, const std::string& filename, Callback callback,
+                       TextureDecodePath path = TextureDecodePath::Cpu);
         void cancel(Handle handle);
         // Pump once per frame. Without pthreads one CPU decode runs inline per call.
         void process();
@@ -75,6 +87,6 @@ namespace mango::webgpu
 
     private:
         struct Impl;
-        std::unique_ptr<Impl> m;
+        std::shared_ptr<Impl> m;
     };
 }

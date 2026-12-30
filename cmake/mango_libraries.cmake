@@ -431,12 +431,19 @@ if (BUILD_AUDIO)
 endif ()
 
 if (BUILD_WEBGPU)
+    set(jpeg_wgsl "${MANGO_SOURCE_DIR}/webgpu/jpeg_compute.wgsl")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${jpeg_wgsl}")
+    file(READ "${jpeg_wgsl}" JPEG_SHADER)
+    configure_file("${MANGO_SOURCE_DIR}/webgpu/jpeg_shader.hpp.in" webgpu/jpeg_shader.hpp @ONLY)
     add_library(mango-webgpu
+        ${MANGO_SOURCE_DIR}/webgpu/jpeg_compute.cpp
+        ${MANGO_SOURCE_DIR}/webgpu/jpeg_compute.hpp
         ${MANGO_INCLUDE_DIR}/webgpu/webgpu.hpp
         ${MANGO_INCLUDE_DIR}/webgpu/texture_decoder.hpp
         ${MANGO_SOURCE_DIR}/webgpu/texture_decoder.cpp
         ${MANGO_SOURCE_DIR}/webgpu/webgpu.cpp
     )
+    target_include_directories(mango-webgpu PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/webgpu")
     add_library(mango::webgpu ALIAS mango-webgpu)
     mango_set_library_properties(mango-webgpu)
     mango_apply_shared_config(mango-webgpu)

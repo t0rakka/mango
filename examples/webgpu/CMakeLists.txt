@@ -19,12 +19,12 @@ function(browser_test name title description arguments)
     configure_file(test-worker.js.in "${output}/test-worker.js" @ONLY)
 endfunction()
 
+set(server "${CMAKE_CURRENT_SOURCE_DIR}/server.py")
 if (MANGO_WEBGPU_THREADS)
     set(jpeg_options "")
-    set(server "${CMAKE_CURRENT_SOURCE_DIR}/threaded-server.py")
+    list(APPEND server --threads)
 else ()
     set(jpeg_options "'--nomt', ")
-    set(server -m http.server 8000 --bind 127.0.0.1)
 endif ()
 
 set(benchmark_dir "${CMAKE_CURRENT_SOURCE_DIR}/../image/jpeg_benchmark")
@@ -33,6 +33,11 @@ set(png_sample "${CMAKE_CURRENT_SOURCE_DIR}/../opengl/data/ball.png")
 target_link_options(wgpuimage PRIVATE "SHELL:--embed-file \"${sample}@/conquer.jpg\""
     "SHELL:--embed-file \"${png_sample}@/ball.png\"")
 set_property(TARGET wgpuimage PROPERTY LINK_DEPENDS "${sample};${png_sample}")
+foreach(fixture IN ITEMS gray_huff_seq_rst0 color_huff_seq_rst0 color_huff_prog_rst0 color_huff_seq_rst1)
+    set(jpeg "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/data/jpeg/${fixture}.jpg")
+    target_link_options(wgpuimage PRIVATE "SHELL:--embed-file \"${jpeg}@/${fixture}.jpg\"")
+    set_property(TARGET wgpuimage APPEND PROPERTY LINK_DEPENDS "${jpeg}")
+endforeach ()
 browser_test(jpeg_benchmark "JPEG benchmark"
     "2560 × 1600 JPEG. Mango runs ten times. Each comparison codec runs once with its own settings."
     "${jpeg_options}'--count', '10', 'conquer.jpg'"

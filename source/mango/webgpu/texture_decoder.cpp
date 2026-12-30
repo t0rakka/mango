@@ -5,11 +5,17 @@
 #include <algorithm>
 #include <atomic>
 #include <list>
+#include <emscripten/promise.h>
+#if defined(__EMSCRIPTEN_PTHREADS__)
+#include <emscripten/proxying.h>
+#include <pthread.h>
+#endif
 #include <mango/core/buffer.hpp>
 #include <mango/core/thread.hpp>
 #include <mango/core/timer.hpp>
 #include <mango/image/surface.hpp>
 #include <mango/webgpu/texture_decoder.hpp>
+#include "jpeg_compute.hpp"
 
 namespace mango::webgpu
 {
@@ -87,7 +93,7 @@ namespace mango::webgpu
         return texture;
     }
 
-    struct TextureDecoder::Impl
+    struct TextureDecoder::Impl : std::enable_shared_from_this<TextureDecoder::Impl>
     {
         struct Job
         {
@@ -96,17 +102,30 @@ namespace mango::webgpu
             Callback callback;
             TextureResult result;
             std::unique_ptr<image::Bitmap> bitmap;
+            std::unique_ptr<detail::JpegScan> scan;
+            std::shared_ptr<detail::JpegTicket> ticket;
             std::atomic<bool> cancelled { false };
             std::atomic<bool> done { false };
+            bool inlineScan = false;
 
             Job(ConstMemory memory, const std::string& filename, Callback callback)
                 : input(memory), decoder(input, filename), callback(std::move(callback))
             {
             }
 
+            bool prepareScan()
+            {
+                Timer timer;
+                bool ok = scan->prepare(input, result.info, result.fallback);
+                result.prepare_us = timer.us();
+                if (!ok)
+                    scan.reset();
+                return ok;
+            }
+
             void run()
             {
-                if (cancelled)
+                if (cancelled || (scan && prepareScan()))
                     return;
 
                 Timer timer;
@@ -125,16 +144,84 @@ namespace mango::webgpu
         };
 
         wgpu::Device device;
+        detail::JpegCompute compute;
         Handle next = 1;
         std::list<std::unique_ptr<Job>> jobs;
         ConcurrentQueue workers { "webgpu.textures" };
         bool closing = false;
+
+        Scheduling scheduling = Scheduling::Manual;
+#if defined(__EMSCRIPTEN_PTHREADS__)
+        pthread_t owner = pthread_self();
+#endif
+
+        void process();
+
+        // Post one turn per completed stage. A weak reference lets destruction
+        // cancel jobs even when the browser still has events queued for them.
+        void wake()
+        {
+            if (scheduling == Scheduling::Manual)
+                return;
+#if defined(__EMSCRIPTEN_PTHREADS__)
+            if (!pthread_equal(owner, pthread_self()))
+            {
+                static emscripten::ProxyingQueue events;
+                events.proxyAsync(owner, [weak = weak_from_this()]
+                {
+                    if (auto self = weak.lock(); self && !self->closing)
+                        self->process();
+                });
+                return;
+            }
+#endif
+            // A resolved promise runs after the current browser callback
+            // returns, without waiting for another animation frame.
+            auto ready = emscripten_promise_create();
+            auto turn = emscripten_promise_then(ready, [](void**, void* data, void*)
+            {
+                std::unique_ptr<std::weak_ptr<Impl>> weak(static_cast<std::weak_ptr<Impl>*>(data));
+                if (auto self = weak->lock(); self && !self->closing)
+                    self->process();
+                return EM_PROMISE_FULFILL;
+            }, nullptr, new std::weak_ptr<Impl>(weak_from_this()));
+            emscripten_promise_resolve(ready, EM_PROMISE_FULFILL, nullptr);
+            emscripten_promise_destroy(turn);
+            emscripten_promise_destroy(ready);
+        }
+
+        void schedule(std::unique_ptr<Job> job)
+        {
+            jobs.push_back(std::move(job));
+#if defined(__EMSCRIPTEN_PTHREADS__)
+            auto ptr = jobs.back().get();
+            // For short scans the worker round trip can cost several frames
+            // under browser input prioritization. Keep CPU fallback on the pool.
+            ptr->inlineScan = scheduling == Scheduling::Automatic && ptr->scan && ptr->input.size() <= (1u << 20);
+            if (ptr->inlineScan)
+            {
+                ptr->done = true;
+                wake();
+                return;
+            }
+            ptr->done = false;
+            workers.enqueue([this, ptr]
+            {
+                ptr->run();
+                ptr->done.store(true, std::memory_order_release);
+                wake();
+            });
+#else
+            wake();
+#endif
+        }
     };
 
-    TextureDecoder::TextureDecoder(const wgpu::Device& device)
-        : m(std::make_unique<Impl>())
+    TextureDecoder::TextureDecoder(const wgpu::Device& device, Scheduling scheduling)
+        : m(std::make_shared<Impl>())
     {
         m->device = device;
+        m->scheduling = scheduling;
     }
 
     TextureDecoder::~TextureDecoder()
@@ -149,7 +236,8 @@ namespace mango::webgpu
         process();
     }
 
-    TextureDecoder::Texture TextureDecoder::decode(ConstMemory memory, const std::string& filename, Callback callback)
+    TextureDecoder::Texture TextureDecoder::decode(ConstMemory memory, const std::string& filename, Callback callback,
+                                                   TextureDecodePath path)
     {
         Texture texture;
         if (m->closing || !memory.address || !memory.size || !callback)
@@ -171,14 +259,14 @@ namespace mango::webgpu
             header.linear ? wgpu::TextureFormat::RGBA8Unorm : wgpu::TextureFormat::RGBA8UnormSrgb };
         job->result.handle = texture.handle;
         job->result.info = texture.info;
-        m->jobs.push_back(std::move(job));
-#if defined(__EMSCRIPTEN_PTHREADS__)
-        m->workers.enqueue([ptr = m->jobs.back().get()]
+        if (path == TextureDecodePath::Compute)
         {
-            ptr->run();
-            ptr->done.store(true, std::memory_order_release);
-        });
-#endif
+            if (memory.size >= 2 && memory.address[0] == 0xff && memory.address[1] == 0xd8 && !header.linear)
+                job->scan = std::make_unique<detail::JpegScan>();
+            else
+                job->result.fallback = "requires an 8-bit JPEG";
+        }
+        m->schedule(std::move(job));
         return texture;
     }
 
@@ -202,35 +290,78 @@ namespace mango::webgpu
 
     void TextureDecoder::process()
     {
-        // Retire one upload per frame. A callback can submit or cancel jobs.
-        while (!m->jobs.empty())
+        m->process();
+    }
+
+    void TextureDecoder::Impl::process()
+    {
+        // Retire one upload per call. A callback can submit or cancel jobs.
+        while (!jobs.empty())
         {
-            auto it = m->jobs.begin();
-#if defined(__EMSCRIPTEN_PTHREADS__)
-            it = std::find_if(it, m->jobs.end(), [](const auto& job)
+            auto it = std::find_if(jobs.begin(), jobs.end(), [](const auto& job)
             {
-                return job->done.load(std::memory_order_acquire);
-            });
-            if (it == m->jobs.end())
-                return;
+#if defined(__EMSCRIPTEN_PTHREADS__)
+                if (!job->done.load(std::memory_order_acquire))
+                    return false;
 #endif
+                return job->cancelled || !job->ticket || (job->ticket->mapped && job->ticket->validated);
+            });
+            if (it == jobs.end())
+                return;
             auto job = std::move(*it);
-            m->jobs.erase(it);
+            jobs.erase(it);
             auto& result = job->result;
             if (job->cancelled)
             {
                 result.status = TextureStatus::Cancelled;
                 result.error.clear();
             }
+            else if (job->ticket)
+            {
+                result.gpu_ns = job->ticket->gpu_ns;
+                result.compute_us = job->ticket->elapsed_us;
+                if (!job->ticket->error.empty())
+                {
+                    result.fallback = job->ticket->error;
+                    job->ticket.reset();
+                    schedule(std::move(job));
+                    return;
+                }
+                result.image = job->ticket->image;
+                result.status = TextureStatus::Ready;
+                result.path = TextureDecodePath::Compute;
+            }
             else
             {
-#if !defined(__EMSCRIPTEN_PTHREADS__)
+#if defined(__EMSCRIPTEN_PTHREADS__)
+                if (job->inlineScan && !job->prepareScan())
+                {
+                    schedule(std::move(job));
+                    return;
+                }
+#else
                 job->run();
 #endif
+                if (job->scan)
+                {
+                    job->ticket = compute.submit(device, *job->scan);
+                    if (scheduling == Scheduling::Automatic)
+                    {
+                        job->ticket->notify = [weak = weak_from_this()]
+                        {
+                            if (auto self = weak.lock())
+                                self->wake();
+                        };
+                        job->ticket->checkReady();
+                    }
+                    job->scan.reset();
+                    jobs.push_back(std::move(job));
+                    return;
+                }
                 if (job->bitmap)
                 {
                     Timer timer;
-                    result.image = createTexture(m->device, *job->bitmap, result.info.format);
+                    result.image = createTexture(device, *job->bitmap, result.info.format);
                     result.upload_us = timer.us();
                     if (result.image)
                         result.status = TextureStatus::Ready;

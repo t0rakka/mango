@@ -52,7 +52,7 @@ for the Flatpak command.
 | --- | --- |
 | Browser runtime | [WebGPUWindow](include/mango/webgpu/webgpu.hpp) and [implementation](source/mango/webgpu/webgpu.cpp) handle asynchronous adapter and device requests, canvas configuration, animation frames, resize and device loss reporting. |
 | Graphics | [wgpubasic](examples/webgpu/wgpubasic.cpp) ports [vkbasic](examples/vulkan/vkbasic.cpp). It exercises indexed geometry, uniform uploads, depth testing, back-face culling and Mango matrices in WGSL. |
-| Textures | [wgpuimage](examples/webgpu/wgpuimage.cpp) uses the [CPU decoder](include/mango/webgpu/texture_decoder.hpp) for JPEG and PNG. It checks flipped partial uploads, format conversion and odd row widths. |
+| Textures | [wgpuimage](examples/webgpu/wgpuimage.cpp) uses [TextureDecoder](include/mango/webgpu/texture_decoder.hpp) for CPU JPEG and PNG decoding and optional WebGPU JPEG decoding. It checks flipped partial uploads, format conversion and odd row widths. |
 | Compute | [wgpuwobble](examples/webgpu/wgpuwobble.cpp) ports [wobble](examples/vulkan/wobble.cpp). A compute pass updates a persistent 360 × 200 phosphor buffer. A render pass draws the trace and CRT grid. |
 | Regression checks | Captured changing frames at 800 × 540 and 630 × 840 backing resolution. Built desktop `vkbasic` and ran the Node `container` example. These were manual checks. |
 
@@ -68,19 +68,20 @@ in `a7baf62e`. Device loss currently stops the loop.
 The cube supports keyboard pause, mouse rotation and focus changes.
 Automatic recovery and audio output remain open.
 
-### JPEG compute investigation
+### JPEG compute
 
-Measure time to first usable texture against `wgpuimage` on the same adapter.
-Include preparation, transfer and GPU work. A short queue write does not
-measure GPU completion. For the 2560 × 1600 4:4:4 JPEG, RGBA8 costs 15.625 MiB.
-Uploading dense 16-bit DCT coefficients would cost 23.4375 MiB before tables.
-A GPU inverse DCT alone can therefore increase transfer size. Compare a
-reduced CPU inverse DCT for small displays before implementing GPU decoding.
+The [WGSL decoder](source/mango/webgpu/jpeg_compute.wgsl) shares JPEG scan
+preparation and Huffman tables with Vulkan. It uploads compressed scan data,
+reconstructs coefficients on the GPU and produces an sRGB texture. In
+`wgpuimage`, keys **1** and **2** compare CPU and compute on the same JPEG.
+Key **5** checks texture bytes and CPU fallback. See the
+[setup guide](docs/installation/setup-emscripten.md#webgpu-jpeg-decoding).
 
-For full resolution, investigate reusing the JPEG parsing and scan preparation
-from the Vulkan implementation. Measure a WGSL path that takes compressed
-scan data and keeps coefficients on the GPU. Account for intermediate buffer
-limits and retain CPU fallback for unsupported images.
+Next, measure time to first usable texture on both paths with the same queue
+completion point. The GPU timer covers the compute pass. Measure the
+remaining cost of texture copies and browser readback separately. Evaluate
+pipeline prewarming and fewer Huffman synchronization passes against a
+larger set of game assets and adapters.
 
 ### Next milestone — textured quads
 
