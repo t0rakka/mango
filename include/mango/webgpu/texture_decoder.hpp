@@ -17,12 +17,17 @@ namespace mango::image
 
 namespace mango::webgpu
 {
+    // Clamp uses linear filtering. Tile wraps a triangle filter around both axes.
+    enum class TextureMipmapMode { None, Clamp, Tile };
+    u32 textureLevelCount(u32 width, u32 height);
+
     // Base level, 2D RGBA8Unorm, RGBA8UnormSrgb or RGBA16Float. The source can be released
     // on return. Use a Surface subrectangle to select part of a larger image.
     bool uploadTexture(const wgpu::Queue& queue, const wgpu::Texture& texture,
                        const image::Surface& source, u32 x = 0, u32 y = 0);
     wgpu::Texture createTexture(const wgpu::Device& device, const image::Surface& source,
-                                wgpu::TextureFormat format = wgpu::TextureFormat::RGBA8Unorm);
+                                wgpu::TextureFormat format = wgpu::TextureFormat::RGBA8Unorm,
+                                TextureMipmapMode mipmaps = TextureMipmapMode::None);
 
     enum class TextureStatus { Ready, Failed, Cancelled };
 
@@ -35,6 +40,7 @@ namespace mango::webgpu
         u32 width = 0;
         u32 height = 0;
         wgpu::TextureFormat format = wgpu::TextureFormat::Undefined;
+        u32 levels = 1;
     };
 
     struct TextureResult
@@ -80,8 +86,11 @@ namespace mango::webgpu
         // Copies compressed input and parses the header immediately. A zero
         // handle reports an error without scheduling a callback. Accepted jobs
         // fire once, including cancellations when the decoder is destroyed.
+        // Like Vulkan, generate from level zero. Requesting mipmaps bypasses
+        // native block upload because compressed levels cannot be render targets.
         Texture decode(ConstMemory memory, const std::string& filename, Callback callback,
-                       TextureDecodePath path = TextureDecodePath::Cpu);
+                       TextureDecodePath path = TextureDecodePath::Cpu,
+                       TextureMipmapMode mipmaps = TextureMipmapMode::None);
         void cancel(Handle handle);
         // Pump once per frame. Without pthreads one CPU decode runs inline per call.
         void process();

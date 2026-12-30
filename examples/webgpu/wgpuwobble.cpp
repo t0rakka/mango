@@ -11,7 +11,8 @@ using namespace mango::webgpu;
 
 namespace
 {
-    // Match VulkanFramebuffer's nearest sampling, SDR tone map and sRGB output.
+    // VulkanFramebuffer writes the SDR tone map directly to a UNORM target.
+    // Applying an additional sRGB curve here would lift the shadows.
     constexpr auto shader = R"(
         struct Vertex {
             @builtin(position) position: vec4f,
@@ -25,9 +26,7 @@ namespace
         @fragment fn fs(v: Vertex) -> @location(0) vec4f {
             let xy = min(vec2u(v.uv * vec2f(512,288)),vec2u(511,287));
             let hdr = max(pixels[xy.y*512u+xy.x].rgb,vec3f(0));
-            let c = hdr / (1.0+hdr);
-            let srgb = select(1.055*pow(c,vec3f(1.0/2.4))-0.055,12.92*c,c<=vec3f(0.0031308));
-            return vec4f(srgb,1);
+            return vec4f(hdr / (1.0 + hdr), 1);
         }
     )";
 

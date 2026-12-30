@@ -7,7 +7,7 @@
 #include <memory>
 #include <string>
 #include <vector>
-#include <mango/webgpu/texture_decoder.hpp>
+#include "mipmap.hpp"
 
 namespace mango::webgpu::detail
 {
@@ -52,6 +52,7 @@ namespace mango::webgpu::detail
         void initialize(const wgpu::Device& device);
 
     public:
-        std::shared_ptr<JpegTicket> submit(const wgpu::Device& device, const JpegScan& scan);
+        std::shared_ptr<JpegTicket> submit(const wgpu::Device& device, const JpegScan& scan,
+                                           TextureMipmapMode mipmaps, MipGenerator& generator);
     };
 }

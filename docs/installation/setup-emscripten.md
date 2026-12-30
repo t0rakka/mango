@@ -79,6 +79,12 @@ WebAssembly benchmarks, and compression and archive tests.
 * [Vector fonts](http://127.0.0.1:8000/wgpufont/) runs the desktop font
   sample with fractional zoom, four hinting modes and OpenType ligatures.
   Press **S** to cycle preview scale and **F** to toggle fullscreen.
+* [Mipmap filtering](http://127.0.0.1:8000/wgpumipmap/) uses the same keys
+  as the Vulkan mipmap demo. Press **1** for rotating cubes at three distances,
+  **2** for a 6× nearest-neighbor enlargement of the rendered far row, or **3**
+  for a scrolling ground plane split into unfiltered, trilinear and 16×
+  anisotropic thirds. Hold **Space** to slow down and release it to resume
+  normal speed. **F** toggles fullscreen.
 * [JPEG texture](http://127.0.0.1:8000/wgpuimage/) compares CPU (**1**)
   and GPU (**2**) decoding. Both run automatically. Press either key or
   button to repeat that path and cancel any active measurement.
@@ -293,9 +299,39 @@ CPU decode and texture allocation plus queue write time separately. These
 exclude header parsing, queue wait and GPU execution. Ready means the image
 can be sampled by later commands on the same queue.
 
-The initial path decodes the base image to RGBA8. It selects a linear or
-sRGB texture from the header and does not apply ICC transforms, generate
-mipmaps or retain HDR precision.
+The default CPU path decodes the base image to linear or sRGB RGBA8
+according to the header. It does not apply ICC transforms.
+
+### Mipmaps
+
+By default, textures have one level. Request a full chain with
+`TextureMipmapMode::Clamp` for photographs or `TextureMipmapMode::Tile`
+for repeating textures. Both modes generate levels from the decoded base
+on the GPU. The request and callback report the chain length in
+`info.levels`, including the base and the final 1 × 1 level.
+
+```cpp
+using namespace mango::webgpu;
+
+auto request = decoder.decode(bytes, "scene.jpg", callback,
+    TextureDecodePath::Compute, TextureMipmapMode::Clamp);
+auto tile = createTexture(device, surface, wgpu::TextureFormat::RGBA8UnormSrgb,
+    TextureMipmapMode::Tile);
+```
+
+Clamp uses linear sampling at each destination pixel center. Tile wraps a
+triangle filter across opposite edges. sRGB textures are filtered in linear
+light. A partial `uploadTexture()` updates level zero only. Recreate the
+chain after editing its base. When requesting mipmaps for compressed files,
+the decoder falls back to pixels and generates a new chain. It does not
+import precomputed mip levels.
+
+Use a full texture view and set the sampler's minification, magnification
+and mipmap filters to linear. For anisotropic sampling, also set
+`maxAnisotropy` above 1. The [browser example](../../examples/webgpu/wgpumipmap.cpp)
+shares the [cube geometry and camera](../../examples/mipmap_demo.hpp) with
+Vulkan. Its startup test reads back odd-sized reductions, wrapped edges,
+sRGB color and alpha.
 
 ### WebGPU JPEG decoding
 
@@ -383,12 +419,14 @@ auto target = caps.select(header);
   `TC::BC6H_UF16` for nonnegative HDR without alpha. The encoder returns
   a null texture for unsupported requests, including base dimensions
   that are not multiples of four. Keep the original in that case.
+  The encoder preserves every supplied mip level. It repeats edge texels
+  to fill partial blocks in smaller levels, including the 1 × 1 tail.
 
 Open [ETC1S](http://127.0.0.1:8000/wgpuetc1s/),
 [Zstd UASTC](http://127.0.0.1:8000/wgpuuastc/) or
 [HDR UASTC](http://127.0.0.1:8000/wgpuhdr/) to inspect the chosen format.
 [BC encoding](http://127.0.0.1:8000/wgpubc/) exercises the selection rules
-and samples all 13 BC encoder variants when available.
-[JPEG to BC7](http://127.0.0.1:8000/wgpuencode/) runs JPEG decode followed by GPU BC7 encoding.
+and samples four levels of all 13 BC encoder variants when available.
+[JPEG to BC7](http://127.0.0.1:8000/wgpuencode/) decodes the JPEG, generates 12 mip levels and encodes them as BC7 on the GPU.
 Its READY time ends at encode submission, when subsequent draws on that
 queue can sample the output. It does not measure BC7 GPU execution time.

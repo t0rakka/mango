@@ -78,7 +78,7 @@ namespace bc_check
             TC::BC2_UNORM, TC::BC2_UNORM_SRGB, TC::BC3_UNORM, TC::BC3_UNORM_SRGB,
             TC::BC4_UNORM, TC::BC5_UNORM, TC::BC6H_UF16, TC::BC7_UNORM, TC::BC7_UNORM_SRGB
         };
-        static constexpr size_t stride = 12*8*4*sizeof(float);
+        static constexpr size_t stride = (12*8 + 3)*4*sizeof(float);
         static constexpr size_t bytes = std::size(formats)*stride;
         auto read = createBuffer(device, BufferUsage::CopyDst | BufferUsage::MapRead, bytes);
         auto out = createBuffer(device, BufferUsage::Storage | BufferUsage::CopySrc, stride);
@@ -89,6 +89,11 @@ namespace bc_check
             @compute @workgroup_size(12,8)
             fn check(@builtin(local_invocation_id) id: vec3u) {
                 samples[id.y*12u+id.x] = textureLoad(tex,id.xy,0);
+                // Probe the last logical texel of each padded level.
+                if id.y == 0u && id.x < 3u {
+                    let level = id.x + 1u;
+                    samples[96u + id.x] = textureLoad(tex, textureDimensions(tex, level) - 1u, level);
+                }
             }
         )");
         desc.compute.entryPoint = "check";
@@ -106,7 +111,7 @@ namespace bc_check
                 p[3] = p[0];
             }
         }
-        auto input = createTexture(device, *reference);
+        auto input = createTexture(device, *reference, TF::RGBA8Unorm, TextureMipmapMode::Clamp);
         image::Bitmap hdr(12, 8, image::Format(64, image::Format::FLOAT16, image::Format::RGBA, 16,16,16,16));
         for (int i = 0; i < 96; ++i)
         {
@@ -116,11 +121,12 @@ namespace bc_check
                 dst[c] = src[c] * (4.0f / 255.0f);
             dst[3] = 1.0f;
         }
-        auto hdrInput = createTexture(device, hdr, TF::RGBA16Float);
+        auto hdrInput = createTexture(device, hdr, TF::RGBA16Float, TextureMipmapMode::Clamp);
         for (size_t n = 0; n < std::size(formats); ++n)
         {
             auto texture = compressor.compress(formats[n] == TC::BC6H_UF16 ? hdrInput : input, formats[n]);
-            if (!texture || texture.GetFormat() != TextureCapabilities(device).blockFormat(formats[n]))
+            if (!texture || texture.GetMipLevelCount() != 4 ||
+                texture.GetFormat() != TextureCapabilities(device).blockFormat(formats[n]))
             {
                 std::printf("BC output format failed at %zu\n", n);
                 return;
@@ -176,6 +182,15 @@ namespace bc_check
                             peak = std::isfinite(v) ? std::max(peak, std::abs(v-expected)) : 1;
                         }
                     }
+                    // Each reduced level averages the red checkerboard.
+                    // BC1 punch-through may quantize half alpha to transparent.
+                    for (int level = 1; level < 4; ++level, src += 4)
+                    {
+                        if (punch && src[3] == 0)
+                            continue;
+                        const float r = fmt == TC::BC6H_UF16 ? src[0] * 0.25f : src[0];
+                        peak = std::isfinite(r) ? std::max(peak, std::abs(r - 0.5f)) : 1;
+                    }
                     if (peak > 0.045f)
                     {
                         std::printf("BC format %x peak error %.4f\n",fmt,peak);
@@ -183,6 +198,7 @@ namespace bc_check
                     }
                 }
                 read.Unmap();
+                std::puts("Checked mip levels 12x8, 6x4, 3x2 and 1x1");
                 std::printf("BC checks: %u failed out of %zu\n",failures,std::size(formats));
             });
     }

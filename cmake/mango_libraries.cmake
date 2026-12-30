@@ -456,6 +456,7 @@ if (BUILD_WEBGPU)
         ${MANGO_SOURCE_DIR}/webgpu/jpeg_compute.hpp
         ${MANGO_INCLUDE_DIR}/webgpu/webgpu.hpp
         ${MANGO_INCLUDE_DIR}/webgpu/texture_decoder.hpp
+        ${MANGO_SOURCE_DIR}/webgpu/mipmap.cpp
         ${MANGO_SOURCE_DIR}/webgpu/texture_decoder.cpp
         ${MANGO_SOURCE_DIR}/webgpu/webgpu.cpp
     )

@@ -100,8 +100,17 @@ device sampling, Basis transcode targets and available WGSL encoders.
 hardware sampling of [BC encoder](source/mango/webgpu/bc_encode.wgsl)
 outputs. See the [setup guide](docs/installation/setup-emscripten.md#block-compression-and-ktx2).
 Further work includes measuring encoding quality and GPU time, testing
-ETC2 and ASTC hardware, adding compressed mip chains and porting additional
+ETC2 and ASTC hardware, importing precomputed file mip chains and porting additional
 Vulkan compute codecs and ICC conversion.
+
+### Mipmap filtering
+
+[WebGPU](examples/webgpu/wgpumipmap.cpp) and [Vulkan](examples/vulkan/vkmipmap.cpp)
+share a nine-cube filtering comparison. The [WebGPU generator](source/mango/webgpu/mipmap.cpp)
+supports Clamp and Tile for RGBA8, sRGB and RGBA16Float. The BC encoder
+preserves the input chain, including sub-block sizes. The browser checks
+read back odd-sized reductions, wrapped edges, sRGB and alpha, and sample
+all four levels of a 12 × 8 texture for each supported BC variant.
 
 ### Textured quads
 

@@ -17,6 +17,7 @@
 #include <mango/webgpu/texture_decoder.hpp>
 #include <mango/webgpu/texture_compressor.hpp>
 #include "jpeg_compute.hpp"
+#include "mipmap.hpp"
 
 namespace mango::webgpu
 {
@@ -87,8 +88,9 @@ namespace mango::webgpu
         return true;
     }
 
-    wgpu::Texture createTexture(const wgpu::Device& device, const image::Surface& source,
-                                wgpu::TextureFormat format)
+    static wgpu::Texture createTexture(const wgpu::Device& device, const image::Surface& source,
+                                       wgpu::TextureFormat format, TextureMipmapMode mipmaps,
+                                       detail::MipGenerator& generator)
     {
         if (!supported(format) || !fits(device, source.width, source.height))
             return {};
@@ -97,10 +99,29 @@ namespace mango::webgpu
         desc.size = { u32(source.width), u32(source.height), 1 };
         desc.format = format;
         desc.usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst;
+        if (mipmaps != TextureMipmapMode::None)
+        {
+            desc.mipLevelCount = textureLevelCount(desc.size.width, desc.size.height);
+            desc.usage |= wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::CopySrc;
+        }
         auto texture = device.CreateTexture(&desc);
         if (!uploadTexture(device.GetQueue(), texture, source))
             return {};
+        if (desc.mipLevelCount > 1)
+        {
+            auto encoder = device.CreateCommandEncoder();
+            generator.encode(device, encoder, texture, mipmaps);
+            auto commands = encoder.Finish();
+            device.GetQueue().Submit(1, &commands);
+        }
         return texture;
+    }
+
+    wgpu::Texture createTexture(const wgpu::Device& device, const image::Surface& source,
+                                wgpu::TextureFormat format, TextureMipmapMode mipmaps)
+    {
+        detail::MipGenerator generator;
+        return createTexture(device, source, format, mipmaps, generator);
     }
 
     struct TextureDecoder::Impl : std::enable_shared_from_this<TextureDecoder::Impl>
@@ -113,6 +134,7 @@ namespace mango::webgpu
             TextureResult result;
             std::unique_ptr<image::Bitmap> bitmap;
             BlockTarget target;
+            TextureMipmapMode mipmaps = TextureMipmapMode::None;
             ConstMemory blocks; // owned by decoder or input until WriteTexture returns
             std::unique_ptr<detail::JpegScan> scan;
             std::shared_ptr<detail::JpegTicket> ticket;
@@ -217,6 +239,7 @@ namespace mango::webgpu
 
         wgpu::Device device;
         detail::JpegCompute compute;
+        detail::MipGenerator generator;
         TextureCapabilities capabilities;
         Handle next = 1;
         std::list<std::unique_ptr<Job>> jobs;
@@ -311,7 +334,7 @@ namespace mango::webgpu
     }
 
     TextureDecoder::Texture TextureDecoder::decode(ConstMemory memory, const std::string& filename, Callback callback,
-                                                   TextureDecodePath path)
+                                                   TextureDecodePath path, TextureMipmapMode mipmaps)
     {
         Texture texture;
         if (m->closing || !memory.address || !memory.size || !callback)
@@ -344,14 +367,20 @@ namespace mango::webgpu
             }
             texture.info.format = wgpu::TextureFormat::RGBA16Float;
         }
+        job->mipmaps = mipmaps;
+        if (mipmaps != TextureMipmapMode::None)
+            texture.info.levels = textureLevelCount(texture.info.width, texture.info.height);
         job->result.handle = texture.handle;
         job->result.info = texture.info;
         if (path == TextureDecodePath::Blocks ||
             (path == TextureDecodePath::Compute && (header.compression || header.supercompression)))
         {
-            job->target = m->capabilities.select(header);
+            if (mipmaps == TextureMipmapMode::None)
+                job->target = m->capabilities.select(header);
             if (job->target)
                 texture.info.format = job->target.format;
+            else if (mipmaps != TextureMipmapMode::None)
+                job->result.fallback = "generating mipmaps from decoded pixels";
             else
                 job->result.fallback = "no compatible native block format or extent";
         }
@@ -440,7 +469,7 @@ namespace mango::webgpu
 #endif
                 if (job->scan)
                 {
-                    job->ticket = compute.submit(device, *job->scan);
+                    job->ticket = compute.submit(device, *job->scan, job->mipmaps, generator);
                     if (scheduling == Scheduling::Automatic)
                     {
                         job->ticket->notify = [weak = weak_from_this()]
@@ -459,7 +488,7 @@ namespace mango::webgpu
                 else if (job->bitmap)
                 {
                     Timer timer;
-                    result.image = createTexture(device, *job->bitmap, result.info.format);
+                    result.image = createTexture(device, *job->bitmap, result.info.format, job->mipmaps, generator);
                     result.upload_us = timer.us();
                     if (result.image)
                         result.status = TextureStatus::Ready;

@@ -11,6 +11,7 @@
     :fullscreen nav { display: none }
     output { position: fixed; top: 4em; left: 1em; right: 1em; overflow-wrap: anywhere; white-space: pre-line; }
     aside { position: fixed; bottom: 1rem; left: 1rem; right: 1rem; width: fit-content; padding: .6rem .9rem; background: #10192ae6; border-radius: .4rem; pointer-events: none; }
+    .filters { position: fixed; top: .65rem; inset-inline: 6.5%; display: grid; grid-template-columns: repeat(3, 1fr); text-align: center; color: #b7eadf; font-size: clamp(.72rem, 2vw, 1rem); pointer-events: none; }
     nav.bottom { top: auto; bottom: .8rem; }
     nav button { color: #b7eadf; background: transparent; border: 1px solid #7998a8; border-radius: .3rem; cursor: pointer; padding: .2rem .45rem; }
     aside.report { top: 50%; left: 50%; transform: translate(-50%, -50%); bottom: auto; right: auto; width: min(38rem, 85%); max-height: 65vh; overflow: auto; pointer-events: auto; }
@@ -42,6 +43,24 @@
     if ('@example@' === 'wgpufont') {
         nav.className = 'bottom';
         nav.append('Vector fonts · S Scale · F Fullscreen');
+    }
+    if ('@example@' === 'wgpumipmap') {
+        document.title = 'Mango · Mipmap filtering';
+        nav.className = 'bottom';
+        nav.append('1 Cubes · 2 Zoom ×6 · 3 Ground · Hold Space to slow down · F Fullscreen');
+        const labels = document.createElement('div');
+        labels.className = 'filters';
+        for (const label of ['Base level', 'Trilinear', 'Anisotropic']) {
+            const item = document.createElement('span');
+            item.textContent = label;
+            labels.append(item);
+        }
+        document.body.append(labels);
+        window.addEventListener('keydown', event => {
+            if (!['Digit1', 'Digit2', 'Digit3'].includes(event.code)) return;
+            labels.style.insetInline = event.code === 'Digit1' ? '6.5%' : '0';
+            labels.firstChild.textContent = event.code === 'Digit3' ? 'Unfiltered' : 'Base level';
+        }, true);
     }
     const mode = '@mode@';
     if (mode) {

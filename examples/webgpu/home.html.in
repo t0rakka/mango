@@ -53,6 +53,7 @@
 <section>
     <h2>WebGPU tests</h2>
     <div class="grid">
+        <a class="card" href="wgpumipmap/"><h3>Mipmap filtering</h3><p>Compare filtering on rotating cubes, magnified pixels and a tilted ground plane.</p></a>
         @image_links@
     </div>
 </section>

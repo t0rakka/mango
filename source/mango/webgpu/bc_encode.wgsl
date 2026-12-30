@@ -111,7 +111,8 @@ fn singleSubset(lo: vec4f, hi: vec4f) -> vec4u {
 
 @compute @workgroup_size(8,8)
 fn encode(@builtin(global_invocation_id) id: vec3u) {
-    let size = textureDimensions(source,0)/4u;
+    let dims = textureDimensions(source,0);
+    let size = (dims + 3u) / 4u;
     if any(id.xy >= size) { return; }
     let words = select(4u,2u,mode==1u || mode==4u);
     let pitch = ((size.x*words+63u)/64u)*64u;
@@ -119,7 +120,7 @@ fn encode(@builtin(global_invocation_id) id: vec3u) {
     var mean = vec4f(0);
     var count = 0.0;
     for (var i = 0u; i < 16u; i++) {
-        let p = textureLoad(source,id.xy*4u+vec2u(i%4u,i/4u),0);
+        let p = textureLoad(source, min(id.xy*4u+vec2u(i%4u,i/4u), dims-1u), 0);
         var c = clamp(p,vec4f(0),vec4f(1));
         if srgb {
             let rgb = select(1.055*pow(c.rgb,vec3f(1.0/2.4))-0.055,12.92*c.rgb,c.rgb<=vec3f(0.0031308));

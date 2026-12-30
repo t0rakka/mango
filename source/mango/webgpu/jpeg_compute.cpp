@@ -192,7 +192,8 @@ namespace mango::webgpu::detail
         }
     }
 
-    std::shared_ptr<JpegTicket> JpegCompute::submit(const wgpu::Device& device, const JpegScan& scan)
+    std::shared_ptr<JpegTicket> JpegCompute::submit(const wgpu::Device& device, const JpegScan& scan,
+                                                    TextureMipmapMode mipmaps, MipGenerator& generator)
     {
         using namespace wgpu;
         auto ticket = std::make_shared<JpegTicket>();
@@ -297,11 +298,18 @@ namespace mango::webgpu::detail
         // The sampled texture keeps the same default sRGB view as a CPU upload.
         texture.format = TextureFormat::RGBA8UnormSrgb;
         texture.usage = TextureUsage::TextureBinding | TextureUsage::CopyDst | TextureUsage::CopySrc;
+        if (mipmaps != TextureMipmapMode::None)
+        {
+            texture.mipLevelCount = textureLevelCount(h.width, h.height);
+            texture.usage |= TextureUsage::RenderAttachment;
+        }
         ticket->image = device.CreateTexture(&texture);
         TexelCopyTextureInfo src, dst;
         src.texture = m_storage;
         dst.texture = ticket->image;
         encoder.CopyTextureToTexture(&src, &dst, &texture.size);
+        if (texture.mipLevelCount > 1)
+            generator.encode(device, encoder, ticket->image, mipmaps);
 
         const size_t bytes = m_queries ? 24 : 8;
         auto check = createBuffer(device, BufferUsage::MapRead | BufferUsage::CopyDst, bytes);

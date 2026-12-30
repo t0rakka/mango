@@ -62,6 +62,8 @@ namespace
             m_height = texture.GetHeight();
             wgpu::SamplerDescriptor sampler;
             sampler.magFilter = sampler.minFilter = filter;
+            if (texture.GetMipLevelCount() > 1)
+                sampler.mipmapFilter = wgpu::MipmapFilterMode::Linear;
             wgpu::BindGroupEntry entries[2];
             entries[0].binding = 0;
             entries[0].textureView = texture.CreateView();
@@ -168,9 +170,9 @@ namespace
                     {
                         const double ready = timer.us() / 1000.0;
                         display(bc, wgpu::FilterMode::Linear);
-                        std::printf("%s  %u x %u  |  READY %.2f ms  |  %s JPEG to BC7 (queued)\n",
+                        std::printf("%s  %u x %u  |  READY %.2f ms  |  %s JPEG to BC7 · %u levels (queued)\n",
                             filename.c_str(), m_width, m_height, ready,
-                            result.path == TextureDecodePath::Compute ? "GPU" : "CPU");
+                            result.path == TextureDecodePath::Compute ? "GPU" : "CPU", bc.GetMipLevelCount());
                     }
                     else
                     {
@@ -200,7 +202,7 @@ namespace
                         std::printf("  |  CPU fallback: %s", result.fallback.c_str());
                     std::printf("\n");
                 }
-            }, path);
+            }, path, demo == Demo::Encode ? TextureMipmapMode::Clamp : TextureMipmapMode::None);
             m_request = request.handle;
             if (!request)
                 onError(request.error);

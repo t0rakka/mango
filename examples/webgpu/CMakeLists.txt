@@ -1,5 +1,5 @@
 set(archive_links "")
-set(webgpu_examples wgpubasic wgpuwobble wgpuquads wgpufont)
+set(webgpu_examples wgpubasic wgpuwobble wgpuquads wgpufont wgpumipmap)
 foreach (example IN LISTS webgpu_examples)
     set(page_title "${example}")
     add_executable(${example} ${example}.cpp)
@@ -10,6 +10,10 @@ foreach (example IN LISTS webgpu_examples)
 endforeach ()
 
 target_link_options(wgpuwobble PRIVATE "-sSTACK_SIZE=2097152")
+
+set(mipmap_sample "${CMAKE_CURRENT_SOURCE_DIR}/../vulkan/data/encounter.png")
+target_link_options(wgpumipmap PRIVATE "SHELL:--embed-file \"${mipmap_sample}@/encounter.png\"")
+set_property(TARGET wgpumipmap PROPERTY LINK_DEPENDS "${mipmap_sample}")
 
 set(font_dir "${CMAKE_CURRENT_SOURCE_DIR}/../vulkan/data/fonts")
 foreach(face IN ITEMS NotoSans-Regular.ttf GreatVibes-Regular.ttf)
@@ -75,8 +79,8 @@ foreach(fixture IN ITEMS gray_huff_seq_rst0 color_huff_seq_rst0 color_huff_prog_
 endforeach ()
 image_demo(wgpujpeg JpegCheck "JPEG verification" "Compare GPU output to scalar CPU pixels and test fallbacks."
     "${sample}" ${fixtures})
-image_demo(wgpubc BcCheck "BC encoding" "Verify format selection and sample 13 BC encoder variants.")
-image_demo(wgpuencode Encode "JPEG to BC7" "Decode and recompress a full-size texture on the GPU." "${sample}")
+image_demo(wgpubc BcCheck "BC encoding" "Verify format selection and sample 13 BC variants down to 1 × 1.")
+image_demo(wgpuencode Encode "JPEG to BC7" "Decode and recompress a full mip chain on the GPU." "${sample}")
 if (IMAGE_FORMAT_KTX2)
     set(ktx "${CMAKE_CURRENT_SOURCE_DIR}/../vulkan/data/ktx2")
     image_demo(wgpuetc1s Etc1s "KTX2 · ETC1S" "Transcode Basis data to a supported block format."

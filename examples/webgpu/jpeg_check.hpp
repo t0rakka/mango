@@ -77,7 +77,8 @@ namespace jpeg_check
                 });
         }
 
-        void add(TextureDecoder& decoder, const char* name, ConstMemory input, bool fallback = false)
+        void add(TextureDecoder& decoder, const char* name, ConstMemory input, bool fallback = false,
+                 TextureMipmapMode mipmaps = TextureMipmapMode::None)
         {
             ++pending;
             image::ImageDecodeOptions options;
@@ -85,11 +86,19 @@ namespace jpeg_check
             options.multithread = false;
             image::Format format(32, image::Format::UNORM, image::Format::RGBA, 8, 8, 8, 8);
             auto reference = std::make_shared<image::Bitmap>(input, ".jpg", format, options);
-            auto request = decoder.decode(input, ".jpg", [self = shared_from_this(), reference, name, fallback](const TextureResult& r)
+            const u32 levels = mipmaps == TextureMipmapMode::None ? 1 :
+                textureLevelCount(reference->width, reference->height);
+            auto request = decoder.decode(input, ".jpg",
+                [self = shared_from_this(), reference, name, fallback, levels](const TextureResult& r)
             {
                 if (r.status != TextureStatus::Ready || (r.path == TextureDecodePath::Cpu) != fallback)
                 {
                     std::printf("%s: unexpected result %s %s\n", name, r.error.c_str(), r.fallback.c_str());
+                    self->finish(false);
+                }
+                else if (r.info.levels != levels || r.image.GetMipLevelCount() != levels)
+                {
+                    std::printf("%s: expected %u mip levels\n", name, levels);
                     self->finish(false);
                 }
                 else if (fallback)
@@ -99,17 +108,21 @@ namespace jpeg_check
                 }
                 else
                     self->compare(name, r.image, reference);
-            }, TextureDecodePath::Compute);
+            }, TextureDecodePath::Compute, mipmaps);
             if (!request)
                 finish(false);
+            else if (request.info.levels != levels)
+                ++failures;
         }
 
         void run(TextureDecoder& decoder)
         {
             add(decoder, "4:4:4", filesystem::File("conquer.jpg"));
             add(decoder, "gray", filesystem::File("gray_huff_seq_rst0.jpg"));
-            add(decoder, "4:2:0", filesystem::File("color_huff_seq_rst0.jpg"));
-            add(decoder, "progressive", filesystem::File("color_huff_prog_rst0.jpg"), true);
+            add(decoder, "4:2:0 + mips", filesystem::File("color_huff_seq_rst0.jpg"),
+                false, TextureMipmapMode::Clamp);
+            add(decoder, "progressive + mips", filesystem::File("color_huff_prog_rst0.jpg"),
+                true, TextureMipmapMode::Clamp);
             add(decoder, "partial-row restart", filesystem::File("color_huff_seq_rst1.jpg"), true);
 
             // Odd extents, multiple restart segments, and more than one DC tile.

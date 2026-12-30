@@ -13,6 +13,8 @@
 #include <mango/math/math.hpp>
 #include <mango/vulkan/vulkan.hpp>
 
+#include "../mipmap_demo.hpp"
+
 using namespace mango;
 using namespace mango::math;
 using namespace mango::vulkan;
@@ -68,43 +70,15 @@ static const char* g_fragment_shader = R"(#version 450
 namespace
 {
 
-    struct Vertex
-    {
-        float position[3];
-        float uv[2];
-    };
+    using mipmap_demo::Vertex;
+    using mipmap_demo::Mode;
+    using mipmap_demo::cubeMatrix;
 
     struct Push
     {
         Matrix4x4 mvp;
         s32 encode = 0;
     };
-
-    void addFace(std::vector<Vertex>& vertices, std::vector<u16>& indices,
-                 float ax, float ay, float az,
-                 float bx, float by, float bz,
-                 float cx, float cy, float cz,
-                 float dx, float dy, float dz)
-    {
-        const u16 base = u16(vertices.size());
-        vertices.push_back({ { ax, ay, az }, { 0.0f, 1.0f } });
-        vertices.push_back({ { bx, by, bz }, { 1.0f, 1.0f } });
-        vertices.push_back({ { cx, cy, cz }, { 1.0f, 0.0f } });
-        vertices.push_back({ { dx, dy, dz }, { 0.0f, 0.0f } });
-        indices.insert(indices.end(), { u16(base), u16(base + 1), u16(base + 2), u16(base + 2), u16(base + 3), u16(base) });
-    }
-
-    void buildCube(std::vector<Vertex>& vertices, std::vector<u16>& indices)
-    {
-        const float n = -0.5f;
-        const float p = 0.5f;
-        addFace(vertices, indices, n, n, n,  p, n, n,  p, p, n,  n, p, n);
-        addFace(vertices, indices, p, n, n,  p, n, p,  p, p, p,  p, p, n);
-        addFace(vertices, indices, p, n, p,  n, n, p,  n, p, p,  p, p, p);
-        addFace(vertices, indices, n, n, p,  n, n, n,  n, p, n,  n, p, p);
-        addFace(vertices, indices, n, p, n,  p, p, n,  p, p, p,  n, p, p);
-        addFace(vertices, indices, n, n, p,  p, n, p,  p, n, n,  n, n, n);
-    }
 
 } // namespace
 
@@ -121,8 +95,9 @@ class MipmapWindow : public VulkanWindow
     u32 m_mip_levels = 1;
     int m_ready = 0;
 
-    VkSampler m_samplers[3] {};
-    VkDescriptorSet m_sets[3] {};
+    // Cube samplers, repeating ground samplers, then nearest blit.
+    VkSampler m_samplers[7] {};
+    VkDescriptorSet m_sets[7] {};
     VkDescriptorSetLayout m_set_layout = VK_NULL_HANDLE;
     VkDescriptorPool m_pool = VK_NULL_HANDLE;
 
@@ -135,7 +110,6 @@ class MipmapWindow : public VulkanWindow
     VkDeviceMemory m_vertex_memory = VK_NULL_HANDLE;
     VkBuffer m_indices = VK_NULL_HANDLE;
     VkDeviceMemory m_index_memory = VK_NULL_HANDLE;
-    u32 m_index_count = 0;
 
     VkImage m_depth = VK_NULL_HANDLE;
     VkDeviceMemory m_depth_memory = VK_NULL_HANDLE;
@@ -144,7 +118,10 @@ class MipmapWindow : public VulkanWindow
 
     float m_max_anisotropy = 1.0f;
     bool m_anisotropy = false;
-    u64 m_start = 0;
+    mipmap_demo::Animation m_animation;
+    Mode m_mode = Mode::Cubes;
+    ImageAllocation m_scene;
+    VkImageView m_scene_view = VK_NULL_HANDLE;
 
     void createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkBuffer& buffer, VkDeviceMemory& memory, const void* src)
     {
@@ -177,8 +154,7 @@ class MipmapWindow : public VulkanWindow
     {
         std::vector<Vertex> vertices;
         std::vector<u16> indices;
-        buildCube(vertices, indices);
-        m_index_count = u32(indices.size());
+        mipmap_demo::buildGeometry(vertices, indices);
         createBuffer(vertices.size() * sizeof(Vertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, m_vertices, m_vertex_memory, vertices.data());
         createBuffer(indices.size() * sizeof(u16), VK_BUFFER_USAGE_INDEX_BUFFER_BIT, m_indices, m_index_memory, indices.data());
     }
@@ -259,22 +235,25 @@ class MipmapWindow : public VulkanWindow
         m_max_anisotropy = std::min(16.0f, properties.limits.maxSamplerAnisotropy);
 
         const float lod = float(m_mip_levels);
-        for (int i = 0; i < 3; ++i)
+        for (int slot = 0; slot < 7; ++slot)
         {
+            const int i = slot % 3;
+            const auto filter = slot == 3 || slot == 6 ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+            const auto address = slot >= 3 && slot < 6 ? VK_SAMPLER_ADDRESS_MODE_REPEAT : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
             VkSamplerCreateInfo info =
             {
                 .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
-                .magFilter = VK_FILTER_LINEAR,
-                .minFilter = VK_FILTER_LINEAR,
+                .magFilter = filter,
+                .minFilter = filter,
                 .mipmapMode = i == 0 ? VK_SAMPLER_MIPMAP_MODE_NEAREST : VK_SAMPLER_MIPMAP_MODE_LINEAR,
-                .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-                .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                .addressModeU = address,
+                .addressModeV = address,
                 .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
                 .anisotropyEnable = (i == 2 && m_anisotropy) ? VK_TRUE : VK_FALSE,
                 .maxAnisotropy = (i == 2 && m_anisotropy) ? m_max_anisotropy : 1.0f,
                 .maxLod = i == 0 ? 0.0f : lod,
             };
-            vkCreateSampler(device(), &info, nullptr, &m_samplers[i]);
+            vkCreateSampler(device(), &info, nullptr, &m_samplers[slot]);
         }
     }
 
@@ -295,46 +274,87 @@ class MipmapWindow : public VulkanWindow
         };
         vkCreateDescriptorSetLayout(device(), &layout, nullptr, &m_set_layout);
 
-        VkDescriptorPoolSize size = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3 };
+        VkDescriptorPoolSize size = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 7 };
         VkDescriptorPoolCreateInfo pool =
         {
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-            .maxSets = 3,
+            .maxSets = 7,
             .poolSizeCount = 1,
             .pPoolSizes = &size,
         };
         vkCreateDescriptorPool(device(), &pool, nullptr, &m_pool);
 
-        VkDescriptorSetLayout layouts[3] = { m_set_layout, m_set_layout, m_set_layout };
+        VkDescriptorSetLayout layouts[7];
+        std::fill_n(layouts, 7, m_set_layout);
         VkDescriptorSetAllocateInfo alloc =
         {
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
             .descriptorPool = m_pool,
-            .descriptorSetCount = 3,
+            .descriptorSetCount = 7,
             .pSetLayouts = layouts,
         };
         vkAllocateDescriptorSets(device(), &alloc, m_sets);
 
-        VkImageView views[3] = { m_plain_view, m_mips_view, m_mips_view };
-        for (int i = 0; i < 3; ++i)
+        for (int i = 0; i < 6; ++i)
+            bindImage(i, i % 3 == 0 ? m_plain_view : m_mips_view);
+    }
+
+    void bindImage(int i, VkImageView view)
+    {
+        VkDescriptorImageInfo image =
         {
-            VkDescriptorImageInfo image =
-            {
-                .sampler = m_samplers[i],
-                .imageView = views[i],
-                .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            };
-            VkWriteDescriptorSet write =
-            {
-                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                .dstSet = m_sets[i],
-                .dstBinding = 0,
-                .descriptorCount = 1,
-                .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                .pImageInfo = &image,
-            };
-            vkUpdateDescriptorSets(device(), 1, &write, 0, nullptr);
-        }
+            .sampler = m_samplers[i],
+            .imageView = view,
+            .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        };
+        VkWriteDescriptorSet write =
+        {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = m_sets[i],
+            .dstBinding = 0,
+            .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .pImageInfo = &image,
+        };
+        vkUpdateDescriptorSets(device(), 1, &write, 0, nullptr);
+    }
+
+    void destroyScene()
+    {
+        if (m_scene_view)
+            vkDestroyImageView(device(), m_scene_view, nullptr);
+        if (m_scene)
+            m_allocator->destroyImage(m_scene);
+        m_scene_view = VK_NULL_HANDLE;
+        m_scene = {};
+    }
+
+    void createScene(VkExtent2D extent)
+    {
+        VkImageCreateInfo info =
+        {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+            .imageType = VK_IMAGE_TYPE_2D,
+            .format = swapchain().getFormat(),
+            .extent = { extent.width, extent.height, 1 },
+            .mipLevels = 1,
+            .arrayLayers = 1,
+            .samples = VK_SAMPLE_COUNT_1_BIT,
+            .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+        };
+        m_scene = m_allocator->createImage(info, MemoryUsage::GpuOnly);
+        if (!m_scene)
+            return;
+        VkImageViewCreateInfo view =
+        {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+            .image = m_scene.image,
+            .viewType = VK_IMAGE_VIEW_TYPE_2D,
+            .format = info.format,
+            .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+        };
+        if (vkCreateImageView(device(), &view, nullptr, &m_scene_view) == VK_SUCCESS)
+            bindImage(6, m_scene_view);
     }
 
     void createPipeline()
@@ -478,37 +498,11 @@ class MipmapWindow : public VulkanWindow
         ++m_ready;
     }
 
-    Matrix4x4 cubeMatrix(int column, int row, float time, float aspect) const
-    {
-        float xfov = 1.05f;
-        float yfov = xfov;
-        if (aspect > 1.0f)
-            yfov /= aspect;
-        else
-            xfov *= aspect;
-
-        // Top is a bit past the old far distance (15.6), bottom a bit inside
-        // the old near distance (3.6). The middle splits those two screen sizes.
-        const float distance[3] = { 18.0f, 5.0f, 2.9f };
-        const float row_ndc[3] = { 0.78f, 0.28f, -0.42f };
-        const float column_ndc[3] = { -0.58f, 0.0f, 0.58f };
-        const float z = distance[row];
-        const float x = column_ndc[column] * z * std::tan(xfov * 0.5f);
-        const float y = row_ndc[row] * z * std::tan(yfov * 0.5f);
-
-        Matrix4x4 model = Matrix4x4::scale(0.42f)
-            * Matrix4x4::rotateXYZ(time * 0.35f, time * 0.45f, time * 0.10f)
-            * Matrix4x4::translate(x, y, 0.0f);
-        Matrix4x4 view = Matrix4x4::translate(0.0f, 0.0f, -z);
-        return model * view * Matrix4x4::perspectiveVK(xfov, yfov, 0.1f, 50.0f);
-    }
-
 public:
     MipmapWindow(VulkanContext& context, const std::string& filename)
         : VulkanWindow(context, 1280, 720, 0)
         , m_filename(filename)
     {
-        m_start = Time::us();
     }
 
     ~MipmapWindow()
@@ -548,6 +542,7 @@ public:
             vkDestroyBuffer(device(), m_indices, nullptr);
         if (m_index_memory)
             vkFreeMemory(device(), m_index_memory, nullptr);
+        destroyScene();
         destroyDepth();
     }
 
@@ -583,7 +578,8 @@ public:
         chooseDepthFormat();
         createPipeline();
 
-        printLine("left: no mipmaps");
+        printLine("1 cubes | 2 zoom 6x | 3 ground | Hold Space to slow down | F fullscreen");
+        printLine("left: no mipmaps (nearest on ground)");
         printLine("middle: {} mip levels, trilinear", m_mip_levels);
         if (m_anisotropy)
             printLine("right: same chain, anisotropy {:.0f}", m_max_anisotropy);
@@ -594,8 +590,11 @@ public:
     void onSwapchainResize(VkExtent2D extent) override
     {
         vkDeviceWaitIdle(device());
+        destroyScene();
         destroyDepth();
         createDepth(extent);
+        if (m_pipeline)
+            createScene(extent);
     }
 
     void onFrame(const FrameInfo&) override
@@ -614,10 +613,27 @@ public:
         vkBeginCommandBuffer(cmd, &begin);
         swapchain().transitionImageToColorAttachment(cmd, frame.imageIndex());
 
+        const bool zoom = m_mode == Mode::Zoom && m_scene_view;
+        const bool ground = m_mode == Mode::Ground;
+        VkImageMemoryBarrier scene =
+        {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+            .newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = m_scene.image,
+            .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+        };
+        if (zoom)
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                 0, 0, nullptr, 0, nullptr, 1, &scene);
+
         VkRenderingAttachmentInfo color =
         {
             .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-            .imageView = swapchain().getImageView(frame.imageIndex()),
+            .imageView = zoom ? m_scene_view : swapchain().getImageView(frame.imageIndex()),
             .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
             .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
@@ -641,7 +657,26 @@ public:
             .pColorAttachments = &color,
             .pDepthAttachment = &depth,
         };
-        vkCmdBeginRendering(cmd, &rendering);
+        auto beginPass = [&]
+        {
+            VkImageMemoryBarrier barrier =
+            {
+                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                .dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                .newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = m_depth,
+                .subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 },
+            };
+            if (m_depth_format != VK_FORMAT_D32_SFLOAT)
+                barrier.subresourceRange.aspectMask |= VK_IMAGE_ASPECT_STENCIL_BIT;
+            const auto tests = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+            vkCmdPipelineBarrier(cmd, tests, tests, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+            vkCmdBeginRendering(cmd, &rendering);
+        };
+        beginPass();
 
         VkViewport viewport = { 0.0f, 0.0f, float(extent.width), float(extent.height), 0.0f, 1.0f };
         VkRect2D scissor = { { 0, 0 }, extent };
@@ -653,23 +688,54 @@ public:
         vkCmdBindVertexBuffers(cmd, 0, 1, buffers, offsets);
         vkCmdBindIndexBuffer(cmd, m_indices, 0, VK_INDEX_TYPE_UINT16);
 
-        const float time = float(Time::us() - m_start) / 1.0e6f;
-        const float aspect = float(extent.width) / float(std::max(1u, extent.height));
+        const float time = m_animation.advance(Time::us() * 1.0e-6);
+        const float aspect = float(extent.width) / extent.height;
         const bool encode = getString(swapchain().getFormat()).find("SRGB") == std::string_view::npos;
-        for (int row = 0; row < 3; ++row)
+        auto draw = [&](int slot, const Matrix4x4& matrix, u32 count, u32 first)
         {
-            for (int column = 0; column < 3; ++column)
+            Push push { matrix, encode && slot != 6 ? 1 : 0 };
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 0, 1, &m_sets[slot], 0, nullptr);
+            vkCmdPushConstants(cmd, m_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
+            vkCmdDrawIndexed(cmd, count, 1, first, 0, 0);
+        };
+        auto stripe = [&](int column, bool blit)
+        {
+            auto rect = mipmap_demo::stripe(column, extent.width, extent.height, blit);
+            VkRect2D clip = { { s32(rect.x), s32(rect.y) }, { rect.width, rect.height } };
+            vkCmdSetScissor(cmd, 0, 1, &clip);
+        };
+        for (int column = 0; column < 3; ++column)
+        {
+            if (ground)
             {
-                Push push;
-                push.mvp = cubeMatrix(column, row, time, aspect);
-                push.encode = encode ? 1 : 0;
-                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 0, 1, &m_sets[column], 0, nullptr);
-                vkCmdPushConstants(cmd, m_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
-                vkCmdDrawIndexed(cmd, m_index_count, 1, 0, 0, 0);
+                stripe(column, false);
+                draw(3 + column, mipmap_demo::groundMatrix(time, aspect), 6, mipmap_demo::groundFirst);
+            }
+            else
+            {
+                for (int row = 0; row < 3; ++row)
+                    draw(column, cubeMatrix(column, row, time, aspect), mipmap_demo::cubeIndices, 0);
             }
         }
-
         vkCmdEndRendering(cmd);
+
+        if (zoom)
+        {
+            scene.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+            scene.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            scene.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            scene.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                 0, 0, nullptr, 0, nullptr, 1, &scene);
+            color.imageView = swapchain().getImageView(frame.imageIndex());
+            beginPass();
+            for (int column = 0; column < 3; ++column)
+            {
+                stripe(column, true);
+                draw(6, mipmap_demo::zoomMatrix(column), 6, mipmap_demo::zoomFirst);
+            }
+            vkCmdEndRendering(cmd);
+        }
         swapchain().transitionImageToPresent(cmd, frame.imageIndex());
         vkEndCommandBuffer(cmd);
         frame.submitAndPresent(graphicsQueue(), cmd);
@@ -679,8 +745,22 @@ public:
     {
         if (code == KEYCODE_ESC)
             requestQuit();
+        else if (code == KEYCODE_1)
+            m_mode = Mode::Cubes;
+        else if (code == KEYCODE_2)
+            m_mode = Mode::Zoom;
+        else if (code == KEYCODE_3)
+            m_mode = Mode::Ground;
+        else if (code == KEYCODE_SPACE)
+            m_animation.slow = true;
         else if (code == KEYCODE_F)
             toggleFullscreen();
+    }
+
+    void onKeyRelease(Keycode code) override
+    {
+        if (code == KEYCODE_SPACE)
+            m_animation.slow = false;
     }
 };
 
@@ -719,7 +799,7 @@ int mangoMain(const CommandLine& commands)
     Instance instance(application, layers, enabled);
     VulkanContext context(instance);
     MipmapWindow window(context, filename);
-    window.setTitle("mipmap: no mips | trilinear | anisotropic");
+    window.setTitle("1 Cubes   2 Zoom 6x   3 Ground   Hold Space to slow down    —    Base | Trilinear | Anisotropic");
 
     EventLoopConfig config;
     config.mode = FrameMode::Continuous;

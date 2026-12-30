@@ -33,7 +33,7 @@ namespace mango::webgpu
         BlockTarget select(const image::ImageHeader& header) const;
     };
 
-    // Fast GPU-to-GPU encodes. The returned texture is ready for later
+    // Encode every supplied mip level on the GPU. The returned texture is ready for later
     // submissions on the same queue. Null indicates unsupported input.
     class TextureCompressor : private NonCopyable
     {

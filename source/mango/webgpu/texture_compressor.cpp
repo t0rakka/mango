@@ -2,6 +2,7 @@
     MANGO Multimedia Development Platform
     Copyright (C) 2012-2026 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
+#include <algorithm>
 #include <mango/webgpu/texture_compressor.hpp>
 #include <mango/webgpu/webgpu.hpp>
 #include "bc_shader.hpp"
@@ -229,7 +230,6 @@ namespace mango::webgpu
             m_scratch = createBuffer(m_device, BufferUsage::Storage | BufferUsage::CopySrc, size_t(bytes));
         BindGroupEntry bindings[2];
         bindings[0].binding = 0;
-        bindings[0].textureView = source.CreateView();
         bindings[1].binding = 1;
         bindings[1].buffer = m_scratch;
         bindings[1].size = bytes;
@@ -239,22 +239,36 @@ namespace mango::webgpu
         group.entries = bindings;
 
         auto encoder = m_device.CreateCommandEncoder();
-        auto pass = encoder.BeginComputePass();
-        pass.SetPipeline(pipeline);
-        pass.SetBindGroup(0, m_device.CreateBindGroup(&group));
-        pass.DispatchWorkgroups((width+31)/32, (height+31)/32);
-        pass.End();
-
         TextureDescriptor desc;
         desc.size = { width, height, 1 };
         desc.format = m_caps.blockFormat(compression);
+        desc.mipLevelCount = source.GetMipLevelCount();
         desc.usage = TextureUsage::TextureBinding | TextureUsage::CopyDst | TextureUsage::CopySrc;
         TexelCopyTextureInfo dst;
         dst.texture = m_device.CreateTexture(&desc);
         TexelCopyBufferInfo src;
         src.buffer = m_scratch;
-        src.layout.bytesPerRow = pitch;
-        encoder.CopyBufferToTexture(&src, &dst, &desc.size);
+        TextureViewDescriptor view;
+        view.mipLevelCount = 1;
+        for (u32 level = 0; level < desc.mipLevelCount; ++level)
+        {
+            // Physical BC copy extents include the padded last block, even
+            // when the logical mip is just 1x1. Reuse scratch after each copy.
+            const u32 bx = (std::max(1u, width >> level) + 3) / 4;
+            const u32 by = (std::max(1u, height >> level) + 3) / 4;
+            view.baseMipLevel = level;
+            bindings[0].textureView = source.CreateView(&view);
+            auto pass = encoder.BeginComputePass();
+            pass.SetPipeline(pipeline);
+            pass.SetBindGroup(0, m_device.CreateBindGroup(&group));
+            pass.DispatchWorkgroups((bx + 7) / 8, (by + 7) / 8);
+            pass.End();
+
+            dst.mipLevel = level;
+            src.layout.bytesPerRow = (bx * tc.bytes + 255) & ~255u;
+            Extent3D extent { bx * 4, by * 4, 1 };
+            encoder.CopyBufferToTexture(&src, &dst, &extent);
+        }
         auto commands = encoder.Finish();
         m_device.GetQueue().Submit(1, &commands);
         return dst.texture;
