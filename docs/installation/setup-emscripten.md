@@ -315,6 +315,8 @@ using namespace mango::webgpu;
 
 auto request = decoder.decode(bytes, "scene.jpg", callback,
     TextureDecodePath::Compute, TextureMipmapMode::Clamp);
+auto asset = decoder.decode(ktxBytes, "terrain.ktx2", callback,
+    TextureDecodePath::Blocks, TextureMipmapMode::Source);
 auto tile = createTexture(device, surface, wgpu::TextureFormat::RGBA8UnormSrgb,
     TextureMipmapMode::Tile);
 ```
@@ -322,9 +324,14 @@ auto tile = createTexture(device, surface, wgpu::TextureFormat::RGBA8UnormSrgb,
 Clamp uses linear sampling at each destination pixel center. Tile wraps a
 triangle filter across opposite edges. sRGB textures are filtered in linear
 light. A partial `uploadTexture()` updates level zero only. Recreate the
-chain after editing its base. When requesting mipmaps for compressed files,
-the decoder falls back to pixels and generates a new chain. It does not
-import precomputed mip levels.
+chain after editing its base. Clamp and Tile decode compressed files to
+pixels before generating a new chain.
+
+Use `TextureMipmapMode::Source` to preserve exactly the levels in the file,
+including partial chains. A single-level image or Surface stays single-level.
+The decoder uploads native blocks when supported and otherwise decodes
+each level to pixels. The callback reports the actual format and level count.
+An unreadable level fails the request instead of leaving a partial texture.
 
 Use a full texture view and set the sampler's minification, magnification
 and mipmap filters to linear. For anisotropic sampling, also set
@@ -404,7 +411,8 @@ auto target = caps.select(header);
   `select()` checks the image header and prefers BC7, ASTC 4×4, then ETC2
   RGBA for standard LDR Basis files. HDR Basis uses unsigned BC6H. The
   transcode ID and the sampled sRGB or linear format are separate.
-* `TextureDecodePath::Blocks` requests native upload of the base level.
+* `TextureDecodePath::Blocks` requests native upload of the base level
+  by default, or all supplied levels with `TextureMipmapMode::Source`.
   `Compute` also tries this path for compressed images. The CPU extracts
   existing blocks or transcodes Basis into the chosen format. WebGPU
   receives the blocks directly. Unavailable formats, unaligned extents

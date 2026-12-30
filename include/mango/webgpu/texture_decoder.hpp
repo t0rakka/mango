@@ -18,7 +18,8 @@ namespace mango::image
 namespace mango::webgpu
 {
     // Clamp uses linear filtering. Tile wraps a triangle filter around both axes.
-    enum class TextureMipmapMode { None, Clamp, Tile };
+    // Source keeps the supplied levels, which is one level for a Surface.
+    enum class TextureMipmapMode { None, Clamp, Tile, Source };
     u32 textureLevelCount(u32 width, u32 height);
 
     // Base level, 2D RGBA8Unorm, RGBA8UnormSrgb or RGBA16Float. The source can be released
@@ -86,8 +87,8 @@ namespace mango::webgpu
         // Copies compressed input and parses the header immediately. A zero
         // handle reports an error without scheduling a callback. Accepted jobs
         // fire once, including cancellations when the decoder is destroyed.
-        // Like Vulkan, generate from level zero. Requesting mipmaps bypasses
-        // native block upload because compressed levels cannot be render targets.
+        // Clamp and Tile regenerate from level zero, bypassing native blocks.
+        // Source preserves the file's levels on both block and CPU paths.
         Texture decode(ConstMemory memory, const std::string& filename, Callback callback,
                        TextureDecodePath path = TextureDecodePath::Cpu,
                        TextureMipmapMode mipmaps = TextureMipmapMode::None);

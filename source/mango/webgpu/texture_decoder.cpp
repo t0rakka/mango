@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <list>
+#include <vector>
 #include <emscripten/promise.h>
 #if defined(__EMSCRIPTEN_PTHREADS__)
 #include <emscripten/proxying.h>
@@ -50,14 +51,16 @@ namespace mango::webgpu
         }
     }
 
-    bool uploadTexture(const wgpu::Queue& queue, const wgpu::Texture& texture,
-                       const image::Surface& source, u32 x, u32 y)
+    static bool uploadLevel(const wgpu::Queue& queue, const wgpu::Texture& texture,
+                       const image::Surface& source, u32 x, u32 y, u32 level)
     {
         if (!queue || !texture || !source.image || source.width <= 0 || source.height <= 0 ||
             !source.format.bytes() || (source.format.isIndexed() && !source.palette) ||
             !supported(texture.GetFormat()) || texture.GetDimension() != wgpu::TextureDimension::e2D ||
             texture.GetSampleCount() != 1 || !(texture.GetUsage() & wgpu::TextureUsage::CopyDst) ||
-            u64(x) + source.width > texture.GetWidth() || u64(y) + source.height > texture.GetHeight())
+            level >= texture.GetMipLevelCount() ||
+            u64(x) + source.width > std::max(1u, texture.GetWidth() >> level) ||
+            u64(y) + source.height > std::max(1u, texture.GetHeight() >> level))
             return false;
 
         // A flipped Surface represents a negative row step in its unsigned stride.
@@ -69,7 +72,7 @@ namespace mango::webgpu
         if (source.format != pixels || source.stride != pitch || pitch > UINT32_MAX)
         {
             image::Bitmap packed(source, pixels);
-            return uploadTexture(queue, texture, packed, x, y);
+            return uploadLevel(queue, texture, packed, x, y, level);
         }
 
         // WriteTexture accepts unaligned rows. A subview need not have padding
@@ -80,12 +83,19 @@ namespace mango::webgpu
 
         wgpu::TexelCopyTextureInfo dest;
         dest.texture = texture;
+        dest.mipLevel = level;
         dest.origin = { x, y, 0 };
         wgpu::TexelCopyBufferLayout layout;
         layout.bytesPerRow = u32(pitch);
         wgpu::Extent3D size { u32(source.width), u32(source.height), 1 };
         queue.WriteTexture(&dest, source.image, size_t(bytes), &layout, &size);
         return true;
+    }
+
+    bool uploadTexture(const wgpu::Queue& queue, const wgpu::Texture& texture,
+                       const image::Surface& source, u32 x, u32 y)
+    {
+        return uploadLevel(queue, texture, source, x, y, 0);
     }
 
     static wgpu::Texture createTexture(const wgpu::Device& device, const image::Surface& source,
@@ -99,7 +109,7 @@ namespace mango::webgpu
         desc.size = { u32(source.width), u32(source.height), 1 };
         desc.format = format;
         desc.usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst;
-        if (mipmaps != TextureMipmapMode::None)
+        if (mipmaps == TextureMipmapMode::Clamp || mipmaps == TextureMipmapMode::Tile)
         {
             desc.mipLevelCount = textureLevelCount(desc.size.width, desc.size.height);
             desc.usage |= wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::CopySrc;
@@ -132,10 +142,11 @@ namespace mango::webgpu
             image::ImageDecoder decoder;
             Callback callback;
             TextureResult result;
-            std::unique_ptr<image::Bitmap> bitmap;
+            std::vector<std::unique_ptr<image::Bitmap>> bitmaps;
             BlockTarget target;
             TextureMipmapMode mipmaps = TextureMipmapMode::None;
-            ConstMemory blocks; // owned by decoder or input until WriteTexture returns
+            std::vector<ConstMemory> blocks;
+            std::vector<std::unique_ptr<Buffer>> savedBlocks;
             std::unique_ptr<detail::JpegScan> scan;
             std::shared_ptr<detail::JpegTicket> ticket;
             std::atomic<bool> cancelled { false };
@@ -162,14 +173,38 @@ namespace mango::webgpu
                 Timer timer;
                 image::ImageDecodeOptions options;
                 options.compression = target.compression;
-                blocks = decoder.memory(0, 0, 0, options);
+                const image::TextureCompression tc(target.compression);
+                for (u32 level = 0; level < result.info.levels; ++level)
+                {
+                    if (cancelled)
+                        return true;
+                    auto data = decoder.memory(level, 0, 0, options);
+                    const u64 bytes = tc.getBlockBytes(std::max(1u, result.info.width >> level),
+                                                       std::max(1u, result.info.height >> level));
+                    if (!validBlocks(data, bytes))
+                    {
+                        blocks.clear();
+                        savedBlocks.clear();
+                        return false;
+                    }
+                    data.size = size_t(bytes);
+                    // A subsequent memory() call can replace the transcoder's scratch buffer.
+                    if (level + 1 < result.info.levels)
+                    {
+                        savedBlocks.push_back(std::make_unique<Buffer>(data));
+                        data = *savedBlocks.back();
+                    }
+                    blocks.push_back(data);
+                }
                 result.prepare_us = timer.us();
-                image::TextureCompression tc(target.compression);
-                u64 bytes = tc.getBlockBytes(result.info.width, result.info.height);
-                if (!blocks.address || blocks.size < bytes)
+                return true;
+            }
+
+            bool validBlocks(ConstMemory data, u64 bytes)
+            {
+                if (!data.address || data.size < bytes)
                 {
                     result.fallback = "compressed level unavailable";
-                    blocks = {};
                     return false;
                 }
                 // WebGPU has only the RGBA interpretation of BC1. Selector
@@ -179,20 +214,18 @@ namespace mango::webgpu
                 {
                     for (size_t i = 0; i < bytes; i += 8)
                     {
-                        const u8* b = blocks.address + i;
+                        const u8* b = data.address + i;
                         if (littleEndian::uload16(b) <= littleEndian::uload16(b+2))
                         {
                             u32 selectors = littleEndian::uload32(b+4);
                             if (selectors & (selectors >> 1) & 0x55555555u)
                             {
-                                blocks = {};
                                 result.fallback = "opaque BC1 black selector";
                                 return false;
                             }
                         }
                     }
                 }
-                blocks.size = size_t(bytes);
                 return true;
             }
 
@@ -203,18 +236,43 @@ namespace mango::webgpu
                 wgpu::TextureDescriptor desc;
                 desc.size = { result.info.width, result.info.height, 1 };
                 desc.format = target.format;
+                desc.mipLevelCount = result.info.levels;
                 desc.usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst | wgpu::TextureUsage::CopySrc;
                 result.image = device.CreateTexture(&desc);
                 wgpu::TexelCopyTextureInfo dst;
                 dst.texture = result.image;
-                wgpu::TexelCopyBufferLayout layout;
-                layout.bytesPerRow = tc.getBlocksX(result.info.width) * tc.bytes;
-                device.GetQueue().WriteTexture(&dst, blocks.address, blocks.size, &layout, &desc.size);
+                for (u32 level = 0; level < blocks.size(); ++level)
+                {
+                    dst.mipLevel = level;
+                    const u32 bx = tc.getBlocksX(std::max(1u, result.info.width >> level));
+                    const u32 by = tc.getBlocksY(std::max(1u, result.info.height >> level));
+                    wgpu::TexelCopyBufferLayout layout;
+                    layout.bytesPerRow = bx * tc.bytes;
+                    const wgpu::Extent3D size { bx * tc.width, by * tc.height, 1 };
+                    device.GetQueue().WriteTexture(&dst, blocks[level].address, blocks[level].size, &layout, &size);
+                }
                 result.info.format = target.format;
                 result.compression = target.compression;
                 result.path = TextureDecodePath::Blocks;
                 result.status = TextureStatus::Ready;
                 result.upload_us = timer.us();
+            }
+
+            wgpu::Texture uploadPixels(const wgpu::Device& device, detail::MipGenerator& generator)
+            {
+                if (bitmaps.size() == 1)
+                    return createTexture(device, *bitmaps.front(), result.info.format, mipmaps, generator);
+
+                wgpu::TextureDescriptor desc;
+                desc.size = { result.info.width, result.info.height, 1 };
+                desc.format = result.info.format;
+                desc.mipLevelCount = result.info.levels;
+                desc.usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst | wgpu::TextureUsage::CopySrc;
+                auto texture = device.CreateTexture(&desc);
+                for (u32 level = 0; level < bitmaps.size(); ++level)
+                    if (!uploadLevel(device.GetQueue(), texture, *bitmaps[level], 0, 0, level))
+                        return {};
+                return texture;
             }
 
             void run()
@@ -224,16 +282,23 @@ namespace mango::webgpu
 
                 Timer timer;
                 const auto& info = result.info;
-                bitmap = std::make_unique<image::Bitmap>(info.width, info.height, pixelFormat(info.format));
                 image::ImageDecodeOptions options;
                 options.multithread = false; // parallelize requests, not nested codec work
-                auto status = decoder.decode(*bitmap, options);
-                result.decode_us = timer.us();
-                if (!status)
+                const u32 count = mipmaps == TextureMipmapMode::None ? info.levels : 1;
+                for (u32 level = 0; level < count && !cancelled; ++level)
                 {
-                    bitmap.reset();
-                    result.error = status.info;
+                    auto bitmap = std::make_unique<image::Bitmap>(std::max(1u, info.width >> level),
+                        std::max(1u, info.height >> level), pixelFormat(info.format));
+                    auto status = decoder.decode(*bitmap, options, level);
+                    if (!status)
+                    {
+                        bitmaps.clear();
+                        result.error = status.info;
+                        break;
+                    }
+                    bitmaps.push_back(std::move(bitmap));
                 }
+                result.decode_us = timer.us();
             }
         };
 
@@ -367,6 +432,18 @@ namespace mango::webgpu
             }
             texture.info.format = wgpu::TextureFormat::RGBA16Float;
         }
+        if (mipmaps == TextureMipmapMode::Source)
+        {
+            texture.info.levels = u32(std::max(1, header.levels));
+            if (texture.info.levels > textureLevelCount(texture.info.width, texture.info.height))
+            {
+                texture.handle = 0;
+                texture.error = "Too many source mip levels.";
+                return texture;
+            }
+            // No GPU generation. Single-level sources retain the usual fast paths.
+            mipmaps = TextureMipmapMode::None;
+        }
         job->mipmaps = mipmaps;
         if (mipmaps != TextureMipmapMode::None)
             texture.info.levels = textureLevelCount(texture.info.width, texture.info.height);
@@ -483,12 +560,12 @@ namespace mango::webgpu
                     jobs.push_back(std::move(job));
                     return;
                 }
-                if (job->blocks.address)
+                if (!job->blocks.empty())
                     job->uploadBlocks(device);
-                else if (job->bitmap)
+                else if (!job->bitmaps.empty())
                 {
                     Timer timer;
-                    result.image = createTexture(device, *job->bitmap, result.info.format, job->mipmaps, generator);
+                    result.image = job->uploadPixels(device, generator);
                     result.upload_us = timer.us();
                     if (result.image)
                         result.status = TextureStatus::Ready;

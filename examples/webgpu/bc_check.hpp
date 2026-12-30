@@ -57,6 +57,70 @@ namespace bc_check
         return !caps.select(h);
     }
 
+    // Minimal 4x4 BC1 KTX2. Red, green and blue cannot result from downsampling
+    // the red base. All three physical extents occupy one block.
+    inline void sourceLevels(const wgpu::Device& device, TextureDecoder& decoder, TextureDecodePath path)
+    {
+        using namespace wgpu;
+        u8 file[176] = { 0xab, 'K', 'T', 'X', ' ', '2', '0', 0xbb, 13, 10, 26, 10 };
+        file[12] = 131; // VK_FORMAT_BC1_RGB_UNORM_BLOCK
+        file[16] = file[36] = 1;
+        file[20] = file[24] = 4;
+        file[40] = 3;
+        static constexpr u16 colors[] = { 0xf800, 0x07e0, 0x001f };
+        for (u32 level = 0; level < 3; ++level)
+        {
+            u8* entry = file + 80 + level * 24;
+            entry[0] = u8(168 - 8 * level);
+            entry[8] = entry[16] = 8;
+            littleEndian::ustore16(file + entry[0], colors[level]);
+        }
+
+        const bool blocks = path == TextureDecodePath::Blocks && TextureCapabilities(device).bc;
+        auto request = decoder.decode(ConstMemory(file, sizeof(file)), ".ktx2", [device, blocks](const TextureResult& result)
+        {
+            if (result.status != TextureStatus::Ready || result.info.levels != 3 ||
+                result.image.GetMipLevelCount() != 3 || (result.path == TextureDecodePath::Blocks) != blocks)
+            {
+                std::printf("KTX2 source levels failed: %s %s\n", result.error.c_str(), result.fallback.c_str());
+                return;
+            }
+
+            auto read = createBuffer(device, BufferUsage::CopyDst | BufferUsage::MapRead, 24);
+            auto encoder = device.CreateCommandEncoder();
+            TexelCopyTextureInfo src;
+            src.texture = result.image;
+            TexelCopyBufferInfo dst;
+            dst.buffer = read;
+            const u32 side = blocks ? 4 : 1;
+            const Extent3D size { side, side, 1 };
+            for (u32 level = 0; level < 3; ++level)
+            {
+                src.mipLevel = level;
+                dst.layout.offset = level * 8;
+                encoder.CopyTextureToBuffer(&src, &dst, &size);
+            }
+            auto commands = encoder.Finish();
+            device.GetQueue().Submit(1, &commands);
+            read.MapAsync(MapMode::Read, 0, 24, CallbackMode::AllowSpontaneous,
+                [read, blocks](MapAsyncStatus status, StringView)
+                {
+                    bool ok = status == MapAsyncStatus::Success;
+                    if (ok)
+                    {
+                        const auto* data = static_cast<const u8*>(read.GetConstMappedRange());
+                        for (u32 level = 0; level < 3; ++level, data += 8)
+                            ok &= blocks ? littleEndian::uload16(data) == colors[level]
+                                         : littleEndian::uload32(data) == (0xff000000u | (255u << (8 * level)));
+                        read.Unmap();
+                    }
+                    std::printf("KTX2 source levels (%s): %s\n", blocks ? "blocks" : "pixels", ok ? "passed" : "failed");
+                });
+        }, path, TextureMipmapMode::Source);
+        if (!request || request.info.levels != 3)
+            std::printf("KTX2 source level count failed: %s\n", request.error.c_str());
+    }
+
     // Sample the compressed results through WebGPU's own decoder. A 12x8
     // image exercises two padded rows and a partially occupied workgroup.
     inline void run(const wgpu::Device& device, TextureCompressor& compressor)

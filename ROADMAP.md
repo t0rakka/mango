@@ -99,9 +99,10 @@ device sampling, Basis transcode targets and available WGSL encoders.
 [wgpuimage](examples/webgpu/wgpuimage.cpp) tests KTX2, JPEG to BC7 and
 hardware sampling of [BC encoder](source/mango/webgpu/bc_encode.wgsl)
 outputs. See the [setup guide](docs/installation/setup-emscripten.md#block-compression-and-ktx2).
+The KTX2 examples use `TextureMipmapMode::Source` to preserve file mip chains.
+The BC check reads back distinct authored colors on both block and pixel paths.
 Further work includes measuring encoding quality and GPU time, testing
-ETC2 and ASTC hardware, importing precomputed file mip chains and porting additional
-Vulkan compute codecs and ICC conversion.
+ETC2 and ASTC hardware, and porting additional Vulkan compute codecs and ICC conversion.
 
 ### Mipmap filtering
 

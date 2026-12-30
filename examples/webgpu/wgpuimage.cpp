@@ -184,6 +184,8 @@ namespace
                 const double ready = timer.us() / 1000.0;
                 display(result.image, wgpu::FilterMode::Linear);
                 std::printf("%s  %u x %u  |  READY %.2f ms  |  ", filename.c_str(), m_width, m_height, ready);
+                if (result.info.levels > 1)
+                    std::printf("%u source levels  |  ", result.info.levels);
                 if (result.path == TextureDecodePath::Blocks)
                 {
                     using TC = image::TextureCompression;
@@ -202,7 +204,7 @@ namespace
                         std::printf("  |  CPU fallback: %s", result.fallback.c_str());
                     std::printf("\n");
                 }
-            }, path, demo == Demo::Encode ? TextureMipmapMode::Clamp : TextureMipmapMode::None);
+            }, path, demo == Demo::Encode ? TextureMipmapMode::Clamp : TextureMipmapMode::Source);
             m_request = request.handle;
             if (!request)
                 onError(request.error);
@@ -260,7 +262,14 @@ namespace
             if constexpr (demo == Demo::Upload)
                 pattern();
             else if constexpr (demo == Demo::BcCheck)
+            {
                 bc_check::run(device(), *m_compressor);
+#ifdef MANGO_CHECK_KTX2
+                m_decoder = std::make_unique<TextureDecoder>(device(), TextureDecoder::Scheduling::Automatic);
+                bc_check::sourceLevels(device(), *m_decoder, TextureDecodePath::Cpu);
+                bc_check::sourceLevels(device(), *m_decoder, TextureDecodePath::Blocks);
+#endif
+            }
             else if constexpr (demo == Demo::JpegCheck)
             {
                 auto check = std::make_shared<jpeg_check::Check>();

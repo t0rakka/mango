@@ -82,6 +82,7 @@ image_demo(wgpujpeg JpegCheck "JPEG verification" "Compare GPU output to scalar 
 image_demo(wgpubc BcCheck "BC encoding" "Verify format selection and sample 13 BC variants down to 1 × 1.")
 image_demo(wgpuencode Encode "JPEG to BC7" "Decode and recompress a full mip chain on the GPU." "${sample}")
 if (IMAGE_FORMAT_KTX2)
+    target_compile_definitions(wgpubc PRIVATE MANGO_CHECK_KTX2)
     set(ktx "${CMAKE_CURRENT_SOURCE_DIR}/../vulkan/data/ktx2")
     image_demo(wgpuetc1s Etc1s "KTX2 · ETC1S" "Transcode Basis data to a supported block format."
         "${ktx}/etc1s_red5.ktx2")
