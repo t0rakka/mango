@@ -2,8 +2,7 @@
 
 ## WebGPU
 
-**Status — experimental.** Three graphics examples run in a browser. The next step is
-a textured 2D batch. The first full application we want to bring over is
+**Status — experimental.** The browser backend now renders a textured 2D batch. The first full application we want to bring over is
 Commando. Its browser port has not started.
 
 Work on `experimental/webgpu` in the Mango repository. Keep the desktop Vulkan
@@ -26,7 +25,7 @@ ninja -C build-webgpu server
 ```
 
 Open [the cube](http://127.0.0.1:8000/wgpubasic/) and
-[the oscilloscope](http://127.0.0.1:8000/wgpuwobble/). Check both before
+[Wobble](http://127.0.0.1:8000/wgpuwobble/). Check both before
 changing code. Resize to portrait, try a high-DPI display, and check the
 browser console for validation errors.
 
@@ -53,7 +52,7 @@ for the Flatpak command.
 | Browser runtime | [WebGPUWindow](include/mango/webgpu/webgpu.hpp) and [implementation](source/mango/webgpu/webgpu.cpp) handle asynchronous adapter and device requests, canvas configuration, animation frames, resize and device loss reporting. |
 | Graphics | [wgpubasic](examples/webgpu/wgpubasic.cpp) ports [vkbasic](examples/vulkan/vkbasic.cpp). It exercises indexed geometry, uniform uploads, depth testing, back-face culling and Mango matrices in WGSL. |
 | Textures | [wgpuimage](examples/webgpu/wgpuimage.cpp) uses [TextureDecoder](include/mango/webgpu/texture_decoder.hpp) for CPU JPEG and PNG decoding and optional WebGPU JPEG decoding. It checks flipped partial uploads, format conversion and odd row widths. |
-| Compute | [wgpuwobble](examples/webgpu/wgpuwobble.cpp) ports [wobble](examples/vulkan/wobble.cpp). A compute pass updates a persistent 360 × 200 phosphor buffer. A render pass draws the trace and CRT grid. |
+| Demos | [wgpuwobble](examples/webgpu/wgpuwobble.cpp) shares the [Wobble renderer](examples/wobble.hpp) with Vulkan. [Sky Harbor](examples/webgpu/wgpuquads.cpp) draws instanced sprites. |
 | Regression checks | Captured changing frames at 800 × 540 and 630 × 840 backing resolution. Built desktop `vkbasic` and ran the Node `container` example. These were manual checks. |
 
 The [webgpu preset](CMakePresets.json) selects `MANGO_BUILD_WEBGPU` and
@@ -77,8 +76,9 @@ reconstructs coefficients on the GPU and produces an sRGB texture. In
 Key **5** checks texture bytes and CPU fallback. See the
 [setup guide](docs/installation/setup-emscripten.md#webgpu-jpeg-decoding).
 
-Next, measure time to first usable texture on both paths with the same queue
-completion point. The GPU timer covers the compute pass. Measure the
+The [standalone comparison](examples/webgpu/compute_jpeg.html) times Mango
+CPU, GPU and two browser paths through the same WebGPU queue completion
+point. The GPU timer covers the compute pass. Measure the
 remaining cost of texture copies and browser readback separately. Evaluate
 pipeline prewarming and fewer Huffman synchronization passes against a
 larger set of game assets and adapters.
@@ -94,27 +94,22 @@ Further work includes measuring encoding quality and GPU time, testing
 ETC2 and ASTC hardware, adding compressed mip chains and porting additional
 Vulkan compute codecs and ICC conversion.
 
-### Next milestone — textured quads
+### Textured quads
 
-**Start here after the Arch smoke test.** Add a small standalone example in
-[examples/webgpu](examples/webgpu/) and register it in the example CMake file
-in the `webgpu_examples` list. Use a generated RGBA atlas so this test can run
-from a clean Mango checkout without game assets or a decoder.
+[Sky Harbor](examples/webgpu/wgpuquads.cpp) generates a 257-pixel-wide
+RGBA atlas and draws an ordered batch of instanced sprites into a 640 × 384
+texture. The shader uses integer texel coordinates and nearest presentation.
+Arrow keys or dragging move the airship. Space pauses the animation.
 
-- [ ] Upload a texture with a deliberately odd row width. Exercise nearest
-      sampling, transparent edges and two adjacent tiles with contrasting colors.
-- [ ] Draw instanced quads from a storage buffer. Compare the layout against
-      Commando's 48-byte `Raster::Quad`. Test clipping, horizontal flips,
-      tint, draw order and overlapping translucent sprites.
-- [ ] Render to a 640 × 384 offscreen texture and present it at several
-      canvas sizes. Check for texture bleed and aspect distortion on resize.
-- [ ] Add a deterministic frame check for tile edges, alpha and overlap.
-      Confirm the canvas contains the expected pixels. During initial testing
-      a headless compositor accepted submissions but produced blank frames.
+The 48-byte instance matches the rectangle, tile and style field offsets of
+`Raster::Quad`. The example uses signed source width for mirroring, ARGB
+tint and a vertical clip limit. The final depth and under fields are reserved.
+A startup readback checks adjacent texels, mirroring, tint, transparent
+edges, clipping and translucent draw order. Both browser presets passed
+in Chromium at 800 × 540 and 630 × 840.
 
-Keep game-specific packing and effects in the client. Promote reusable
-texture and render-target operations into Mango as the example demonstrates
-what callers need.
+The next renderer work is terrain and cover compositing. Keep client
+packing and effects outside the Mango backend.
 
 ### Commando integration plan
 

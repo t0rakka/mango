@@ -1,8 +1,14 @@
+set(ktx_links "")
+set(archive_links "")
 set(block_keys "")
 if (IMAGE_FORMAT_KTX2)
+    set(ktx_links [[
+        <a class="card" href="wgpuimage/#etc1s"><h3>KTX2 · ETC1S</h3><p>Transcode Basis data to a supported block format.</p></a>
+        <a class="card" href="wgpuimage/#uastc"><h3>KTX2 · UASTC</h3><p>Load a Zstd-compressed color texture.</p></a>
+        <a class="card" href="wgpuimage/#hdr"><h3>KTX2 · HDR</h3><p>Compare BC6H support and half-float fallback.</p></a>]])
     set(block_keys "6  ETC1S   ·   7  UASTC   ·   8  HDR   ·   ")
 endif ()
-set(webgpu_examples wgpubasic wgpuwobble wgpuimage)
+set(webgpu_examples wgpubasic wgpuwobble wgpuquads wgpuimage)
 foreach (example IN LISTS webgpu_examples)
     add_executable(${example} ${example}.cpp)
     target_link_libraries(${example} PRIVATE mango::webgpu)
@@ -10,6 +16,8 @@ foreach (example IN LISTS webgpu_examples)
     set_target_properties(${example} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${output}")
     configure_file(index.html.in "${output}/index.html" @ONLY)
 endforeach ()
+
+target_link_options(wgpuwobble PRIVATE "-sSTACK_SIZE=2097152")
 
 # Run CPU tests off the browser UI thread. Each launch gets a fresh filesystem.
 function(browser_test name title description arguments)
@@ -25,9 +33,11 @@ endfunction()
 
 set(server "${CMAKE_CURRENT_SOURCE_DIR}/server.py")
 if (MANGO_WEBGPU_THREADS)
+    set(worker_label "${MANGO_WEBGPU_THREADS} pool workers")
     set(jpeg_options "")
     list(APPEND server --threads)
 else ()
+    set(worker_label "Single-threaded")
     set(jpeg_options "'--nomt', ")
 endif ()
 
@@ -65,6 +75,15 @@ browser_test(hash "Hash" "Digest checks and throughput on a 256 MiB buffer." "" 
 browser_test(checksum "Checksum" "CRC32, CRC32C and Adler-32 on a 256 MiB buffer." "" "${tests}/checksum.cpp")
 set(browser_tests jpeg_benchmark aes hash checksum)
 if (LIBRARY_ZSTD)
+    set(archive_links [[
+<section>
+    <h2>Compression and archives</h2>
+    <div class="grid">
+        <a class="card" href="core_compress/"><h3>Compression</h3><p>Codec round trips, streaming and error handling.</p></a>
+        <a class="card" href="filesystem_hbs/"><h3>HBS archives</h3><p>Write, verify and extract a Zstd archive.</p></a>
+        <a class="card" href="hbs_fetch/"><h3>HBS download</h3><p>Fetch, mount and verify files over HTTP.</p></a>
+    </div>
+</section>]])
     browser_test(hbs_fetch "HBS download" "Fetch an archive over HTTP, mount it and check both files."
         "" hbs_fetch.cpp)
     configure_file("${tests}/data/ziptest/test.hbs" "${CMAKE_BINARY_DIR}/site/hbs_fetch/test.hbs" COPYONLY)
@@ -77,6 +96,24 @@ if (LIBRARY_ZSTD)
     target_compile_definitions(core_compress PRIVATE MANGO_ENABLE_ZSTD)
     list(APPEND browser_tests hbs_fetch filesystem_hbs core_compress)
 endif ()
+
+# Keep the demo JPEG separate from the Wasm module so it can be swapped
+# without relinking, and all decoders receive exactly the same bytes.
+set(MANGO_WEBGPU_JPEG "${sample}" CACHE FILEPATH "Default JPEG on the Compute JPEG page")
+set(jpeg_site "${CMAKE_BINARY_DIR}/site/compute_jpeg")
+add_executable(compute_jpeg compute_jpeg.cpp)
+target_link_libraries(compute_jpeg PRIVATE mango::webgpu)
+target_link_options(compute_jpeg PRIVATE "--no-entry" "-sMODULARIZE=1" "-sEXPORT_ES6=1"
+    "-sEXPORTED_FUNCTIONS=_malloc,_free" "-sEXPORTED_RUNTIME_METHODS=HEAPU8")
+set_target_properties(compute_jpeg PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${jpeg_site}")
+list(APPEND webgpu_examples compute_jpeg)
+configure_file("${MANGO_WEBGPU_JPEG}" "${jpeg_site}/default.jpg" COPYONLY)
+configure_file(compute_jpeg.html "${jpeg_site}/index.html" COPYONLY)
+configure_file(mango-jpeg.js "${jpeg_site}/mango-jpeg.js" COPYONLY)
+configure_file(site.css "${jpeg_site}/site.css" COPYONLY)
+configure_file(comparison.js "${jpeg_site}/comparison.js" COPYONLY)
+configure_file(site.css "${CMAKE_BINARY_DIR}/site/site.css" COPYONLY)
+configure_file(home.html.in "${CMAKE_BINARY_DIR}/site/index.html" @ONLY)
 
 add_custom_target(browser_examples DEPENDS ${webgpu_examples} ${browser_tests})
 find_program(WEBGPU_PYTHON NAMES python3 python NO_CMAKE_FIND_ROOT_PATH REQUIRED)

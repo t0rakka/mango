@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Compute JPEG · Mango</title>
+<link rel="stylesheet" href="site.css">
+<style>
+    .intro { margin: .85rem 0 1.6rem; max-width: 46rem }
+    .layout { display: grid; grid-template-columns: minmax(0,1.08fr) minmax(0,1fr); gap: 1.5rem; align-items: start }
+    .preview, .results { background: var(--card); border: 1px solid var(--line); border-radius: 1rem; overflow: hidden }
+    .preview { margin: 0 }
+    .preview.drag { outline: 2px solid var(--mint) }
+    canvas { width: 100%; aspect-ratio: 1.6; display: block; background: #070a0e }
+    figcaption, .results { padding: 1.25rem }
+    figcaption p { font-size: .85rem; margin-top: .5rem }
+    #file { max-width: 100%; overflow-wrap: anywhere }
+    #status { font-size: .92rem; color: var(--mint); display: block; min-height: 1.6rem; margin: .8rem 0 }
+    #status.error { color: #ffab91 }
+    .path { padding: .8rem 0; border-top: 1px solid var(--line) }
+    .path button { background: transparent; padding: 0; border: 0; color: inherit; text-align: left; font-size: 1rem }
+    .path [aria-pressed=true] { color: var(--mint) }
+    .path .bar { gap: .3rem }
+    .track { height: .45rem; background: #303b4b; border-radius: 1rem; overflow: hidden; margin: .55rem 0 .4rem }
+    .track div { height: 100%; background: #859ebe; transition: width .18s; width: 0 }
+    .path:first-child .track div { background: var(--mint) }
+    .value { font: 600 1rem var(--mono) }
+    #summary { font-size: .94rem; margin-top: .6rem }
+    pre { overflow: auto; padding: 1rem; border-radius: .6rem; background: var(--card) }
+    pre code { overflow-wrap: normal }
+    .tools { margin: 1.4rem 0 .9rem }
+    .tools div { display: flex; flex-wrap: wrap; gap: .65rem; align-items: center }
+    details { margin-top: 1.2rem; padding: 1rem 0; border-top: 1px solid var(--line) }
+    summary { cursor: pointer; color: var(--ink); font-weight: 600 }
+    details p { margin-top: .8rem; max-width: 55rem }
+    code { color: var(--mint); overflow-wrap: anywhere }
+    @media (max-width: 880px) { .layout { grid-template-columns: 1fr } }
+</style>
+<header><a class="brand" href="../">mango</a><a href="../">← All examples</a></header>
+<main>
+    <div class="eyebrow">WebGPU · Texture benchmark</div>
+    <h1>Compute JPEG</h1>
+    <p class="intro">From JPEG bytes to a finished WebGPU texture. Compare Mango’s WGSL and WebAssembly decoders with two browser APIs on your own hardware.</p>
+    <div class="layout">
+        <figure class="preview">
+            <canvas width="960" height="600" aria-label="Decoded texture preview"></canvas>
+            <figcaption>
+                <div class="bar"><strong id="file">Default JPEG</strong><span id="size" class="meta"></span></div>
+                <p id="showing">Select a result to inspect its texture.</p>
+                <div class="bar tools">
+                    <button id="choose" disabled>Choose JPEG…</button>
+                    <button id="reset" disabled>Use default</button>
+                    <input type="file" id="input" accept="image/jpeg,.jpg,.jpeg" hidden>
+                </div>
+                <p>Drop a JPEG here. Files stay on this device.</p>
+            </figcaption>
+        </figure>
+        <div>
+            <div class="results">
+                <div class="bar"><h2>Time to texture</h2><span class="tag">Lower is better</span></div>
+                <output id="status">Starting WebGPU…</output>
+                <div id="rows"></div>
+                <p id="summary"></p>
+            </div>
+            <div class="bar tools">
+                <div>
+                    <select id="count" aria-label="Timed runs per method" disabled>
+                        <option value="4">4 runs</option><option value="8" selected>8 runs</option><option value="20">20 runs</option>
+                    </select>
+                    <button id="run" class="primary" disabled>Run again</button>
+                </div>
+                <button id="save" disabled>Save JSON</button>
+            </div>
+            <p class="meta" id="device"></p>
+        </div>
+    </div>
+    <details>
+        <summary>How the comparison works</summary>
+        <p>Each path starts with the same in-memory JPEG bytes. The timer includes input copies, decode, texture creation, upload and the wait for <code>queue.onSubmittedWorkDone()</code> on one shared device. Download, file selection and preview rendering are excluded.</p>
+        <p>One warm-up per path precedes the timed runs. The starting method rotates each round. Bars show median wall time in milliseconds. Each first attempt is shown separately and may include shader compilation. The optional GPU timer covers the compute pass alone.</p>
+        <p>Mango’s CPU path decodes to RGBA in WebAssembly and calls <code>writeTexture()</code>. The compute path uploads the compressed scan and checks the GPU status. If it falls back to CPU, it gets no GPU score. The two browser paths create a fresh Blob per attempt and use <code>copyExternalImageToTexture()</code>.</p>
+        <p>Browsers may cache or accelerate decoding. Color profiles and EXIF orientation can produce different previews. Keep this tab visible and use the same device and browser for repeat measurements.</p>
+    </details>
+    <details>
+        <summary>Try the JavaScript module</summary>
+        <p>Serve the files in this directory together. The experimental <a href="mango-jpeg.js">ES module</a> creates one WebGPU device. Reuse the decoder and submit one JPEG at a time. Use its device when sampling the returned texture.</p>
+<pre><code>import { createDecoder } from './mango-jpeg.js';
+
+const { device, decode } = await createDecoder();
+const response = await fetch('default.jpg');
+const bytes = new Uint8Array(await response.arrayBuffer());
+const { texture, fallback, gpuMs } = await decode(bytes);
+if (fallback) console.info('CPU fallback', fallback);
+const view = texture.createView();
+// Bind view on device. Call texture.destroy() when done.</code></pre>
+        <p>The compute path supports single-scan 8-bit Huffman JPEGs with grayscale or common YCbCr sampling. Progressive files use the CPU. Set <code>{ compute: false }</code> as the second argument to explicitly use WebAssembly decoding.</p>
+    </details>
+</main>
+<footer>Explore the <a href="https://github.com/t0rakka/mango">Mango source ↗</a> · Include the JSON report and browser version when sharing results.</footer>
+<script type="module" src="comparison.js"></script>
+</html>

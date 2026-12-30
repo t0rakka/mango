@@ -11,8 +11,9 @@
     button:disabled { opacity: .5; cursor: wait; }
     pre { background: #1a263b; padding: 1rem; overflow: auto; font-size: .9rem; }
 </style>
+<a style="color:#94efd0" href="../">← All examples</a>
 <h1>@title@</h1>
-<p>WebAssembly · @MANGO_WEBGPU_THREADS@ pool workers<br>@description@</p>
+<p>WebAssembly · @worker_label@<br>@description@</p>
 <button>Run again</button><output></output>
 <pre></pre>
 <script>

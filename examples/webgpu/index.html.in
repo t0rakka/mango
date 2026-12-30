@@ -6,12 +6,16 @@
 <style>
     body { margin: 0; background: #1a243b; color: white; font: 16px system-ui; }
     canvas { display: block; width: 100vw; height: 100vh; }
-    output { position: fixed; top: 1em; left: 1em; right: 1em; overflow-wrap: anywhere; white-space: pre-line; }
+    nav { position: fixed; top: .8rem; left: .8rem; display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; padding: .35rem .7rem; font-size: .86rem; background: #10192ad9; border-radius: .45rem; opacity: .8 }
+    nav a { color: #b7eadf; text-decoration: none }
+    :fullscreen nav { display: none }
+    output { position: fixed; top: 4em; left: 1em; right: 1em; overflow-wrap: anywhere; white-space: pre-line; }
     aside { position: fixed; bottom: 1rem; left: 1rem; right: 1rem; width: fit-content; padding: .6rem .9rem; background: #10192ae6; border-radius: .4rem; pointer-events: none; }
     .caps { margin-top: .3rem; font-size: .83em; color: #bccce0; }
     small { display: block; margin-top: .3rem; color: #b7eadf; font-variant-numeric: tabular-nums; }
 </style>
 <canvas id="canvas" tabindex="0" autofocus width="1280" height="720"></canvas>
+<nav><a href="../">← Examples</a></nav>
 <output role="alert"></output>
 <script>
     const error = document.querySelector('output');
@@ -27,7 +31,14 @@
             }
         }
     };
+    if ('@example@' === 'wgpuquads')
+        document.querySelector('nav').append('Sky Harbor · Arrows or drag to fly · Space to pause');
+    if ('@example@' === 'wgpuwobble')
+        document.querySelector('nav').append('1–3 Scenes · A Auto · Space Pause · F Fullscreen');
     if ('@example@' === 'wgpuimage') {
+        const tests = { upload: 4, jpeg: 5, bc: 9, encode: 0, etc1s: 6, uastc: 7, hdr: 8 };
+        Module.initialTest = tests[location.hash.slice(1)] ?? 1;
+        window.addEventListener('hashchange', () => location.reload());
         const panel = document.createElement('aside');
         panel.textContent = '1  CPU JPEG   ·   2  GPU JPEG   ·   3  PNG   ·   4  Upload check   ·   5  Verify JPEG';
         const blocks = document.createElement('div');

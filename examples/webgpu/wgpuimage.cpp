@@ -4,6 +4,7 @@
 */
 #include <algorithm>
 #include <cstdio>
+#include <emscripten/emscripten.h>
 #include <mango/core/timer.hpp>
 #include <mango/image/surface.hpp>
 #include <mango/webgpu/texture_decoder.hpp>
@@ -179,7 +180,9 @@ namespace
             std::printf("WebGPU texture sampling: BC1-7 %s, ETC2/EAC %s, ASTC %s\n",
                 caps.bc ? "yes" : "no", caps.etc2 ? "yes" : "no", caps.astc ? "yes" : "no");
             m_decoder = std::make_unique<TextureDecoder>(device(), TextureDecoder::Scheduling::Automatic);
-            load("conquer.jpg");
+            const int key = EM_ASM_INT({ return Module.initialTest; });
+            if (!onKey("Digit" + std::to_string(key), true, false))
+                load("conquer.jpg");
         }
 
         bool onKey(std::string_view code, bool pressed, bool repeat) override

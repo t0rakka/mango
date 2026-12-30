@@ -24,7 +24,7 @@ Preset overview also appears on [setup-windows.md](setup-windows.md#building).
 
 ## WebGPU browser examples
 
-The experimental `webgpu` preset builds three C++20 graphics examples with
+The experimental `webgpu` preset builds C++20 graphics examples with
 [Emdawnwebgpu](https://dawn.googlesource.com/dawn/+/refs/heads/main/src/emdawnwebgpu/README.md).
 The preset also builds CPU benchmarks and filesystem tests. It uses
 WebAssembly SIMD and the browser animation loop. The default browser build
@@ -59,13 +59,23 @@ Close existing Chromium windows first so the new process picks up the flag.
 chromium --enable-features=Vulkan http://127.0.0.1:8000/
 ```
 
+The [launcher](http://127.0.0.1:8000/) groups WebGPU demos and tests,
+WebAssembly benchmarks, and compression and archive tests.
+
+* [Compute JPEG](http://127.0.0.1:8000/compute_jpeg/) compares Mango GPU,
+  Mango CPU, `createImageBitmap()` and `Image.decode()` on one WebGPU device.
+  Select a result to inspect the texture. Drop a local JPEG to change the input.
 * [wgpubasic](http://127.0.0.1:8000/wgpubasic/) draws the indexed cube from
   `vkbasic` using the same vertex colors, winding and Mango transforms.
   Press Space to pause or resume and drag with the left mouse button to rotate.
   Resize the browser to exercise surface and depth attachment recreation.
-* [wgpuwobble](http://127.0.0.1:8000/wgpuwobble/) runs the 360 × 200
-  oscilloscope effect from `wobble` on the GPU. A compute pass updates the
-  phosphor history in a storage buffer. A render pass draws the trace and grid.
+* [wgpuwobble](http://127.0.0.1:8000/wgpuwobble/) shares its 512 × 288
+  floating-point renderer with Vulkan Wobble. Select Trade Winds, Quicksilver
+  or Slipstream with **1–3** or the arrow keys. Press **A** to toggle cycling,
+  **Space** to pause or **F** for fullscreen.
+* [Sky Harbor](http://127.0.0.1:8000/wgpuquads/) renders instanced sprites
+  to a 640 × 384 target. Move with the arrow keys or drag. Space pauses the scene.
+  The startup check reads back a test pattern before displaying the scene.
 * [wgpuimage](http://127.0.0.1:8000/wgpuimage/) displays a sampled WebGPU texture.
   Press **1** for CPU JPEG decoding, **2** for WebGPU JPEG decoding and **3**
   for the transparent PNG. Press **4** to check upload layout. The five columns
@@ -91,7 +101,35 @@ cmake --build build --target jpeg_benchmark
 
 Each example directory is self-contained. Serve its HTML, JS and wasm files
 together over localhost or HTTPS with the wasm MIME type `application/wasm`.
-Only the three graphics examples need a WebGPU adapter.
+Only the WebGPU demos, WebGPU tests and Compute JPEG need a WebGPU adapter.
+
+### Standalone Compute JPEG comparison
+
+The measured interval starts with JPEG bytes in memory and ends when
+`queue.onSubmittedWorkDone()` resolves. Each path creates a new texture.
+The page reports warm medians and the first attempt separately. The starting
+method rotates each round. The optional GPU pass time excludes upload and
+readback. A CPU fallback never counts as a GPU score. The browser may cache
+work or apply different orientation and color conversions. Use **Save JSON**
+to inspect the individual timings and share a report without the image.
+
+The default is `examples/image/blitter/conquer.jpg`. Choose a baseline
+single-scan JPEG to exercise compute. To use another image in the launcher
+and the comparison without replacing the codec benchmark fixture, run
+
+```sh
+cmake --preset webgpu -DMANGO_WEBGPU_JPEG=/absolute/path/to/scene.jpg
+ninja -C build-webgpu server
+```
+
+For standalone deployment, serve the contents of
+`build-webgpu/site/compute_jpeg/` over HTTPS. The JPEG is a separate
+`default.jpg` file. The single-threaded preset is the simplest static build.
+The threaded build also requires the isolation headers described below.
+The [experimental ES module](../../examples/webgpu/mango-jpeg.js) exports
+`createDecoder()`. The returned device owns the GPU textures. Reuse the
+decoder, await one request at a time and destroy textures when finished.
+The example uses Emdawn's JS handle bridge from the tested SDK.
 
 ### Browser tests
 
