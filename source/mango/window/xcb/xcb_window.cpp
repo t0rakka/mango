@@ -1251,6 +1251,31 @@ namespace mango
         xcb_flush(connection);
     }
 
+    void XcbBackend::updateCursor()
+    {
+        xcb_cursor_t cursor = XCB_NONE; // inherit the parent cursor
+        if (!cursor_visible)
+        {
+            // A one-bit pixmap with a clear mask is completely transparent.
+            const auto mask = xcb_generate_id(connection);
+            const auto gc = xcb_generate_id(connection);
+            xcb_create_pixmap(connection, 1, mask, window, 1, 1);
+            xcb_create_gc(connection, gc, mask, 0, nullptr);
+            const xcb_rectangle_t rect { 0, 0, 1, 1 };
+            xcb_poly_fill_rectangle(connection, mask, gc, 1, &rect);
+            cursor = xcb_generate_id(connection);
+            xcb_create_cursor(connection, cursor, mask, mask, 0, 0, 0, 0, 0, 0, 0, 0);
+            xcb_free_gc(connection, gc);
+            xcb_free_pixmap(connection, mask);
+        }
+        xcb_change_window_attributes(connection, window, XCB_CW_CURSOR, &cursor);
+        if (cursor != XCB_NONE)
+        {
+            xcb_free_cursor(connection, cursor);
+        }
+        xcb_flush(connection);
+    }
+
     void XcbBackend::setVisible(bool enable)
     {
         if (enable)

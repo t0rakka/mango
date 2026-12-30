@@ -15,6 +15,7 @@
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>
 
+struct wl_cursor_theme;
 struct xdg_wm_base;
 struct xdg_surface;
 struct xdg_toplevel;
@@ -46,6 +47,11 @@ namespace mango
         struct libdecor_frame* libdecor_frame = nullptr;
 
         struct wl_seat* seat = nullptr;
+        struct wl_shm* shm = nullptr;
+        struct wl_surface* cursor_surface = nullptr;
+        struct wl_cursor_theme* cursor_theme = nullptr;
+        int cursor_scale = 0;
+        uint32_t pointer_enter_serial = 0;
         struct wl_pointer* pointer = nullptr;
         struct wl_keyboard* keyboard = nullptr;
         struct wl_data_device_manager* data_device_manager = nullptr;
@@ -86,6 +92,7 @@ namespace mango
         void setWindowPosition(int x, int y) override;
         void setWindowSize(int width, int height) override;
         void setTitle(const std::string& title) override;
+        void updateCursor() override;
         void setVisible(bool enable) override;
         math::int32x2 getWindowSize() const override;
         math::int32x2 getClientSize() const override;

@@ -225,6 +225,30 @@ namespace
         return true;
     }
 
+    bool test_cursor_visibility()
+    {
+        std::unique_ptr<Window> editor;
+        try
+        {
+            editor = std::make_unique<Window>(64, 64);
+        }
+        catch (...)
+        {
+            return true; // No window system available.
+        }
+        Window monitor(64, 64);
+        CHECK(editor->isCursorVisible() && monitor.isCursorVisible());
+        monitor.setCursorVisible(false);
+        monitor.setCursorVisible(false);
+        CHECK(editor->isCursorVisible() && !monitor.isCursorVisible());
+        editor->setCursorVisible(false);
+        monitor.setCursorVisible(true);
+        CHECK(!editor->isCursorVisible() && monitor.isCursorVisible());
+        editor.reset();
+        CHECK(monitor.isCursorVisible());
+        return true;
+    }
+
     // A destroys B and creates C during onFrame. B must not be touched after
     // detach (ASan), and C must wait until the next pumpOnce.
     bool test_destroy_sibling_during_dispatch()
@@ -333,6 +357,7 @@ namespace
         { "compute_dt", test_compute_dt },
         { "hold_keeps_in_flight_until_complete", test_hold_keeps_in_flight_until_complete },
         { "sync_auto_complete_clears_in_flight", test_sync_auto_complete_clears_in_flight },
+        { "cursor_visibility", test_cursor_visibility },
         { "destroy_sibling_during_dispatch", test_destroy_sibling_during_dispatch },
     };
 

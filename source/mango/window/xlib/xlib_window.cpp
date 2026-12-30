@@ -992,6 +992,26 @@ namespace mango
         XFlush(dpy);
     }
 
+    void XlibBackend::updateCursor()
+    {
+        Display* dpy = x11Display();
+        if (cursor_visible)
+        {
+            XUndefineCursor(dpy, x11Window());
+        }
+        else
+        {
+            const char zero = 0;
+            Pixmap mask = XCreateBitmapFromData(dpy, x11Window(), &zero, 1, 1);
+            XColor color {};
+            Cursor cursor = XCreatePixmapCursor(dpy, mask, mask, &color, &color, 0, 0);
+            XDefineCursor(dpy, x11Window(), cursor);
+            XFreeCursor(dpy, cursor);
+            XFreePixmap(dpy, mask);
+        }
+        XFlush(dpy);
+    }
+
     void XlibBackend::setVisible(bool enable)
     {
         if (enable)

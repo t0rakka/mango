@@ -342,6 +342,12 @@ namespace mango
         // Not physical monitor DPI — this is the OS content scale for matching visual size across displays.
         virtual float getContentScale() const;
 
+        // Per-window client area only. Visible by default. Hiding the pointer
+        // does not capture it or change mouse input. The getter returns this
+        // window's preference even when the pointer is elsewhere.
+        void setCursorVisible(bool visible);
+        bool isCursorVisible() const;
+
         virtual math::int32x2 getCursorPosition() const;
 
         virtual double getDisplayRefreshRate() const;

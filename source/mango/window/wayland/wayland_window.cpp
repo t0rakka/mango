@@ -24,6 +24,8 @@
 #include "wayland_window.hpp"
 #include "../window_peers.hpp"
 #include <mango/window/event_loop.hpp>
+#include <cstdlib>
+#include <wayland-cursor.h>
 #include <wayland-client-protocol.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 #include "xdg-shell-client-protocol.h"
@@ -535,11 +537,15 @@ namespace
                        struct wl_surface* surface, wl_fixed_t surface_x, wl_fixed_t surface_y)
     {
         MANGO_UNREFERENCED(pointer);
-        MANGO_UNREFERENCED(serial);
-        MANGO_UNREFERENCED(surface);
-
         WaylandBackend* window = static_cast<WaylandBackend*>(data);
+        if (surface != window->surface)
+        {
+            return;
+        }
+
         window->pointer_focused = true;
+        window->pointer_enter_serial = serial;
+        window->updateCursor();
         window->cursor[0] = wl_fixed_to_int(surface_x);
         window->cursor[1] = wl_fixed_to_int(surface_y);
     }
@@ -1391,6 +1397,11 @@ namespace
             window->compositor = static_cast<struct wl_compositor*>(
                 wl_registry_bind(registry, name, &wl_compositor_interface, 4));
         }
+        else if (std::strcmp(interface, "wl_shm") == 0)
+        {
+            window->shm = static_cast<struct wl_shm*>(
+                wl_registry_bind(registry, name, &wl_shm_interface, 1));
+        }
         else if (std::strcmp(interface, "xdg_wm_base") == 0)
         {
             const uint32_t bind_version = version < 4 ? version : 4;
@@ -1618,6 +1629,9 @@ namespace mango
             data_device = nullptr;
         }
         if (data_device_manager) wl_data_device_manager_destroy(data_device_manager);
+        if (cursor_surface) wl_surface_destroy(cursor_surface);
+        if (cursor_theme) wl_cursor_theme_destroy(cursor_theme);
+        if (shm) wl_shm_destroy(shm);
         if (pointer) wl_pointer_destroy(pointer);
         if (keyboard) wl_keyboard_destroy(keyboard);
         if (seat) wl_seat_destroy(seat);
@@ -1817,6 +1831,7 @@ namespace mango
 
         buffer_scale = scale;
         wl_surface_set_buffer_scale(surface, buffer_scale);
+        updateCursor();
     }
 
     void WaylandBackend::syncOpaqueRegion()
@@ -1964,6 +1979,64 @@ namespace mango
         if (xdg_toplevel && display)
         {
             xdg_toplevel_set_title(xdg_toplevel, title.c_str());
+            wl_display_flush(display);
+        }
+    }
+
+    void WaylandBackend::updateCursor()
+    {
+        if (!pointer || !pointer_focused)
+        {
+            return;
+        }
+
+        // Only the most recent pointer-enter serial is valid for this surface.
+        if (!cursor_visible)
+        {
+            wl_pointer_set_cursor(pointer, pointer_enter_serial, nullptr, 0, 0);
+            wl_display_flush(display);
+            return;
+        }
+        if (!shm)
+        {
+            return;
+        }
+
+        const int scale = std::max(1, buffer_scale);
+        if (!cursor_theme || cursor_scale != scale)
+        {
+            if (cursor_theme) wl_cursor_theme_destroy(cursor_theme);
+            const char* size = std::getenv("XCURSOR_SIZE");
+            const long pixels = size ? std::strtol(size, nullptr, 10) : 0;
+            const int logical = pixels > 0 && pixels <= 512 ? int(pixels) : 24;
+            cursor_theme = wl_cursor_theme_load(std::getenv("XCURSOR_THEME"), logical * scale, shm);
+            cursor_scale = scale;
+        }
+        if (!cursor_theme)
+        {
+            return;
+        }
+
+        wl_cursor* arrow = wl_cursor_theme_get_cursor(cursor_theme, "left_ptr");
+        if (!arrow) arrow = wl_cursor_theme_get_cursor(cursor_theme, "default");
+        if (!arrow || !arrow->image_count)
+        {
+            return;
+        }
+
+        wl_cursor_image* image = arrow->images[0];
+        wl_buffer* buffer = wl_cursor_image_get_buffer(image);
+        if (!cursor_surface) cursor_surface = wl_compositor_create_surface(compositor);
+        if (buffer && cursor_surface)
+        {
+            // Themes can return a fixed size that is not divisible by the output scale.
+            const int factor = image->width % scale || image->height % scale ? 1 : scale;
+            wl_pointer_set_cursor(pointer, pointer_enter_serial, cursor_surface,
+                                  image->hotspot_x / factor, image->hotspot_y / factor);
+            wl_surface_set_buffer_scale(cursor_surface, factor);
+            wl_surface_attach(cursor_surface, buffer, 0, 0);
+            wl_surface_damage(cursor_surface, 0, 0, image->width, image->height);
+            wl_surface_commit(cursor_surface);
             wl_display_flush(display);
         }
     }

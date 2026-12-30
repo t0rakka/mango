@@ -386,6 +386,20 @@ namespace mango
         return m_backend->getContentScale();
     }
 
+    void Window::setCursorVisible(bool visible)
+    {
+        if (m_backend->cursor_visible != visible)
+        {
+            m_backend->cursor_visible = visible;
+            m_backend->updateCursor();
+        }
+    }
+
+    bool Window::isCursorVisible() const
+    {
+        return m_backend->cursor_visible;
+    }
+
     math::int32x2 Window::getCursorPosition() const
     {
         return m_backend->getCursorPosition();

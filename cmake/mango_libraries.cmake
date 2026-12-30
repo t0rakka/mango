@@ -167,7 +167,7 @@ if (BUILD_WINDOW AND NOT EMSCRIPTEN)
         if (MANGO_HAS_WAYLAND_WINDOW)
             target_compile_definitions(mango-window PRIVATE MANGO_HAS_WAYLAND_WINDOW)
             target_include_directories(mango-window PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-            target_link_libraries(mango-window PUBLIC wayland-client xkbcommon)
+            target_link_libraries(mango-window PUBLIC wayland-client wayland-cursor xkbcommon)
             if (MANGO_HAS_LIBDECOR)
                 target_compile_definitions(mango-window PRIVATE MANGO_HAS_LIBDECOR)
                 target_link_libraries(mango-window PUBLIC

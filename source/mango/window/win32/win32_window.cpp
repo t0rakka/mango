@@ -625,6 +625,14 @@ namespace
             return 0;
         }
 
+        case WM_SETCURSOR:
+            if (LOWORD(lparam) == HTCLIENT && reinterpret_cast<HWND>(wparam) == hwnd)
+            {
+                ::SetCursor(window->isCursorVisible() ? ::LoadCursor(NULL, IDC_ARROW) : NULL);
+                return TRUE;
+            }
+            break;
+
         case WM_MOUSEMOVE:
         {
             short x = LOWORD(lparam);
@@ -881,6 +889,19 @@ namespace mango
     {
         std::wstring name = mango::u16_fromBytes(title);
         ::SetWindowTextW(hwnd, name.c_str());
+    }
+
+    void WindowContext::updateCursor()
+    {
+        // Refresh a stationary pointer without changing other windows or borders.
+        POINT position;
+        RECT client;
+        if (::GetCursorPos(&position) && ::WindowFromPoint(position) == hwnd &&
+            ::ScreenToClient(hwnd, &position) && ::GetClientRect(hwnd, &client) &&
+            ::PtInRect(&client, position))
+        {
+            ::SetCursor(cursor_visible ? ::LoadCursor(NULL, IDC_ARROW) : NULL);
+        }
     }
 
     void WindowContext::setVisible(bool enable)

@@ -12,6 +12,28 @@
 
 #import <QuartzCore/QuartzCore.h>
 
+// AppKit tracks cursor rectangles across window boundaries and full screen.
+@interface MangoContentView : NSView
+@property(nonatomic) BOOL cursorHidden;
+@end
+
+@implementation MangoContentView
+- (void)resetCursorRects
+{
+    [super resetCursorRects];
+    if (self.cursorHidden)
+    {
+        static NSCursor* blank = [] {
+            NSImage* image = [[NSImage alloc] initWithSize:NSMakeSize(1, 1)];
+            NSCursor* cursor = [[NSCursor alloc] initWithImage:image hotSpot:NSZeroPoint];
+            [image release];
+            return cursor;
+        }();
+        [self addCursorRect:[self visibleRect] cursor:blank];
+    }
+}
+@end
+
 namespace mango
 {
 
@@ -56,6 +78,10 @@ namespace mango
             return false;
         }
 
+        MangoContentView* root = [[MangoContentView alloc] initWithFrame:frame];
+        [win setContentView:root];
+        [root release];
+
         win->mangoWindow = owner;
         ns_window = (__bridge void*)win;
 
@@ -86,6 +112,14 @@ namespace mango
         }
 
         return true;
+    }
+
+    void WindowContext::updateCursor()
+    {
+        NSWindow* win = (__bridge NSWindow*)ns_window;
+        MangoContentView* root = (MangoContentView*)[win contentView];
+        root.cursorHidden = !cursor_visible;
+        [win invalidateCursorRectsForView:root];
     }
 
     void WindowContext::attachContentView(Window* owner, void* view)

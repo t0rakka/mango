@@ -30,6 +30,7 @@ namespace mango
     struct WindowBackend
     {
         Window* owner = nullptr;
+        bool cursor_visible = true;
         bool busy = false;
 
         enum class Visibility { Automatic, Hidden, Visible };
@@ -52,6 +53,7 @@ namespace mango
         virtual void setWindowPosition(int x, int y) = 0;
         virtual void setWindowSize(int width, int height) = 0;
         virtual void setTitle(const std::string& title) = 0;
+        virtual void updateCursor() = 0;
         virtual void setVisible(bool enable) = 0;
 
         virtual math::int32x2 getWindowSize() const = 0;
