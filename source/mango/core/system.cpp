@@ -52,6 +52,14 @@
             setvbuf(stdout, nullptr, _IONBF, 0);
             setvbuf(stderr, nullptr, _IONBF, 0);
             m_attached = true;
+
+            // The shell may have printed its next prompt while launching the GUI app.
+            CONSOLE_SCREEN_BUFFER_INFO info {};
+            if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &info) &&
+                info.dwCursorPosition.X != 0)
+            {
+                std::fputc('\n', stdout);
+            }
         }
     }
 
