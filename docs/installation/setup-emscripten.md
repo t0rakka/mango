@@ -73,6 +73,10 @@ WebAssembly benchmarks, and compression and archive tests.
   floating-point renderer with Vulkan Wobble. Select Trade Winds, Quicksilver
   or Slipstream with **1–3** or the arrow keys. Press **A** to toggle cycling,
   **Space** to pause or **F** for fullscreen.
+* [Palette cycling](http://127.0.0.1:8000/wgpuframebuffer/) animates a
+  320 × 180 [indexed framebuffer](#framebuffer) by updating its palette.
+  Press **B** to switch between nearest and bilinear filtering, **Space**
+  to pause or **F** for fullscreen.
 * [Sky Harbor](http://127.0.0.1:8000/wgpuquads/) renders instanced sprites
   to a 640 × 384 target. Move with the arrow keys or drag. Space pauses the scene.
   The startup check reads back a test pattern before displaying the scene.
@@ -260,6 +264,56 @@ Create pipelines in `onDeviceReady`, size-dependent attachments in
 `onResize`, and submit commands in `onDraw`. The draw callback receives
 the current texture view and elapsed seconds. The browser presents the
 frame on return. Device loss stops the loop and calls `onError`.
+
+### Framebuffer
+
+Include `<mango/webgpu/framebuffer.hpp>` for a fixed-resolution CPU drawing
+surface. Create the framebuffer once in `onDeviceReady()`. Give `present()`
+the current canvas size each frame. It preserves the image aspect ratio
+and clears the remaining area to black.
+
+```cpp
+using namespace mango::webgpu;
+
+class Display : public WebGPUWindow
+{
+    std::unique_ptr<Framebuffer> fb;
+
+    void onDeviceReady() override
+    {
+        fb = std::make_unique<Framebuffer>(device(), format(), 320, 180);
+        auto pixels = fb->lock();
+        pixels.clear(mango::image::Color(32, 96, 192, 255));
+        fb->unlock();
+    }
+
+    void onDraw(const wgpu::TextureView& target, double) override
+    {
+        fb->present(target, width(), height(), Framebuffer::FILTER_NEAREST);
+    }
+};
+```
+
+`lock()` returns a borrowed Mango surface. `unlock()` queues the pixel upload.
+Only update the surface when its pixels change. The modes and filter names
+match `VulkanFramebuffer`.
+
+| Modes | Surface and presentation |
+| --- | --- |
+| `RGBA_DIRECT`, `BGRA_DIRECT` | Four 8-bit channels, passed through to the UNORM target. |
+| `RGBA_FLOAT`, `BGRA_FLOAT` | Four 32-bit floats. After filtering, RGB is clamped to nonnegative values, multiplied by `setExposure()` and mapped with `x / (1 + x)`. |
+| `RGBA_PALETTE`, `BGRA_PALETTE` | One byte per pixel. Set the surface palette before unlocking or call `setPalette()` separately. BGRA swaps the red and blue channels of each entry. |
+
+`FILTER_BILINEAR` interpolates colors after palette lookup and works without
+the optional WebGPU float32 filtering feature. For an overlay or another
+render pass, call `encode(encoder, target, width, height, filter)` instead
+of `present()` and submit the encoder yourself before updating the framebuffer.
+The target must be single-sampled and match the format supplied at construction.
+
+[Wobble](../../examples/webgpu/wgpuwobble.cpp) uses the float path.
+[Palette cycling](../../examples/webgpu/wgpuframebuffer.cpp) uploads the
+index image once, then updates 1 KiB of colors per animated frame. Its
+startup test reads back all six modes with both filters.
 
 ### Texture decoding
 

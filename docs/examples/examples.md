@@ -14,7 +14,7 @@
 
 ## Experimental WebGPU examples
 
-[Browser setup](../installation/setup-emscripten.md#webgpu-browser-examples) · [Indexed cube](../../examples/webgpu/wgpubasic.cpp) · [Wobble](../../examples/webgpu/wgpuwobble.cpp) · [Sky Harbor](../../examples/webgpu/wgpuquads.cpp) · [Mipmap filtering](../installation/setup-emscripten.md#mipmaps) · [Vector fonts](../installation/setup-emscripten.md#vector-fonts) · [Compute JPEG](../installation/setup-emscripten.md#standalone-compute-jpeg-comparison)
+[Browser setup](../installation/setup-emscripten.md#webgpu-browser-examples) · [Indexed cube](../../examples/webgpu/wgpubasic.cpp) · [Framebuffer](../installation/setup-emscripten.md#framebuffer) · [Wobble](../../examples/webgpu/wgpuwobble.cpp) · [Sky Harbor](../../examples/webgpu/wgpuquads.cpp) · [Mipmap filtering](../installation/setup-emscripten.md#mipmaps) · [Vector fonts](../installation/setup-emscripten.md#vector-fonts) · [Compute JPEG](../installation/setup-emscripten.md#standalone-compute-jpeg-comparison)
 
 ## Build an example
 

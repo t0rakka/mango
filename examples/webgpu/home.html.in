@@ -40,6 +40,14 @@
             </svg>
             <h3>Sky Harbor</h3><p>Fly an airship with the arrow keys. Inspect sprite flips, clipping and translucent layers.</p>
         </a>
+        <a class="card" href="wgpuframebuffer/">
+            <svg viewBox="0 0 260 72" aria-hidden="true">
+                <circle cx="130" cy="27" r="20" fill="#ffb260"/>
+                <path d="M56 42L90 22 114 42H149L171 25 204 42" fill="#435574"/>
+                <path d="M48 43H212M39 52H221M27 67H233M116 44L69 70M144 44L191 70" stroke="#78ebcf" stroke-width="2"/>
+            </svg>
+            <h3>Palette cycling</h3><p>Animate a 320 × 180 indexed framebuffer by changing only its palette. Press B to compare filters.</p>
+        </a>
         <a class="card" href="wgpufont/">
             <svg viewBox="0 0 260 72" aria-hidden="true">
                 <path d="M56 59H204M56 22H204" stroke="#435574" stroke-dasharray="4 4"/>

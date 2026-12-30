@@ -1,5 +1,5 @@
 set(archive_links "")
-set(webgpu_examples wgpubasic wgpuwobble wgpuquads wgpufont wgpumipmap)
+set(webgpu_examples wgpubasic wgpuwobble wgpuquads wgpufont wgpumipmap wgpuframebuffer)
 foreach (example IN LISTS webgpu_examples)
     set(page_title "${example}")
     add_executable(${example} ${example}.cpp)

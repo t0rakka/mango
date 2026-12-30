@@ -447,6 +447,8 @@ if (BUILD_WEBGPU)
     file(READ "${font_wgsl}" FONT_SHADER)
     configure_file("${MANGO_SOURCE_DIR}/webgpu/font_shader.hpp.in" webgpu/font_shader.hpp @ONLY)
     add_library(mango-webgpu
+        ${MANGO_INCLUDE_DIR}/webgpu/framebuffer.hpp
+        ${MANGO_SOURCE_DIR}/webgpu/framebuffer.cpp
         ${MANGO_INCLUDE_DIR}/webgpu/font.hpp
         ${MANGO_SOURCE_DIR}/webgpu/font.cpp
         ${MANGO_SOURCE_DIR}/font/renderer.cpp

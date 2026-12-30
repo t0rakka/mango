@@ -47,6 +47,7 @@ for the Flatpak command.
 | Graphics | [wgpubasic](examples/webgpu/wgpubasic.cpp) ports [vkbasic](examples/vulkan/vkbasic.cpp). It exercises indexed geometry, uniform uploads, depth testing, back-face culling and Mango matrices in WGSL. |
 | Textures | [wgpuimage](examples/webgpu/wgpuimage.cpp) uses [TextureDecoder](include/mango/webgpu/texture_decoder.hpp) for CPU JPEG and PNG decoding and optional WebGPU JPEG decoding. It checks flipped partial uploads, format conversion and odd row widths. |
 | Fonts | [Vulkan](examples/vulkan/font.cpp) and [WebGPU](examples/webgpu/wgpufont.cpp) share [layout and drawing](include/mango/font/renderer.hpp) and the [animated example](examples/font_sample.hpp). The [WGSL shader](source/mango/webgpu/font.wgsl) integrates quadratic outlines per fragment. |
+| Framebuffer | [Framebuffer](include/mango/webgpu/framebuffer.hpp) presents direct, float and indexed RGBA/BGRA surfaces. [Palette cycling](examples/webgpu/wgpuframebuffer.cpp) checks both filters in all six modes. |
 | Demos | [wgpuwobble](examples/webgpu/wgpuwobble.cpp) shares the [Wobble renderer](examples/wobble.hpp) with Vulkan. [Sky Harbor](examples/webgpu/wgpuquads.cpp) draws instanced sprites. |
 | Regression checks | Captured changing frames at 800 × 540 and 630 × 840 backing resolution. Built desktop `vkbasic` and ran the Node `container` example. These were manual checks. |
 
