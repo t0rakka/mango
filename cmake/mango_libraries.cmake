@@ -84,12 +84,15 @@ target_link_libraries(mango-image PUBLIC mango-core)
 # KTX2 container + Zstd supercompression are handled in image_ktx2.cpp (mango::zstd).
 if (IMAGE_FORMAT_KTX2)
     target_compile_definitions(mango-image PRIVATE
-        BASISD_SUPPORT_KTX2=0
+        # Basis Universal 3 requires its KTX2 code even for low-level transcoding.
+        BASISD_SUPPORT_KTX2=1
+        BASISD_SUPPORT_IMAGE_INPUT=0
+        BASISD_SUPPORT_HDR_IMAGE_INPUT=0
         BASISD_SUPPORT_KTX2_ZSTD=0
     )
     # Upstream BasisU triggers compiler-specific diagnostics; keep these TUs clean.
     if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
-        set(_basisu_transcoder_copts "-fno-strict-aliasing")
+        set(_basisu_transcoder_copts "-fno-strict-aliasing" "-ffp-contract=off")
         set(_basisu_ktx2_copts "")
         if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|AppleClang")
             list(APPEND _basisu_transcoder_copts "-Wno-deprecated-anon-enum-enum-conversion")
