@@ -53,6 +53,9 @@
             if (message.startsWith('WebGPU texture sampling'))
                 caps.textContent = message;
             else
+                if (message.startsWith('WebGPU texture sampling'))
+                caps.textContent = message;
+            else
                 stats.textContent = message;
         };
     }
