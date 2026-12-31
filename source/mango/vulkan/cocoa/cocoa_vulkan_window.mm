@@ -34,7 +34,9 @@ namespace mango::vulkan
             MANGO_EXCEPTION("[Vulkan] Cocoa window is not initialized.");
         }
 
-        NSRect frame = NSMakeRect(0, 0, width, height);
+        MANGO_UNREFERENCED(width);
+        MANGO_UNREFERENCED(height);
+        NSRect frame = [[win contentView] bounds];
         MangoMetalView* view = [[MangoMetalView alloc] initWithFrame:frame window:window context:context];
         if (!view)
         {

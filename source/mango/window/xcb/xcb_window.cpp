@@ -939,6 +939,12 @@ namespace mango
 
         visualid = screen->root_visual;
 
+        if (width <= 0 || height <= 0)
+        {
+            width = screen->width_in_pixels / 2;
+            height = screen->height_in_pixels / 2;
+        }
+
         xcb_create_window(connection, XCB_COPY_FROM_PARENT, window, root,
                           0, 0, width, height, 0,
                           XCB_WINDOW_CLASS_INPUT_OUTPUT,
@@ -1047,6 +1053,15 @@ namespace mango
 
     void XcbBackend::toggleFullscreen()
     {
+        if (!fullscreen)
+        {
+            windowed_size = getClientSize();
+        }
+        // Reparenting WMs can send the restored size, then subtract
+        // decorations in a separate ConfigureNotify. Bound the correction
+        // to the transition so it cannot undo a later interactive resize.
+        restore_until = fullscreen && visibility == Visibility::Visible ? Time::ms() + 500 : 0;
+
         // Apply the initial state before mapping a withdrawn window.
         if (visibility != Visibility::Visible)
         {
@@ -1219,6 +1234,7 @@ namespace mango
 
     void XcbBackend::setWindowSize(int width, int height)
     {
+        restore_until = 0;
         size[0] = width;
         size[1] = height;
         uint32_t values[] = { uint32_t(width), uint32_t(height) };
@@ -1646,6 +1662,13 @@ namespace mango
                     {
                         size[0] = configure->width;
                         size[1] = configure->height;
+                        // An oversized frame can precede decoration. Only correct
+                        // a reduced client area, never this provisional frame.
+                        if (restore_until && Time::ms() < restore_until &&
+                            (size[0] < windowed_size.x || size[1] < windowed_size.y))
+                        {
+                            setWindowSize(windowed_size.x, windowed_size.y);
+                        }
                         resize_pending = true;
                     }
 

@@ -21,6 +21,7 @@ namespace mango
         bool fullscreen { false };
         bool is_opengl { false };
         RECT rect;
+        LONG_PTR windowed_style = 0;
 
         WindowContext(int width, int height, u32 flags);
         ~WindowContext() override;

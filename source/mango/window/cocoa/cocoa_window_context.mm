@@ -65,6 +65,13 @@ namespace mango
             styleMask &= ~NSWindowStyleMaskResizable;
         }
 
+        // AppKit restores this content size in points after native fullscreen.
+        if (width <= 0 || height <= 0)
+        {
+            NSRect screen = [[NSScreen mainScreen] frame];
+            width = int(screen.size.width / 2);
+            height = int(screen.size.height / 2);
+        }
         NSRect frame = NSMakeRect(0, 0, width, height);
 
         CustomNSWindow* win = [[CustomNSWindow alloc]

@@ -299,6 +299,8 @@ namespace mango
             API_VULKAN      = 0x00040000,
         };
 
+        // Desktop client size in layout units. Pass 0, 0 to use half the display
+        // width and height. Fullscreen restores the last windowed size on exit.
         Window(int width, int height, u32 flags = 0);
         virtual ~Window();
 

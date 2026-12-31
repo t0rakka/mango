@@ -330,6 +330,13 @@ namespace
         CHECK(window.isFullscreen() && !IsWindowVisible(hwnd));
         window.toggleFullscreen();
         CHECK(!window.isFullscreen() && !IsWindowVisible(hwnd));
+        auto size = window.getClientSize();
+        CHECK(size.x == 160 && size.y == 120);
+        window.setWindowSize(640, 480);
+        window.toggleFullscreen();
+        window.toggleFullscreen();
+        size = window.getClientSize();
+        CHECK(size.x == 640 && size.y == 480);
 
         backend->showOnStartup();
         CHECK(IsWindowVisible(hwnd));

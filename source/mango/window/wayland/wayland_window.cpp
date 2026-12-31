@@ -246,6 +246,7 @@ namespace
         const bool was_activated = window->activated;
 
         window->maximized = false;
+        window->tiled = false;
         window->activated = false;
         window->fullscreen = false;
 
@@ -260,6 +261,13 @@ namespace
                 {
                     case XDG_TOPLEVEL_STATE_MAXIMIZED:
                         window->maximized = true;
+                        break;
+
+                    case XDG_TOPLEVEL_STATE_TILED_LEFT:
+                    case XDG_TOPLEVEL_STATE_TILED_RIGHT:
+                    case XDG_TOPLEVEL_STATE_TILED_TOP:
+                    case XDG_TOPLEVEL_STATE_TILED_BOTTOM:
+                        window->tiled = true;
                         break;
 
                     case XDG_TOPLEVEL_STATE_FULLSCREEN:
@@ -329,21 +337,7 @@ namespace
         WaylandBackend* window = static_cast<WaylandBackend*>(data);
         applyToplevelStates(window, states);
 
-        // 0x0 means the client chooses the size (xdg-shell). GNOME sends this on
-        // the initial configure; treating it as minimize leaves size at 0 and the
-        // surface never maps. Keep the last requested size instead.
-        if (width <= 0 || height <= 0)
-        {
-            return;
-        }
-
-        if (window->size[0] != width || window->size[1] != height)
-        {
-            window->size[0] = width;
-            window->size[1] = height;
-            window->pending_resize = true;
-            window->requestRefresh();
-        }
+        window->configureSize(width, height);
     }
 
     void xdg_toplevel_close(void* data, struct xdg_toplevel* xdg_toplevel)
@@ -423,20 +417,16 @@ namespace
 
         int width = 0;
         int height = 0;
-        if (!libdecor_configuration_get_content_size(configuration, frame, &width, &height))
+        libdecor_configuration_get_content_size(configuration, frame, &width, &height);
+        libdecor_window_state window_state = LIBDECOR_WINDOW_STATE_NONE;
+        if (libdecor_configuration_get_window_state(configuration, &window_state))
         {
-            width = window->size[0];
-            height = window->size[1];
+            window->fullscreen = (window_state & LIBDECOR_WINDOW_STATE_FULLSCREEN) != 0;
+            window->maximized = (window_state & LIBDECOR_WINDOW_STATE_MAXIMIZED) != 0;
+            window->tiled = (window_state & (LIBDECOR_WINDOW_STATE_TILED_LEFT | LIBDECOR_WINDOW_STATE_TILED_RIGHT |
+                                             LIBDECOR_WINDOW_STATE_TILED_TOP | LIBDECOR_WINDOW_STATE_TILED_BOTTOM)) != 0;
         }
-
-        if (width > 0 && height > 0 &&
-            (window->size[0] != width || window->size[1] != height))
-        {
-            window->size[0] = width;
-            window->size[1] = height;
-            window->pending_resize = true;
-            window->requestRefresh();
-        }
+        window->configureSize(width, height);
 
         const int commit_width = window->size[0] > 0 ? window->size[0] : std::max(width, 1);
         const int commit_height = window->size[1] > 0 ? window->size[1] : std::max(height, 1);
@@ -1584,6 +1574,15 @@ namespace mango
         wl_display_roundtrip(display);
         ensureDataDevice(this);
 
+        if (width <= 0 || height <= 0)
+        {
+            // wl_output modes are in physical pixels, xdg sizes in surface units.
+            const auto* output = g_outputs.empty() ? nullptr : g_outputs.front().get();
+            const int divisor = output ? 2 * std::max(1, output->scale) : 2;
+            width = output && output->width > 0 ? output->width / divisor : 800;
+            height = output && output->height > 0 ? output->height / divisor : 600;
+        }
+        windowed_size = int32x2(width, height);
         if (!createWaylandWindow(width, height, "Mango Window"))
         {
             MANGO_EXCEPTION("[Window] Failed to create Wayland window.");
@@ -1647,6 +1646,34 @@ namespace mango
         if (xkb_context) xkb_context_unref(xkb_context);
 
         event_wake.destroy();
+    }
+
+    void WaylandBackend::configureSize(int width, int height)
+    {
+        const bool constrained = maximized || tiled;
+        // An unset size lets the client choose. A compositor may also suggest
+        // an older size when leaving fullscreen after a client-side resize.
+        if (configured_fullscreen && !fullscreen && !constrained)
+        {
+            width = windowed_size.x;
+            height = windowed_size.y;
+        }
+        configured_fullscreen = fullscreen;
+        if (width <= 0 || height <= 0)
+        {
+            return;
+        }
+        if (!fullscreen && !constrained)
+        {
+            windowed_size = int32x2(width, height);
+        }
+        if (width != size[0] || height != size[1])
+        {
+            size[0] = width;
+            size[1] = height;
+            pending_resize = true;
+            requestRefresh();
+        }
     }
 
     void WaylandBackend::toggleFullscreen()
@@ -1958,9 +1985,23 @@ namespace mango
             return;
         }
 
+        windowed_size = int32x2(width, height);
+        if (fullscreen || configured_fullscreen)
+        {
+            return;
+        }
         size[0] = width;
         size[1] = height;
         pending_resize = true;
+#if defined(MANGO_HAS_LIBDECOR)
+        // Keep the frame geometry in sync with client-initiated resizes too.
+        if (libdecor_frame)
+        {
+            auto* state = libdecor_state_new(width, height);
+            libdecor_frame_commit(libdecor_frame, state, nullptr);
+            libdecor_state_free(state);
+        }
+#endif
         syncGraphicsSurfaceFromResize();
         requestRefresh();
     }

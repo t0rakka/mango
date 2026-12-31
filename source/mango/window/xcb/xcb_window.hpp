@@ -87,6 +87,8 @@ namespace mango
         u64 mouse_time[6];
         bool is_looping { false };
         bool fullscreen { false };
+        math::int32x2 windowed_size { 0, 0 };
+        u64 restore_until = 0;
 
         // _NET_WM_SYNC_REQUEST: lets the compositor hold the resized frame until the
         // client has drawn it, eliminating the undefined/black border that otherwise

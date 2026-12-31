@@ -22,7 +22,7 @@ namespace mango
             : window_context(static_cast<WindowContext*>(theContext->backend()))
         {
             NSWindow* win = (__bridge NSWindow*)window_context->ns_window;
-            NSRect frame = [win frame];
+            NSRect frame = [[win contentView] bounds];
 
             CustomView* view = [[CustomView alloc] initWithFrame:frame window:theContext context:window_context];
             if (!view)

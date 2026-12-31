@@ -77,11 +77,16 @@ namespace mango
         bool needs_redraw = false;
         bool pending_resize = false;
         bool maximized = false;
+        bool tiled = false;
         bool activated = false;
         int32_t size[2] = { 0, 0 };
         int32_t cursor[2] = { 0, 0 };
         uint32_t mouse_time[6] = {};
         bool fullscreen = false;
+        // The requested state can change before the compositor acknowledges it.
+        bool configured_fullscreen = false;
+        math::int32x2 windowed_size { 0, 0 };
+        void configureSize(int width, int height);
         bool server_decorations = false;
         int32_t buffer_scale = 1;
         LinuxEventWake event_wake;

@@ -734,6 +734,12 @@ namespace mango
             mask &= ~(WS_THICKFRAME | WS_MAXIMIZEBOX);
         }
 
+        if (width <= 0 || height <= 0)
+        {
+            width = ::GetSystemMetrics(SM_CXSCREEN) / 2;
+            height = ::GetSystemMetrics(SM_CYSCREEN) / 2;
+        }
+
         // adjust window rect
         RECT rect = { 0, 0, width - 1, height - 1 };
         ::AdjustWindowRectEx(&rect, mask, FALSE, 0);
@@ -774,6 +780,7 @@ namespace mango
         if (!fullscreen)
         {
             ::GetWindowRect(hwnd, &rect);
+            windowed_style = ::GetWindowLongPtr(hwnd, GWL_STYLE) & ~WS_VISIBLE;
 
             int x = 0;
             int y = 0;
@@ -808,8 +815,8 @@ namespace mango
         }
         else
         {
-            ::SetWindowLongPtr(hwnd, GWL_STYLE, WS_OVERLAPPEDWINDOW | visible);
-            ::SetWindowPos(hwnd, HWND_TOP, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, 0);
+            ::SetWindowLongPtr(hwnd, GWL_STYLE, windowed_style | visible);
+            ::SetWindowPos(hwnd, HWND_TOP, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, SWP_FRAMECHANGED);
         }
 
         fullscreen = !fullscreen;
@@ -876,11 +883,15 @@ namespace mango
 
     void WindowContext::setWindowSize(int width, int height)
     {
-        RECT r { 0, 0, width - 1, height - 1 };
-        ::AdjustWindowRect(&r, (DWORD)GWL_STYLE, FALSE);
-
-        width = r.right - r.left + 1;
-        height = r.bottom - r.top + 1;
+        if (width <= 0 || height <= 0)
+        {
+            return;
+        }
+        RECT r { 0, 0, width, height };
+        ::AdjustWindowRectEx(&r, DWORD(::GetWindowLongPtr(hwnd, GWL_STYLE)), FALSE,
+                             DWORD(::GetWindowLongPtr(hwnd, GWL_EXSTYLE)));
+        width = r.right - r.left;
+        height = r.bottom - r.top;
 
         ::SetWindowPos(hwnd, HWND_TOP, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER);
     }
