@@ -309,6 +309,7 @@ namespace
             TR(XKB_KEY_Alt_L,          KEYCODE_LEFT_ALT);
             TR(XKB_KEY_Alt_R,          KEYCODE_RIGHT_ALT);
             TR(XKB_KEY_space,          KEYCODE_SPACE);
+            TR(XKB_KEY_slash,          KEYCODE_SLASH);
             TR(XKB_KEY_Caps_Lock,      KEYCODE_CAPS_LOCK);
             TR(XKB_KEY_Page_Up,        KEYCODE_PAGE_UP);
             TR(XKB_KEY_Page_Down,      KEYCODE_PAGE_DOWN);

@@ -220,6 +220,7 @@ namespace
             TR(XK_Alt_L,          KEYCODE_LEFT_ALT);
             TR(XK_Alt_R,          KEYCODE_RIGHT_ALT);
             TR(XK_space,          KEYCODE_SPACE);
+            TR(XK_slash,          KEYCODE_SLASH);
             TR(XK_Caps_Lock,      KEYCODE_CAPS_LOCK);
             TR(XK_Page_Up,        KEYCODE_PAGE_UP);
             TR(XK_Page_Down,      KEYCODE_PAGE_DOWN);

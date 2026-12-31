@@ -101,6 +101,7 @@ namespace
             case KEYCODE_NUMPAD9: v = VK_NUMPAD9; break;
             case KEYCODE_NUMLOCK: v = VK_NUMLOCK; break;
             case KEYCODE_DIVIDE: v = VK_DIVIDE; break;
+            case KEYCODE_SLASH: v = VK_OEM_2; break;
             case KEYCODE_MULTIPLY: v = VK_MULTIPLY; break;
             case KEYCODE_SUBTRACT: v = VK_SUBTRACT; break;
             case KEYCODE_ADDITION: v = VK_ADD; break;
@@ -242,6 +243,7 @@ namespace
             case VK_NUMPAD9:   code = KEYCODE_NUMPAD9; break;
             case VK_NUMLOCK:   code = KEYCODE_NUMLOCK; break;
             case VK_DIVIDE:    code = KEYCODE_DIVIDE; break;
+            case VK_OEM_2:     code = KEYCODE_SLASH; break;
             case VK_MULTIPLY:  code = KEYCODE_MULTIPLY; break;
             case VK_SUBTRACT:  code = KEYCODE_SUBTRACT; break;
             case VK_ADD:       code = KEYCODE_ADDITION; break;

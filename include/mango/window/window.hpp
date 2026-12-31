@@ -146,6 +146,7 @@ namespace mango
         KEYCODE_CONTROL,
         KEYCODE_LEFT_CONTROL,
         KEYCODE_RIGHT_CONTROL,
+        KEYCODE_SLASH,
     };
 
     enum

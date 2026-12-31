@@ -16,19 +16,134 @@ namespace mango::cocoa
     {
         static const Keycode table [] =
         {
-            KEYCODE_A, KEYCODE_S, KEYCODE_D, KEYCODE_F, KEYCODE_H, KEYCODE_G, KEYCODE_Z, KEYCODE_X, KEYCODE_C, KEYCODE_V,
-            KEYCODE_NONE, KEYCODE_B, KEYCODE_Q, KEYCODE_W, KEYCODE_E, KEYCODE_R, KEYCODE_Y, KEYCODE_T, KEYCODE_1, KEYCODE_2,
-            KEYCODE_3, KEYCODE_4, KEYCODE_6, KEYCODE_5, KEYCODE_NONE, KEYCODE_9, KEYCODE_7, KEYCODE_NONE, KEYCODE_8, KEYCODE_0,
-            KEYCODE_NONE, KEYCODE_O, KEYCODE_U, KEYCODE_NONE, KEYCODE_I, KEYCODE_P, KEYCODE_RETURN, KEYCODE_L, KEYCODE_J, KEYCODE_NONE,
-            KEYCODE_K, KEYCODE_NONE, KEYCODE_NONE, KEYCODE_NONE, KEYCODE_NONE, KEYCODE_N, KEYCODE_M, KEYCODE_NONE, KEYCODE_TAB, KEYCODE_SPACE,
-            KEYCODE_NONE, KEYCODE_BACKSPACE, KEYCODE_NONE, KEYCODE_ESC, KEYCODE_NONE, KEYCODE_NONE, KEYCODE_LEFT_SHIFT, KEYCODE_CAPS_LOCK, KEYCODE_LEFT_ALT, KEYCODE_LEFT_CONTROL,
-            KEYCODE_RIGHT_SHIFT, KEYCODE_RIGHT_ALT, KEYCODE_RIGHT_CONTROL, KEYCODE_NONE, KEYCODE_NONE, KEYCODE_DECIMAL, KEYCODE_NONE, KEYCODE_MULTIPLY, KEYCODE_NONE, KEYCODE_ADDITION,
-            KEYCODE_NONE, KEYCODE_NUMLOCK, KEYCODE_NONE, KEYCODE_NONE, KEYCODE_NONE, KEYCODE_DIVIDE, KEYCODE_ENTER, KEYCODE_NONE, KEYCODE_SUBTRACT, KEYCODE_NONE,
-            KEYCODE_NONE, KEYCODE_NONE, KEYCODE_NUMPAD0, KEYCODE_NUMPAD1, KEYCODE_NUMPAD2, KEYCODE_NUMPAD3, KEYCODE_NUMPAD4, KEYCODE_NUMPAD5, KEYCODE_NUMPAD6, KEYCODE_NUMPAD7,
-            KEYCODE_NONE, KEYCODE_NUMPAD8, KEYCODE_NUMPAD9, KEYCODE_NONE, KEYCODE_NONE, KEYCODE_NONE, KEYCODE_F5, KEYCODE_F6, KEYCODE_F7, KEYCODE_F3,
-            KEYCODE_F8, KEYCODE_F9, KEYCODE_NONE, KEYCODE_F11, KEYCODE_NONE, KEYCODE_NONE, KEYCODE_NONE, KEYCODE_NONE, KEYCODE_NONE, KEYCODE_F10,
-            KEYCODE_NONE, KEYCODE_F12, KEYCODE_NONE, KEYCODE_NONE, KEYCODE_INSERT, KEYCODE_HOME, KEYCODE_PAGE_UP, KEYCODE_DELETE, KEYCODE_F4, KEYCODE_END,
-            KEYCODE_F2, KEYCODE_PAGE_DOWN, KEYCODE_F1, KEYCODE_LEFT, KEYCODE_RIGHT, KEYCODE_DOWN, KEYCODE_UP, KEYCODE_NONE,
+            KEYCODE_A,               // 0x00
+            KEYCODE_S,               // 0x01
+            KEYCODE_D,               // 0x02
+            KEYCODE_F,               // 0x03
+            KEYCODE_H,               // 0x04
+            KEYCODE_G,               // 0x05
+            KEYCODE_Z,               // 0x06
+            KEYCODE_X,               // 0x07
+            KEYCODE_C,               // 0x08
+            KEYCODE_V,               // 0x09
+            KEYCODE_NONE,            // 0x0a
+            KEYCODE_B,               // 0x0b
+            KEYCODE_Q,               // 0x0c
+            KEYCODE_W,               // 0x0d
+            KEYCODE_E,               // 0x0e
+            KEYCODE_R,               // 0x0f
+            KEYCODE_Y,               // 0x10
+            KEYCODE_T,               // 0x11
+            KEYCODE_1,               // 0x12
+            KEYCODE_2,               // 0x13
+            KEYCODE_3,               // 0x14
+            KEYCODE_4,               // 0x15
+            KEYCODE_6,               // 0x16
+            KEYCODE_5,               // 0x17
+            KEYCODE_NONE,            // 0x18
+            KEYCODE_9,               // 0x19
+            KEYCODE_7,               // 0x1a
+            KEYCODE_NONE,            // 0x1b
+            KEYCODE_8,               // 0x1c
+            KEYCODE_0,               // 0x1d
+            KEYCODE_NONE,            // 0x1e
+            KEYCODE_O,               // 0x1f
+            KEYCODE_U,               // 0x20
+            KEYCODE_NONE,            // 0x21
+            KEYCODE_I,               // 0x22
+            KEYCODE_P,               // 0x23
+            KEYCODE_RETURN,          // 0x24
+            KEYCODE_L,               // 0x25
+            KEYCODE_J,               // 0x26
+            KEYCODE_NONE,            // 0x27
+            KEYCODE_K,               // 0x28
+            KEYCODE_NONE,            // 0x29
+            KEYCODE_NONE,            // 0x2a
+            KEYCODE_NONE,            // 0x2b
+            KEYCODE_SLASH,           // 0x2c
+            KEYCODE_N,               // 0x2d
+            KEYCODE_M,               // 0x2e
+            KEYCODE_NONE,            // 0x2f
+            KEYCODE_TAB,             // 0x30
+            KEYCODE_SPACE,           // 0x31
+            KEYCODE_NONE,            // 0x32
+            KEYCODE_BACKSPACE,       // 0x33
+            KEYCODE_NONE,            // 0x34
+            KEYCODE_ESC,             // 0x35
+            KEYCODE_NONE,            // 0x36
+            KEYCODE_NONE,            // 0x37
+            KEYCODE_LEFT_SHIFT,      // 0x38
+            KEYCODE_CAPS_LOCK,       // 0x39
+            KEYCODE_LEFT_ALT,        // 0x3a
+            KEYCODE_LEFT_CONTROL,    // 0x3b
+            KEYCODE_RIGHT_SHIFT,     // 0x3c
+            KEYCODE_RIGHT_ALT,       // 0x3d
+            KEYCODE_RIGHT_CONTROL,   // 0x3e
+            KEYCODE_NONE,            // 0x3f
+            KEYCODE_NONE,            // 0x40
+            KEYCODE_DECIMAL,         // 0x41
+            KEYCODE_NONE,            // 0x42
+            KEYCODE_MULTIPLY,        // 0x43
+            KEYCODE_NONE,            // 0x44
+            KEYCODE_ADDITION,        // 0x45
+            KEYCODE_NONE,            // 0x46
+            KEYCODE_NUMLOCK,         // 0x47
+            KEYCODE_NONE,            // 0x48
+            KEYCODE_NONE,            // 0x49
+            KEYCODE_NONE,            // 0x4a
+            KEYCODE_DIVIDE,          // 0x4b
+            KEYCODE_ENTER,           // 0x4c
+            KEYCODE_NONE,            // 0x4d
+            KEYCODE_SUBTRACT,        // 0x4e
+            KEYCODE_NONE,            // 0x4f
+            KEYCODE_NONE,            // 0x50
+            KEYCODE_NONE,            // 0x51
+            KEYCODE_NUMPAD0,         // 0x52
+            KEYCODE_NUMPAD1,         // 0x53
+            KEYCODE_NUMPAD2,         // 0x54
+            KEYCODE_NUMPAD3,         // 0x55
+            KEYCODE_NUMPAD4,         // 0x56
+            KEYCODE_NUMPAD5,         // 0x57
+            KEYCODE_NUMPAD6,         // 0x58
+            KEYCODE_NUMPAD7,         // 0x59
+            KEYCODE_NONE,            // 0x5a
+            KEYCODE_NUMPAD8,         // 0x5b
+            KEYCODE_NUMPAD9,         // 0x5c
+            KEYCODE_NONE,            // 0x5d
+            KEYCODE_NONE,            // 0x5e
+            KEYCODE_NONE,            // 0x5f
+            KEYCODE_F5,              // 0x60
+            KEYCODE_F6,              // 0x61
+            KEYCODE_F7,              // 0x62
+            KEYCODE_F3,              // 0x63
+            KEYCODE_F8,              // 0x64
+            KEYCODE_F9,              // 0x65
+            KEYCODE_NONE,            // 0x66
+            KEYCODE_F11,             // 0x67
+            KEYCODE_NONE,            // 0x68
+            KEYCODE_NONE,            // 0x69
+            KEYCODE_NONE,            // 0x6a
+            KEYCODE_NONE,            // 0x6b
+            KEYCODE_NONE,            // 0x6c
+            KEYCODE_F10,             // 0x6d
+            KEYCODE_NONE,            // 0x6e
+            KEYCODE_F12,             // 0x6f
+            KEYCODE_NONE,            // 0x70
+            KEYCODE_NONE,            // 0x71
+            KEYCODE_INSERT,          // 0x72
+            KEYCODE_HOME,            // 0x73
+            KEYCODE_PAGE_UP,         // 0x74
+            KEYCODE_DELETE,          // 0x75
+            KEYCODE_F4,              // 0x76
+            KEYCODE_END,             // 0x77
+            KEYCODE_F2,              // 0x78
+            KEYCODE_PAGE_DOWN,       // 0x79
+            KEYCODE_F1,              // 0x7a
+            KEYCODE_LEFT,            // 0x7b
+            KEYCODE_RIGHT,           // 0x7c
+            KEYCODE_DOWN,            // 0x7d
+            KEYCODE_UP,              // 0x7e
+            KEYCODE_NONE,            // 0x7f
         };
 
         if (code >= 128)
