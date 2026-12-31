@@ -15,8 +15,8 @@ Published snapshots can lag behind `main`. Use a local build to test a checkout.
 ### Next priorities
 
 1. **Finish visual parity.** Compare more fixed scenes, including the intro
-   and CRT history. Replace the bitmap title fallback with vector text,
-   use the JPEG texture decoder and port the FP16 laser blur passes.
+   and CRT history. Use the JPEG texture decoder for the title painting
+   and port the FP16 laser blur passes.
 2. **Profile loading.** Measure peak process memory and first playable frame
    on a cold HTTPS load. Profile the synchronous texture and sound preparation
    stages before moving more work to threads.
@@ -188,6 +188,10 @@ edges, clipping and translucent draw order. Both browser presets passed
 in Chromium at 800 × 540 and 630 × 840.
 
 ### Commando integration
+
+The local WebGPU and Vulkan builds share the vector title layout, including
+the gold Z and drop shadow. Chromium pixel readback verified both in the
+single-threaded build.
 
 From `retrogames/commando`, activate Emscripten and run
 `cmake --preset webgpu` followed by `ninja -C build-webgpu server`.
