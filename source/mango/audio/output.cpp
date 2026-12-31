@@ -243,6 +243,12 @@ namespace mango::audio
     }
 
 #if defined(__EMSCRIPTEN__)
+    void Device::suspend()
+    {
+        if (m_output)
+            mango_audio_suspend(m_output.get());
+    }
+
     Device::BrowserStats Device::browserStats() const
     {
         if (!m_output)

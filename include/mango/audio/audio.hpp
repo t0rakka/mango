@@ -117,6 +117,8 @@ namespace mango::audio
             float peak = 0;
         };
         BrowserStats browserStats() const;
+        // Pause the browser audio clock without releasing voices. Resume with open().
+        void suspend();
 #endif
         bool open();
         void close(); // stops the audio callback and releases all voices

@@ -99,6 +99,12 @@ EM_JS(int, mango_audio_open, (void* id, void* mixer, void* pcm, int frames, int 
     return 1;
 });
 
+EM_JS(void, mango_audio_suspend, (void* id), {
+    const state = Module['mangoAudio'].get(id);
+    if (state && !state.failed)
+        state.context.suspend().catch(state.fail);
+});
+
 EM_JS(void, mango_audio_close, (void* id), {
     const devices = Module['mangoAudio'];
     const state = devices && devices.get(id);

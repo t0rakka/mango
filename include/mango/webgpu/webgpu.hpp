@@ -14,7 +14,7 @@
 namespace mango::webgpu
 {
     // One browser canvas. The asynchronous requests and animation loop retain
-    // the window until initialization fails, the device is lost or quit is requested.
+    // the window until initialization fails, recovery is declined or quit is requested.
     class WebGPUWindow
     {
     public:
@@ -40,6 +40,9 @@ namespace mango::webgpu
         bool isHDR() const { return format() == wgpu::TextureFormat::RGBA16Float; }
 
         virtual void onDeviceReady() = 0;
+        // Called between frames. Release device-owned resources and return true
+        // to request a fresh adapter. onDeviceReady() will run again on success.
+        virtual bool onDeviceLost(std::string_view) { return false; }
         virtual void onResize(uint32_t, uint32_t) {}
         virtual void onDraw(const wgpu::TextureView& target, double seconds) = 0;
         // Return true to suppress the browser default for this physical key.
@@ -59,6 +62,8 @@ namespace mango::webgpu
         uint32_t m_limit = 0;
         double m_start = -1;
         bool m_running = false;
+        bool m_lost = false;
+        std::string m_lossMessage;
         bool m_cursorVisible = true;
         float m_contentScale = 1.0f;
 
@@ -67,6 +72,7 @@ namespace mango::webgpu
         void setInputCallbacks(bool enable);
         void fail(std::string_view message);
         bool draw(double now);
+        static void requestAdapter(std::shared_ptr<WebGPUWindow> window);
         static void requestDevice(std::shared_ptr<WebGPUWindow> window, wgpu::Adapter adapter);
         static bool frame(double now, void* data);
     };

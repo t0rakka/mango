@@ -108,6 +108,11 @@ namespace mango::webgpu
         window->m_running = true;
         window->m_selector = std::move(selector);
         window->m_instance = wgpu::CreateInstance();
+        requestAdapter(std::move(window));
+    }
+
+    void WebGPUWindow::requestAdapter(std::shared_ptr<WebGPUWindow> window)
+    {
         wgpu::RequestAdapterOptions options;
         window->m_instance.RequestAdapter(&options, wgpu::CallbackMode::AllowSpontaneous,
             [window](wgpu::RequestAdapterStatus status, wgpu::Adapter adapter, wgpu::StringView reason)
@@ -158,10 +163,14 @@ namespace mango::webgpu
         }
         desc.requiredFeatures = enabled;
         desc.SetDeviceLostCallback(wgpu::CallbackMode::AllowSpontaneous,
-            [weak = std::weak_ptr(window)](const wgpu::Device&, wgpu::DeviceLostReason reason, wgpu::StringView message)
+            [weak = std::weak_ptr(window)](const wgpu::Device& device, wgpu::DeviceLostReason, wgpu::StringView message)
             {
-                if (auto owner = weak.lock(); owner && reason != wgpu::DeviceLostReason::Destroyed)
-                    owner->fail(message);
+                if (auto owner = weak.lock(); owner && owner->m_running && device &&
+                    device.Get() == owner->m_device.Get())
+                {
+                    owner->m_lost = true;
+                    owner->m_lossMessage = std::string_view(message);
+                }
             });
         desc.SetUncapturedErrorCallback([](const wgpu::Device&, wgpu::ErrorType, wgpu::StringView message)
         {
@@ -201,12 +210,27 @@ namespace mango::webgpu
     bool WebGPUWindow::frame(double now, void* data)
     {
         auto owner = static_cast<std::shared_ptr<WebGPUWindow>*>(data);
-        if ((*owner)->m_running && (*owner)->draw(now))
+        auto& window = **owner;
+        if (window.m_running && !window.m_lost && window.draw(now))
             return true;
 
-        (*owner)->setInputCallbacks(false);
-        (*owner)->applyCursor(true);
-        (*owner)->m_surface.Unconfigure();
+        window.setInputCallbacks(false);
+        window.applyCursor(true);
+        window.m_surface.Unconfigure();
+        if (window.m_running && window.m_lost)
+        {
+            if (window.onDeviceLost(window.m_lossMessage))
+            {
+                window.m_config = {};
+                window.m_surface = nullptr;
+                window.m_queue = nullptr;
+                window.m_device = nullptr;
+                window.m_lost = false;
+                requestAdapter(*owner);
+            }
+            else
+                window.fail(window.m_lossMessage);
+        }
         delete owner;
         return false;
     }
