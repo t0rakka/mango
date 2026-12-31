@@ -300,6 +300,8 @@ namespace mango
 
     Window::~Window()
     {
+        releasePointerLock();
+        setMouseCapture(false);
         if (m_event_loop_runner)
         {
             m_event_loop_runner->detach(*this);
@@ -366,6 +368,11 @@ namespace mango
 
     void Window::setVisible(bool enable)
     {
+        if (!enable)
+        {
+            releasePointerLock();
+            setMouseCapture(false);
+        }
         using Visibility = WindowBackend::Visibility;
         m_backend->visibility = enable ? Visibility::Visible : Visibility::Hidden;
         m_backend->setVisible(enable);
@@ -386,6 +393,28 @@ namespace mango
         return m_backend->getContentScale();
     }
 
+    bool Window::captureMouse(bool enable)
+    {
+        return m_backend && m_backend->captureMouse(enable);
+    }
+
+    bool Window::supportsPointerLock() const
+    {
+        return m_backend && m_backend->supportsPointerLock();
+    }
+
+    void Window::beginPointerLock()
+    {
+        m_backend->beginPointerLock();
+        m_backend->updateCursor();
+    }
+
+    void Window::endPointerLock()
+    {
+        m_backend->endPointerLock();
+        m_backend->updateCursor();
+    }
+
     void Window::setCursorVisible(bool visible)
     {
         if (m_backend->cursor_visible != visible)
@@ -397,7 +426,7 @@ namespace mango
 
     bool Window::isCursorVisible() const
     {
-        return m_backend->cursor_visible;
+        return m_backend->showCursor();
     }
 
     math::int32x2 Window::getCursorPosition() const
@@ -440,6 +469,8 @@ namespace mango
 
     void Window::handleCloseRequest()
     {
+        releasePointerLock();
+        setMouseCapture(false);
         onClose();
 
         if (m_event_loop_runner && m_event_loop.config.quitOnClose)

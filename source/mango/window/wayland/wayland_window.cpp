@@ -29,6 +29,8 @@
 #include <wayland-client-protocol.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 #include "xdg-shell-client-protocol.h"
+#include "pointer-constraints-client-protocol.h"
+#include "relative-pointer-client-protocol.h"
 #include "xdg-decoration-client-protocol.h"
 
 #if defined(MANGO_HAS_LIBDECOR)
@@ -632,10 +634,13 @@ namespace
                 }
             }
 
+            ++window->buttons_down;
             window->owner->onMouseClick(window->cursor[0], window->cursor[1], mouse_button, count);
         }
         else if (state == WL_POINTER_BUTTON_STATE_RELEASED)
         {
+            if (window->buttons_down && !--window->buttons_down)
+                window->captureLost();
             window->owner->onMouseClick(window->cursor[0], window->cursor[1], mouse_button, 0);
         }
     }
@@ -777,6 +782,7 @@ namespace
 
         WaylandBackend* window = static_cast<WaylandBackend*>(data);
         window->keyboard_focused = true;
+        window->pointerFocus(true);
 
         if (!window->xkb_state || !keys)
         {
@@ -802,7 +808,10 @@ namespace
         MANGO_UNREFERENCED(serial);
         MANGO_UNREFERENCED(surface);
 
-        clearKeyState(static_cast<WaylandBackend*>(data));
+        auto* window = static_cast<WaylandBackend*>(data);
+        clearKeyState(window);
+        window->buttons_down = 0;
+        window->pointerFocus(false);
     }
 
     void keyboard_key(void* data, struct wl_keyboard* keyboard, uint32_t serial,
@@ -827,7 +836,7 @@ namespace
         if (state == WL_KEYBOARD_KEY_STATE_PRESSED)
         {
             setKeyPressed(window, code, true);
-            window->owner->onKeyPress(code, getKeyMask(window->xkb_state));
+            window->keyPress(code, getKeyMask(window->xkb_state));
         }
         else if (state == WL_KEYBOARD_KEY_STATE_RELEASED)
         {
@@ -879,6 +888,9 @@ namespace
         }
         else if (!(caps & WL_SEAT_CAPABILITY_POINTER) && window->pointer)
         {
+            window->unlockPointer(PointerLockReason::Lost);
+            window->captureLost();
+            window->buttons_down = 0;
             wl_pointer_destroy(window->pointer);
             window->pointer = nullptr;
             window->pointer_focused = false;
@@ -892,6 +904,7 @@ namespace
         else if (!(caps & WL_SEAT_CAPABILITY_KEYBOARD) && window->keyboard)
         {
             clearKeyState(window);
+            window->pointerFocus(false);
             wl_keyboard_destroy(window->keyboard);
             window->keyboard = nullptr;
         }
@@ -1409,7 +1422,17 @@ namespace
     {
         WaylandBackend* window = static_cast<WaylandBackend*>(data);
 
-        if (std::strcmp(interface, "wl_compositor") == 0)
+        if (std::strcmp(interface, "zwp_pointer_constraints_v1") == 0)
+        {
+            window->constraints = static_cast<zwp_pointer_constraints_v1*>(
+                wl_registry_bind(registry, name, &zwp_pointer_constraints_v1_interface, 1));
+        }
+        else if (std::strcmp(interface, "zwp_relative_pointer_manager_v1") == 0)
+        {
+            window->relative_manager = static_cast<zwp_relative_pointer_manager_v1*>(
+                wl_registry_bind(registry, name, &zwp_relative_pointer_manager_v1_interface, 1));
+        }
+        else if (std::strcmp(interface, "wl_compositor") == 0)
         {
             window->compositor = static_cast<struct wl_compositor*>(
                 wl_registry_bind(registry, name, &wl_compositor_interface, 4));
@@ -1658,6 +1681,8 @@ namespace mango
         if (cursor_surface) wl_surface_destroy(cursor_surface);
         if (cursor_theme) wl_cursor_theme_destroy(cursor_theme);
         if (shm) wl_shm_destroy(shm);
+        if (constraints) zwp_pointer_constraints_v1_destroy(constraints);
+        if (relative_manager) zwp_relative_pointer_manager_v1_destroy(relative_manager);
         if (pointer) wl_pointer_destroy(pointer);
         if (keyboard) wl_keyboard_destroy(keyboard);
         if (seat) wl_seat_destroy(seat);
@@ -2051,6 +2076,57 @@ namespace mango
         }
     }
 
+    bool WaylandBackend::captureMouse(bool enable)
+    {
+        // wl_pointer keeps an implicit grab until the last button is released.
+        return !enable || buttons_down != 0;
+    }
+
+    bool WaylandBackend::supportsPointerLock() const
+    {
+        return constraints && relative_manager && pointer;
+    }
+
+    void WaylandBackend::beginPointerLock()
+    {
+        static const zwp_locked_pointer_v1_listener locked_listener {
+            [](void* data, zwp_locked_pointer_v1*) {
+                auto* backend = static_cast<WaylandBackend*>(data);
+                backend->pointerLocked();
+                backend->updateCursor();
+            },
+            [](void* data, zwp_locked_pointer_v1*) {
+                static_cast<WaylandBackend*>(data)->unlockPointer(PointerLockReason::Lost);
+            }
+        };
+        static const zwp_relative_pointer_v1_listener motion_listener {
+            [](void* data, zwp_relative_pointer_v1*, uint32_t, uint32_t,
+               wl_fixed_t, wl_fixed_t, wl_fixed_t dx, wl_fixed_t dy) {
+                auto* backend = static_cast<WaylandBackend*>(data);
+                if (backend->owner->isPointerLocked())
+                    backend->owner->onMouseRelative(wl_fixed_to_double(dx), wl_fixed_to_double(dy));
+            }
+        };
+        if (!keyboard_focused)
+        {
+            unlockPointer(PointerLockReason::Denied);
+            return;
+        }
+        lock = zwp_pointer_constraints_v1_lock_pointer(constraints, surface, pointer, nullptr,
+            ZWP_POINTER_CONSTRAINTS_V1_LIFETIME_ONESHOT);
+        relative = zwp_relative_pointer_manager_v1_get_relative_pointer(relative_manager, pointer);
+        zwp_locked_pointer_v1_add_listener(lock, &locked_listener, this);
+        zwp_relative_pointer_v1_add_listener(relative, &motion_listener, this);
+    }
+
+    void WaylandBackend::endPointerLock()
+    {
+        if (lock) zwp_locked_pointer_v1_destroy(lock);
+        if (relative) zwp_relative_pointer_v1_destroy(relative);
+        lock = nullptr;
+        relative = nullptr;
+    }
+
     void WaylandBackend::updateCursor()
     {
         if (!pointer || !pointer_focused)
@@ -2059,7 +2135,7 @@ namespace mango
         }
 
         // Only the most recent pointer-enter serial is valid for this surface.
-        if (!cursor_visible)
+        if (!showCursor())
         {
             wl_pointer_set_cursor(pointer, pointer_enter_serial, nullptr, 0, 0);
             wl_display_flush(display);

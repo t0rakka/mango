@@ -27,6 +27,9 @@
 #include <xcb/xcb_icccm.h>
 #include <xcb/xcb_keysyms.h>
 #include <xcb/sync.h>
+#ifdef MANGO_HAS_XCB_INPUT
+#include <xcb/xinput.h>
+#endif
 #include <xkbcommon/xkbcommon-keysyms.h>
 #include <xcb/randr.h>
 #undef explicit
@@ -1268,10 +1271,82 @@ namespace mango
         xcb_flush(connection);
     }
 
+    bool XcbBackend::grabPointer(bool confine)
+    {
+        auto cookie = xcb_grab_pointer(connection, false, window, XCB_EVENT_MASK_BUTTON_PRESS |
+            XCB_EVENT_MASK_BUTTON_RELEASE | XCB_EVENT_MASK_POINTER_MOTION,
+            XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_ASYNC, confine ? window : XCB_NONE, XCB_NONE, XCB_CURRENT_TIME);
+        auto* reply = xcb_grab_pointer_reply(connection, cookie, nullptr);
+        bool success = reply && reply->status == XCB_GRAB_STATUS_SUCCESS;
+        std::free(reply);
+        return success;
+    }
+
+    bool XcbBackend::captureMouse(bool enable)
+    {
+        if (enable)
+            return grabPointer(false);
+        xcb_ungrab_pointer(connection, XCB_CURRENT_TIME);
+        xcb_flush(connection);
+        return true;
+    }
+
+    bool XcbBackend::supportsPointerLock() const
+    {
+#ifdef MANGO_HAS_XCB_INPUT
+        auto* ext = xcb_get_extension_data(connection, &xcb_input_id);
+        if (ext && ext->present)
+        {
+            auto* version = xcb_input_xi_query_version_reply(connection,
+                xcb_input_xi_query_version(connection, 2, 1), nullptr);
+            bool supported = version && (version->major_version > 2 ||
+                (version->major_version == 2 && version->minor_version >= 1));
+            std::free(version);
+            return supported;
+        }
+#endif
+        return false;
+    }
+
+#ifdef MANGO_HAS_XCB_INPUT
+    static void selectRawMotion(xcb_connection_t* connection, xcb_window_t root, uint32_t mask)
+    {
+        struct { xcb_input_event_mask_t header; uint32_t bits; } events {
+            { XCB_INPUT_DEVICE_ALL_MASTER, 1 }, mask };
+        xcb_input_xi_select_events(connection, root, 1, &events.header);
+    }
+#endif
+
+    void XcbBackend::beginPointerLock()
+    {
+#ifdef MANGO_HAS_XCB_INPUT
+        if (keyboard_focused && grabPointer(true))
+        {
+            input_opcode = xcb_get_extension_data(connection, &xcb_input_id)->major_opcode;
+            selectRawMotion(connection, root, XCB_INPUT_XI_EVENT_MASK_RAW_MOTION);
+            pointerLocked();
+            return;
+        }
+#endif
+        unlockPointer(PointerLockReason::Denied);
+    }
+
+    void XcbBackend::endPointerLock()
+    {
+#ifdef MANGO_HAS_XCB_INPUT
+        if (input_opcode)
+        {
+            input_opcode = 0;
+            selectRawMotion(connection, root, 0);
+            captureMouse(false);
+        }
+#endif
+    }
+
     void XcbBackend::updateCursor()
     {
         xcb_cursor_t cursor = XCB_NONE; // inherit the parent cursor
-        if (!cursor_visible)
+        if (!showCursor())
         {
             // A one-bit pixmap with a clear mask is completely transparent.
             const auto mask = xcb_generate_id(connection);
@@ -1528,6 +1603,26 @@ namespace mango
 
             switch (event->response_type & 0x7f)
             {
+#ifdef MANGO_HAS_XCB_INPUT
+                case XCB_GE_GENERIC:
+                {
+                    auto* motion = reinterpret_cast<xcb_input_raw_motion_event_t*>(event);
+                    if (input_opcode && motion->extension == input_opcode &&
+                        motion->event_type == XCB_INPUT_RAW_MOTION && motion->valuators_len)
+                    {
+                        uint32_t mask = *xcb_input_raw_button_press_valuator_mask(motion);
+                        auto* values = xcb_input_raw_button_press_axisvalues_raw(motion);
+                        auto delta = [&]() {
+                            auto value = *values++;
+                            return value.integral + value.frac / 4294967296.0;
+                        };
+                        double dx = mask & 1 ? delta() : 0;
+                        double dy = mask & 2 ? delta() : 0;
+                        owner->onMouseRelative(dx, dy);
+                    }
+                    break;
+                }
+#endif
                 case XCB_BUTTON_PRESS:
                 {
                     xcb_button_press_event_t* button_press = (xcb_button_press_event_t*)event;
@@ -1573,7 +1668,7 @@ namespace mango
                 case XCB_MOTION_NOTIFY:
                 {
                     xcb_motion_notify_event_t* motion = (xcb_motion_notify_event_t*)event;
-                    owner->onMouseMove(motion->event_x, motion->event_y);
+                    if (!owner->isPointerLocked()) owner->onMouseMove(motion->event_x, motion->event_y);
                     break;
                 }
 
@@ -1591,7 +1686,7 @@ namespace mango
                         if (!already)
                         {
                             u32 mask = translateKeyMask(key_press->state);
-                            owner->onKeyPress(code, mask);
+                            keyPress(code, mask);
                         }
                     }
                     break;
@@ -1644,12 +1739,14 @@ namespace mango
                 {
                     keyboard_focused = true;
                     syncKeyStateFromServer(this);
+                    pointerFocus(true);
                     break;
                 }
 
                 case XCB_FOCUS_OUT:
                 {
                     clearKeyState(this);
+                    pointerFocus(false);
                     break;
                 }
 

@@ -67,6 +67,7 @@
     <h2>WebGPU tests</h2>
     <div class="grid">
         <a class="card" href="wgpumipmap/"><h3>Mipmap filtering</h3><p>Compare filtering on rotating cubes, magnified pixels and a tilted ground plane.</p></a>
+        <a class="card" href="wgpupointer/"><h3>Pointer input</h3><p>Drag beyond the canvas or lock the pointer to move the crosshair with relative input.</p></a>
         @image_links@
     </div>
 </section>

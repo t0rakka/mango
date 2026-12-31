@@ -29,6 +29,9 @@ set_target_properties(vkmipmap PROPERTIES OUTPUT_NAME mipmap)
 
 file(COPY data DESTINATION ${CMAKE_CURRENT_BINARY_DIR})
 
+add_executable(vkpointer WIN32 ../pointer.cpp)
+set_target_properties(vkpointer PROPERTIES FOLDER "examples/vulkan")
+list(APPEND EXAMPLES vkpointer)
 list(LENGTH EXAMPLES _n)
 math(EXPR _mango_examples_added "${_mango_examples_added} + ${_n}")
 set(_mango_examples_added ${_mango_examples_added} PARENT_SCOPE)

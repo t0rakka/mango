@@ -132,7 +132,13 @@ namespace mango
         void setWindowPosition(int x, int y) override;
         void setWindowSize(int width, int height) override;
         void setTitle(const std::string& title) override;
+        int input_opcode = 0;
+        bool grabPointer(bool confine);
         void updateCursor() override;
+        bool captureMouse(bool enable) override;
+        bool supportsPointerLock() const override;
+        void beginPointerLock() override;
+        void endPointerLock() override;
         void setVisible(bool enable) override;
         math::int32x2 getWindowSize() const override;
         math::int32x2 getClientSize() const override;

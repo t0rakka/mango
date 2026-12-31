@@ -9,6 +9,7 @@
 #include <vector>
 #include <memory>
 #include <atomic>
+#include <mango/window/pointer.hpp>
 #include <mango/math/math.hpp>
 #include <mango/filesystem/filesystem.hpp>
 
@@ -277,9 +278,12 @@ namespace mango
     // Window
     // -----------------------------------------------------------------------
 
-    class Window : public NonCopyable
+    class Window : public NonCopyable, public PointerInput
     {
         friend class EventLoop;
+        bool captureMouse(bool enable) override;
+        void beginPointerLock() override;
+        void endPointerLock() override;
 
     protected:
         std::unique_ptr<WindowBackend> m_backend;
@@ -346,10 +350,11 @@ namespace mango
         virtual float getContentScale() const;
 
         // Per-window client area only. Visible by default. Hiding the pointer
-        // does not capture it or change mouse input. The getter returns this
-        // window's preference even when the pointer is elsewhere.
+        // does not capture it or change mouse input. A lock temporarily
+        // overrides the preference, and the getter reports effective visibility.
         void setCursorVisible(bool visible);
         bool isCursorVisible() const;
+        bool supportsPointerLock() const override;
 
         virtual math::int32x2 getCursorPosition() const;
 

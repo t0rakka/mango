@@ -349,8 +349,60 @@ namespace
     }
 #endif
 
+    struct TestPointer : PointerInput
+    {
+        bool supported = true;
+        int requests = 0;
+        int releases = 0;
+        PointerLockReason reason = PointerLockReason::Requested;
+
+        using PointerInput::pointerLocked;
+        using PointerInput::pointerFocus;
+        using PointerInput::unlockPointer;
+        bool supportsPointerLock() const override { return supported; }
+        bool captureMouse(bool) override { return true; }
+        void beginPointerLock() override { ++requests; }
+        void endPointerLock() override { ++releases; }
+        void onPointerLockChanged(PointerLockState, PointerLockReason why) override { reason = why; }
+    };
+
+    bool test_pointer_ownership()
+    {
+        TestPointer p;
+        CHECK(p.setMouseCapture(true));
+        CHECK(p.isMouseCaptured());
+        p.requestPointerLock();
+        p.requestPointerLock();
+        CHECK(!p.isMouseCaptured() && !p.setMouseCapture(true));
+        CHECK(p.requests == 1 && p.getPointerLockState() == PointerLockState::Pending);
+        p.releasePointerLock();
+        p.pointerLocked(); // late browser/compositor response
+        CHECK(!p.isPointerLocked() && p.releases == 1);
+        CHECK(p.reason == PointerLockReason::Released);
+        p.requestPointerLock();
+        p.pointerLocked();
+        CHECK(p.isPointerLocked());
+        p.pointerFocus(false);
+        CHECK(!p.isPointerLocked() && p.reason == PointerLockReason::FocusLost);
+        p.pointerFocus(true);
+        CHECK(p.requests == 2);
+        CHECK(p.setMouseCapture(true));
+        p.pointerFocus(false);
+        CHECK(!p.isMouseCaptured());
+        p.pointerFocus(true);
+        p.requestPointerLock();
+        p.unlockPointer(PointerLockReason::Denied);
+        CHECK(p.getPointerLockState() == PointerLockState::Unlocked);
+        CHECK(p.reason == PointerLockReason::Denied);
+        p.supported = false;
+        p.requestPointerLock();
+        CHECK(p.requests == 3 && p.reason == PointerLockReason::Unsupported);
+        return true;
+    }
+
     const Case cases[] =
     {
+        { "pointer_ownership", test_pointer_ownership },
 #if defined(MANGO_PLATFORM_WINDOWS)
         { "startup_visibility", test_startup_visibility },
 #endif

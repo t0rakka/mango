@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.19)
 project(mango
-        VERSION 3.19.3
+        VERSION 3.20.0
         DESCRIPTION "C++ Graphics Library for the NÖRDS"
         LANGUAGES CXX C)
 
@@ -529,6 +529,7 @@ if (BUILD_WINDOW)
             ${MANGO_INCLUDE_DIR}/window/event_loop.hpp
             ${MANGO_INCLUDE_DIR}/window/registry.hpp
             ${MANGO_INCLUDE_DIR}/window/window.hpp
+            ${MANGO_INCLUDE_DIR}/window/pointer.hpp
         )
 
     endif ()
@@ -603,6 +604,16 @@ if (BUILD_WINDOW)
             )
 
             list(APPEND WINDOW_SOURCES ${XDG_SHELL_PRIVATE_CODE} ${XDG_DECORATION_PRIVATE_CODE})
+            foreach(protocol pointer-constraints relative-pointer)
+                set(xml "${WAYLAND_PROTOCOLS_DIR}/unstable/${protocol}/${protocol}-unstable-v1.xml")
+                set(header "${CMAKE_CURRENT_BINARY_DIR}/${protocol}-client-protocol.h")
+                set(code "${CMAKE_CURRENT_BINARY_DIR}/${protocol}-protocol.c")
+                add_custom_command(OUTPUT ${header} ${code}
+                    COMMAND ${WAYLAND_SCANNER} client-header ${xml} ${header}
+                    COMMAND ${WAYLAND_SCANNER} private-code ${xml} ${code}
+                    DEPENDS ${xml} VERBATIM)
+                list(APPEND WINDOW_SOURCES ${header} ${code})
+            endforeach()
         endif()
 
     endif ()

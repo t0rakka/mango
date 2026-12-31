@@ -3,6 +3,7 @@
     Copyright (C) 2012-2025 Twilight Finland 3D Oy Ltd. All rights reserved.
 */
 #include <string>
+#include <vector>
 #include <sstream>
 #include <chrono>
 #include <thread>
@@ -379,6 +380,33 @@ namespace
 
         switch (imsg)
         {
+        case WM_SETFOCUS:
+        case WM_KILLFOCUS:
+            if (auto* backend = window->backend())
+                backend->pointerFocus(imsg == WM_SETFOCUS);
+            break;
+
+        case WM_CAPTURECHANGED:
+            if (auto* backend = window->backend())
+                backend->captureLost();
+            break;
+
+        case WM_INPUT:
+            if (window->isPointerLocked())
+            {
+                RAWINPUT input {};
+                UINT bytes = sizeof(input);
+                if (::GetRawInputData(reinterpret_cast<HRAWINPUT>(lparam), RID_INPUT, &input,
+                    &bytes, sizeof(RAWINPUTHEADER)) == sizeof(input) &&
+                    input.header.dwType == RIM_TYPEMOUSE && !(input.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE))
+                {
+                    const auto& mouse = input.data.mouse;
+                    if (mouse.lLastX || mouse.lLastY)
+                        window->onMouseRelative(mouse.lLastX, mouse.lLastY);
+                }
+            }
+            break;
+
         case WM_CREATE:
             break;
 
@@ -403,6 +431,8 @@ namespace
         case WM_MOVE:
         {
             auto* backend = static_cast<WindowContext*>(window->backend());
+            if (window->isPointerLocked() && !backend->clipMouse())
+                backend->unlockPointer(PointerLockReason::Lost);
             if (backend && backend->displayMonitor &&
                 backend->displayMonitor != MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST))
                 window->invalidate();
@@ -439,6 +469,12 @@ namespace
 
         case WM_SIZE:
         {
+            if (window->isPointerLocked())
+            {
+                auto* backend = static_cast<WindowContext*>(window->backend());
+                if (wparam == SIZE_MINIMIZED || !backend->clipMouse())
+                    backend->unlockPointer(PointerLockReason::Lost);
+            }
             int width = LOWORD(lparam);
             int height = HIWORD(lparam);
 
@@ -504,7 +540,7 @@ namespace
             {
                 Keycode code = virtualToEnum(wparam, lparam);
                 u32 mask = computeKeyMask();
-                window->onKeyPress(code, mask);
+                window->backend()->keyPress(code, mask);
             }
             return 0;
         }
@@ -588,7 +624,8 @@ namespace
             case WM_RBUTTONUP:
             case WM_MBUTTONUP:
             case WM_XBUTTONUP:
-                ::ReleaseCapture();
+                if (!window->isMouseCaptured() && !(wparam & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON | MK_XBUTTON1 | MK_XBUTTON2)))
+                    ::ReleaseCapture();
                 count = 0;
                 break;
 
@@ -639,7 +676,7 @@ namespace
         {
             short x = LOWORD(lparam);
             short y = HIWORD(lparam);
-            window->onMouseMove(x, y);
+            if (!window->isPointerLocked()) window->onMouseMove(x, y);
             return 0;
         }
 
@@ -904,6 +941,82 @@ namespace mango
         ::SetWindowTextW(hwnd, name.c_str());
     }
 
+    bool WindowContext::captureMouse(bool enable)
+    {
+        if (enable)
+        {
+            ::SetCapture(hwnd);
+            return ::GetCapture() == hwnd;
+        }
+        if (::GetCapture() == hwnd) ::ReleaseCapture();
+        return true;
+    }
+
+    bool WindowContext::supportsPointerLock() const
+    {
+        return true;
+    }
+
+    bool WindowContext::clipMouse()
+    {
+        RECT client {};
+        if (!::GetClientRect(hwnd, &client) || ::IsRectEmpty(&client))
+            return false;
+        ::MapWindowPoints(hwnd, nullptr, reinterpret_cast<POINT*>(&client), 2);
+        return ::ClipCursor(&client) != FALSE;
+    }
+
+    // Raw input registration is process-wide. Leave other consumers alone.
+    static bool ownsRawMouse(HWND expected)
+    {
+        UINT count = 0;
+        if (::GetRegisteredRawInputDevices(nullptr, &count, sizeof(RAWINPUTDEVICE)) == UINT(-1))
+            return false;
+        if (!count)
+            return expected == nullptr;
+        std::vector<RAWINPUTDEVICE> devices(count);
+        UINT n = ::GetRegisteredRawInputDevices(devices.data(), &count, sizeof(RAWINPUTDEVICE));
+        if (n == UINT(-1))
+            return false;
+        for (UINT i = 0; i < n; ++i)
+        {
+            const auto& device = devices[i];
+            if (device.usUsagePage == 1 && device.usUsage == 2)
+                return expected && device.hwndTarget == expected && device.dwFlags == 0;
+        }
+        return expected == nullptr;
+    }
+
+    void WindowContext::beginPointerLock()
+    {
+        RAWINPUTDEVICE mouse { 1, 2, 0, hwnd };
+        if (::GetFocus() == hwnd && ownsRawMouse(nullptr) &&
+            ::RegisterRawInputDevices(&mouse, 1, sizeof(mouse)))
+        {
+            raw_mouse = true;
+            if (clipMouse())
+            {
+                pointerLocked();
+                return;
+            }
+        }
+        unlockPointer(PointerLockReason::Denied);
+    }
+
+    void WindowContext::endPointerLock()
+    {
+        if (raw_mouse)
+        {
+            ::ClipCursor(nullptr);
+            if (ownsRawMouse(hwnd))
+            {
+                RAWINPUTDEVICE mouse { 1, 2, RIDEV_REMOVE, nullptr };
+                ::RegisterRawInputDevices(&mouse, 1, sizeof(mouse));
+            }
+            raw_mouse = false;
+        }
+    }
+
     void WindowContext::updateCursor()
     {
         // Refresh a stationary pointer without changing other windows or borders.
@@ -913,7 +1026,7 @@ namespace mango
             ::ScreenToClient(hwnd, &position) && ::GetClientRect(hwnd, &client) &&
             ::PtInRect(&client, position))
         {
-            ::SetCursor(cursor_visible ? ::LoadCursor(NULL, IDC_ARROW) : NULL);
+            ::SetCursor(showCursor() ? ::LoadCursor(NULL, IDC_ARROW) : NULL);
         }
     }
 

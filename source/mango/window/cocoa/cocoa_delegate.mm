@@ -51,6 +51,21 @@
     mangoWindow->invalidate();
 }
 
+- (void)windowDidBecomeKey:(NSNotification*)notification
+{
+    if (auto* backend = mangoWindow->backend())
+        backend->pointerFocus(true);
+}
+
+- (void)windowDidResignKey:(NSNotification*)notification
+{
+    if (auto* backend = static_cast<mango::WindowContext*>(mangoWindow->backend()))
+    {
+        for (auto& key : backend->keystate) key = 0;
+        backend->pointerFocus(false);
+    }
+}
+
 - (void)windowDidChangeScreen:(NSNotification*)notification
 {
     (void)notification;

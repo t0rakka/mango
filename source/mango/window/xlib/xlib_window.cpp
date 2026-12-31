@@ -20,6 +20,9 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <X11/extensions/Xrandr.h>
+#ifdef MANGO_HAS_XI2
+#include <X11/extensions/XInput2.h>
+#endif
 
 namespace
 {
@@ -1009,10 +1012,69 @@ namespace mango
         XFlush(dpy);
     }
 
+    bool XlibBackend::grabPointer(bool confine)
+    {
+        return XGrabPointer(x11Display(), x11Window(), False,
+            ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
+            GrabModeAsync, GrabModeAsync, confine ? x11Window() : None, None, CurrentTime) == GrabSuccess;
+    }
+
+    bool XlibBackend::captureMouse(bool enable)
+    {
+        if (enable)
+            return grabPointer(false);
+        XUngrabPointer(x11Display(), CurrentTime);
+        XFlush(x11Display());
+        return true;
+    }
+
+    bool XlibBackend::supportsPointerLock() const
+    {
+#ifdef MANGO_HAS_XI2
+        int opcode, event, error, major = 2, minor = 1;
+        return XQueryExtension(x11Display(), "XInputExtension", &opcode, &event, &error) &&
+            XIQueryVersion(x11Display(), &major, &minor) == Success && (major > 2 || minor >= 1);
+#else
+        return false;
+#endif
+    }
+
+    void XlibBackend::beginPointerLock()
+    {
+#ifdef MANGO_HAS_XI2
+        int event, error;
+        if (keyboard_focused && XQueryExtension(x11Display(), "XInputExtension", &input_opcode, &event, &error) &&
+            grabPointer(true))
+        {
+            unsigned char mask[XIMaskLen(XI_RawMotion)] {};
+            XISetMask(mask, XI_RawMotion);
+            XIEventMask events { XIAllMasterDevices, int(sizeof(mask)), mask };
+            XISelectEvents(x11Display(), DefaultRootWindow(x11Display()), &events, 1);
+            pointerLocked();
+            return;
+        }
+        input_opcode = 0;
+#endif
+        unlockPointer(PointerLockReason::Denied);
+    }
+
+    void XlibBackend::endPointerLock()
+    {
+#ifdef MANGO_HAS_XI2
+        if (input_opcode)
+        {
+            input_opcode = 0;
+            XIEventMask events { XIAllMasterDevices, 0, nullptr };
+            XISelectEvents(x11Display(), DefaultRootWindow(x11Display()), &events, 1);
+            captureMouse(false);
+        }
+#endif
+    }
+
     void XlibBackend::updateCursor()
     {
         Display* dpy = x11Display();
-        if (cursor_visible)
+        if (showCursor())
         {
             XUndefineCursor(dpy, x11Window());
         }
@@ -1120,6 +1182,23 @@ namespace mango
 
             switch (e.type)
             {
+#ifdef MANGO_HAS_XI2
+                case GenericEvent:
+                    if (input_opcode && e.xcookie.extension == input_opcode && e.xcookie.evtype == XI_RawMotion &&
+                        XGetEventData(x11Display(), &e.xcookie))
+                    {
+                        auto* motion = static_cast<XIRawEvent*>(e.xcookie.data);
+                        auto* values = motion->raw_values;
+                        if (motion->valuators.mask_len)
+                        {
+                            double dx = XIMaskIsSet(motion->valuators.mask, 0) ? *values++ : 0;
+                            double dy = XIMaskIsSet(motion->valuators.mask, 1) ? *values : 0;
+                            owner->onMouseRelative(dx, dy);
+                        }
+                        XFreeEventData(x11Display(), &e.xcookie);
+                    }
+                    break;
+#endif
                 case ButtonPress:
                 {
                     MouseButton button = translateButton(e.xbutton.button);
@@ -1163,7 +1242,7 @@ namespace mango
                 }
 
                 case MotionNotify:
-                    owner->onMouseMove(e.xmotion.x, e.xmotion.y);
+                    if (!owner->isPointerLocked()) owner->onMouseMove(e.xmotion.x, e.xmotion.y);
                     break;
 
                 case KeyPress:
@@ -1177,7 +1256,7 @@ namespace mango
                     if (!already)
                     {
                         u32 mask = translateKeyMask(e.xkey.state);
-                        owner->onKeyPress(code, mask);
+                        keyPress(code, mask);
                     }
                     break;
                 }
@@ -1216,12 +1295,14 @@ namespace mango
                 {
                     keyboard_focused = true;
                     syncKeyStateFromServer(this);
+                    pointerFocus(true);
                     break;
                 }
 
                 case FocusOut:
                 {
                     clearKeyState(this);
+                    pointerFocus(false);
                     break;
                 }
 

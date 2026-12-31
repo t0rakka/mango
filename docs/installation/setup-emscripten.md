@@ -153,6 +153,7 @@ For comparable output, use the same font libraries on both platforms.
 `WebGPUWindow::getContentScale()` reports the backing scale, including the
 device texture limit. `setCursorVisible(false)` hides the cursor only over
 the canvas without capturing the pointer. The cube demonstrates this during drag.
+Try `wgpupointer` for [drag capture and pointer lock](../examples/pointer.md).
 
 ### Standalone Compute JPEG comparison
 

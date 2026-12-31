@@ -41,6 +41,124 @@ namespace mango::webgpu
             applyCursor(visible);
     }
 
+    // Each canvas owns its listeners. A cancelled request can still succeed
+    // asynchronously, so keep its cleanup alive without retaining a C++ window.
+    EM_JS_DEPS(mango_pointer_deps, "$getWasmTableEntry");
+    EM_JS(void, mango_pointer_setup, (const char* selector, void* handle, uintptr_t notify), {
+        const canvas = document.querySelector(UTF8ToString(selector));
+        const events = new AbortController();
+        const options = {signal: events.signal};
+        const send = code => {
+            if (!events.signal.aborted) getWasmTableEntry(notify)(handle, code);
+        };
+        let wanted = false, pending = false, locked = false;
+        const fail = () => {
+            if (!pending) return;
+            pending = false;
+            if (wanted) {
+                wanted = false;
+                send(2);
+            }
+        };
+        function request() {
+            if (!wanted || pending || locked || document.hidden) return;
+            if (navigator.userActivation && !navigator.userActivation.isActive) return;
+            pending = true;
+            try {
+                const result = canvas.requestPointerLock();
+                if (result) result.catch(fail);
+            } catch (_) { fail(); }
+        }
+        // Capture phase lets the game consume or stop propagation of the event.
+        const gesture = {capture:true, signal:events.signal};
+        canvas.addEventListener('keydown', e => {
+            if (!e.repeat && e.code !== 'Escape') request();
+        }, gesture);
+        canvas.addEventListener('mousedown', request, gesture);
+        canvas.addEventListener('pointerdown', e => {
+            if (e.pointerType === 'mouse') canvas.mangoPointer.id = e.pointerId;
+        }, gesture);
+        canvas.addEventListener('lostpointercapture', e => {
+            if (e.pointerId === canvas.mangoPointer.id) send(3);
+        }, options);
+        // A tab switch need not cause the canvas itself to lose DOM focus.
+        window.addEventListener('blur', () => send(4), options);
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) send(4);
+        }, options);
+        document.addEventListener('pointerlockerror', fail, options);
+        document.addEventListener('pointerlockchange', () => {
+            if (document.pointerLockElement === canvas) {
+                if (!pending && !locked) return;
+                pending = false;
+                if (!wanted) {
+                    document.exitPointerLock();
+                    return;
+                }
+                locked = true;
+                send(1);
+            } else if (locked) {
+                locked = wanted = false;
+                send(0);
+            }
+        }, options);
+        canvas.mangoPointer = {
+            request() { wanted = true; request(); },
+            release() {
+                wanted = locked = false;
+                if (document.pointerLockElement === canvas) document.exitPointerLock();
+            },
+            dispose() {
+                this.release();
+                if (pending) {
+                    // Neither callback here references the departed window.
+                    const cleanup = () => {
+                        document.removeEventListener('pointerlockchange', cleanup);
+                        document.removeEventListener('pointerlockerror', cleanup);
+                        if (!canvas.mangoPointer && document.pointerLockElement === canvas)
+                            document.exitPointerLock();
+                    };
+                    document.addEventListener('pointerlockchange', cleanup);
+                    document.addEventListener('pointerlockerror', cleanup);
+                }
+                events.abort();
+                delete canvas.mangoPointer;
+            }
+        };
+    });
+
+    bool WebGPUWindow::supportsPointerLock() const
+    {
+        return EM_ASM_INT({
+            const canvas = document.querySelector(UTF8ToString($0));
+            return !!(canvas && canvas.requestPointerLock);
+        }, m_selector.c_str());
+    }
+
+    bool WebGPUWindow::captureMouse(bool enable)
+    {
+        return EM_ASM_INT({
+            const canvas = document.querySelector(UTF8ToString($0));
+            const id = canvas.mangoPointer?.id;
+            if (id === undefined) return !$1;
+            try {
+                if ($1) canvas.setPointerCapture(id);
+                else canvas.releasePointerCapture(id);
+                return !$1 || canvas.hasPointerCapture(id);
+            } catch (_) { return !$1; }
+        }, m_selector.c_str(), enable);
+    }
+
+    void WebGPUWindow::beginPointerLock()
+    {
+        EM_ASM({ document.querySelector(UTF8ToString($0)).mangoPointer?.request(); }, m_selector.c_str());
+    }
+
+    void WebGPUWindow::endPointerLock()
+    {
+        EM_ASM({ document.querySelector(UTF8ToString($0)).mangoPointer?.release(); }, m_selector.c_str());
+    }
+
     void WebGPUWindow::toggleFullscreen()
     {
         EM_ASM({
@@ -54,6 +172,32 @@ namespace mango::webgpu
     void WebGPUWindow::setInputCallbacks(bool enable)
     {
         const char* canvas = m_selector.c_str();
+        if (enable)
+        {
+            auto notify = +[](void* data, int code) {
+                auto* window = static_cast<WebGPUWindow*>(data);
+                switch (code)
+                {
+                    case 0: window->unlockPointer(PointerLockReason::Lost); break;
+                    case 1: window->pointerLocked(); break;
+                    case 2: window->unlockPointer(PointerLockReason::Denied); break;
+                    case 3: window->captureLost(); break;
+                    case 4:
+                        window->setMouseCapture(false);
+                        window->unlockPointer(PointerLockReason::FocusLost);
+                        break;
+                }
+            };
+            mango_pointer_setup(canvas, this, reinterpret_cast<uintptr_t>(notify));
+            if (getPointerLockState() == PointerLockState::Pending)
+                beginPointerLock();
+        }
+        else
+        {
+            setMouseCapture(false);
+            releasePointerLock();
+            EM_ASM({ document.querySelector(UTF8ToString($0))?.mangoPointer?.dispose(); }, canvas);
+        }
         auto key = +[](int type, const EmscriptenKeyboardEvent* event, void* data)
         {
             auto window = static_cast<WebGPUWindow*>(data);
@@ -62,6 +206,13 @@ namespace mango::webgpu
         auto mouse = +[](int type, const EmscriptenMouseEvent* event, void* data)
         {
             auto window = static_cast<WebGPUWindow*>(data);
+            if (type == EMSCRIPTEN_EVENT_MOUSELEAVE && (window->isPointerLocked() || window->isMouseCaptured()))
+                return false;
+            if (type == EMSCRIPTEN_EVENT_MOUSEMOVE && window->isPointerLocked())
+            {
+                window->onMouseRelative(event->movementX, event->movementY);
+                return false;
+            }
             double w = 0, h = 0;
             emscripten_get_element_css_size(window->m_selector.c_str(), &w, &h);
             if (w > 0 && h > 0)
@@ -74,7 +225,7 @@ namespace mango::webgpu
         };
         auto focus = +[](int type, const EmscriptenFocusEvent*, void* data)
         {
-            static_cast<WebGPUWindow*>(data)->onFocus(type == EMSCRIPTEN_EVENT_FOCUS);
+            static_cast<WebGPUWindow*>(data)->pointerFocus(type == EMSCRIPTEN_EVENT_FOCUS);
             return false;
         };
 

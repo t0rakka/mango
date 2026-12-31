@@ -224,7 +224,7 @@ namespace mango::cocoa
         {
             u32 mask = translateKeyMask(event.modifierFlags);
             Keycode code = translateKeyCode(u32(event.keyCode));
-            window->onKeyPress(code, mask);
+            context->keyPress(code, mask);
             setKeyState(context, code, true);
         }
     }
@@ -319,7 +319,10 @@ namespace mango::cocoa
         int x = 0;
         int y = 0;
         mousePositionInBacking(view, event, x, y);
-        window->onMouseMove(x, y);
+        if (window->isPointerLocked())
+            window->onMouseRelative([event deltaX], [event deltaY]);
+        else
+            window->onMouseMove(x, y);
     }
 
     void viewMouseMove(Window* window, NSView* view, NSEvent* event)

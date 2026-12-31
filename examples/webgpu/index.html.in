@@ -47,6 +47,7 @@
     }
 
     const shortcuts = {
+        wgpupointer: [['Drag', 'Capture'], ['L', 'Lock'], ['Esc', 'Release']],
         wgpubasic: [['Drag', 'Rotate'], ['Space', 'Pause']],
         wgpuquads: [['Arrows', 'Fly'], ['Drag', 'Fly'], ['Space', 'Pause']],
         wgpuwobble: [['1–3', 'Scenes'], ['← →', 'Previous / next'], ['A', 'Auto'], ['Space', 'Pause'], ['F', 'Fullscreen']],
@@ -62,6 +63,13 @@
             item.textContent = action;
             nav.append(keyLabel(key), item);
         }
+    }
+    if ('@example@' === 'wgpupointer') {
+        document.title = 'Mango · Pointer input';
+        const mode = document.createElement('span');
+        mode.id = 'mode';
+        mode.setAttribute('role', 'status');
+        nav.append(mode);
     }
     if ('@example@' === 'wgpuframebuffer') {
         document.title = 'Mango · Palette cycling';

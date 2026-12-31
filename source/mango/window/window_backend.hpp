@@ -31,6 +31,23 @@ namespace mango
     {
         Window* owner = nullptr;
         bool cursor_visible = true;
+        bool showCursor() const { return cursor_visible && !owner->isPointerLocked(); }
+        virtual bool captureMouse(bool) { return false; }
+        virtual bool supportsPointerLock() const { return false; }
+        virtual void beginPointerLock() { unlockPointer(PointerLockReason::Unsupported); }
+        virtual void endPointerLock() {}
+        void pointerLocked() { owner->pointerLocked(); }
+        void unlockPointer(PointerLockReason reason) { owner->unlockPointer(reason); }
+        void pointerFocus(bool focused) { owner->pointerFocus(focused); }
+        void captureLost() { owner->captureLost(); }
+        void keyPress(Keycode key, u32 mask)
+        {
+            if (key == KEYCODE_ESC && owner->isPointerLocked())
+                unlockPointer(PointerLockReason::Escaped);
+            else
+                owner->onKeyPress(key, mask);
+        }
+
         bool busy = false;
 
         enum class Visibility { Automatic, Hidden, Visible };

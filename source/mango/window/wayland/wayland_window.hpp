@@ -16,6 +16,10 @@
 #include <xkbcommon/xkbcommon.h>
 
 struct wl_cursor_theme;
+struct zwp_pointer_constraints_v1;
+struct zwp_locked_pointer_v1;
+struct zwp_relative_pointer_manager_v1;
+struct zwp_relative_pointer_v1;
 struct xdg_wm_base;
 struct xdg_surface;
 struct xdg_toplevel;
@@ -65,6 +69,11 @@ namespace mango
         bool keyboard_focused = false;
         bool key_pressed[256] = {};
 
+        zwp_pointer_constraints_v1* constraints = nullptr;
+        zwp_locked_pointer_v1* lock = nullptr;
+        zwp_relative_pointer_manager_v1* relative_manager = nullptr;
+        zwp_relative_pointer_v1* relative = nullptr;
+        unsigned buttons_down = 0;
         bool pointer_focused = false;
         bool dnd_pending_uri_list = false;
         bool dnd_has_uri_list = false;
@@ -98,6 +107,10 @@ namespace mango
         void setWindowSize(int width, int height) override;
         void setTitle(const std::string& title) override;
         void updateCursor() override;
+        bool captureMouse(bool enable) override;
+        bool supportsPointerLock() const override;
+        void beginPointerLock() override;
+        void endPointerLock() override;
         void setVisible(bool enable) override;
         math::int32x2 getWindowSize() const override;
         math::int32x2 getClientSize() const override;

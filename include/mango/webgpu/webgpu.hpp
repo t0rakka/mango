@@ -10,12 +10,13 @@
 #include <string>
 #include <string_view>
 #include <webgpu/webgpu_cpp.h>
+#include <mango/window/pointer.hpp>
 
 namespace mango::webgpu
 {
     // One browser canvas. The asynchronous requests and animation loop retain
     // the window until initialization fails, recovery is declined or quit is requested.
-    class WebGPUWindow
+    class WebGPUWindow : public PointerInput
     {
     public:
         virtual ~WebGPUWindow() = default;
@@ -24,7 +25,8 @@ namespace mango::webgpu
 
         // Like Window, affect only the client area and leave input uncaptured.
         void setCursorVisible(bool visible);
-        bool isCursorVisible() const { return m_cursorVisible; }
+        bool isCursorVisible() const { return m_cursorVisible && !isPointerLocked(); }
+        bool supportsPointerLock() const override;
         float getContentScale() const { return m_contentScale; }
         void toggleFullscreen();
 
@@ -49,7 +51,6 @@ namespace mango::webgpu
         virtual bool onKey(std::string_view /* code */, bool /* pressed */, bool /* repeat */) { return false; }
         // Canvas backing pixels and the DOM buttons mask. Leaving the canvas releases all buttons.
         virtual void onMouse(double /* x */, double /* y */, unsigned /* buttons */) {}
-        virtual void onFocus(bool /* focused */) {}
         virtual void onError(std::string_view message);
 
     private:
@@ -67,6 +68,9 @@ namespace mango::webgpu
         bool m_cursorVisible = true;
         float m_contentScale = 1.0f;
 
+        bool captureMouse(bool enable) override;
+        void beginPointerLock() override;
+        void endPointerLock() override;
         void applyCursor(bool visible);
 
         void setInputCallbacks(bool enable);

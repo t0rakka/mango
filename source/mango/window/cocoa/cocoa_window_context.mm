@@ -121,11 +121,43 @@ namespace mango
         return true;
     }
 
+    bool WindowContext::captureMouse(bool enable)
+    {
+        // AppKit sends dragged and mouse-up events to the originating view.
+        return !enable || [NSEvent pressedMouseButtons] != 0;
+    }
+
+    bool WindowContext::supportsPointerLock() const
+    {
+        return true;
+    }
+
+    void WindowContext::beginPointerLock()
+    {
+        NSWindow* win = (__bridge NSWindow*)ns_window;
+        if ([win isKeyWindow] && CGAssociateMouseAndMouseCursorPosition(false) == kCGErrorSuccess)
+        {
+            disassociated = true;
+            pointerLocked();
+        }
+        else
+            unlockPointer(PointerLockReason::Denied);
+    }
+
+    void WindowContext::endPointerLock()
+    {
+        if (disassociated)
+        {
+            CGAssociateMouseAndMouseCursorPosition(true);
+            disassociated = false;
+        }
+    }
+
     void WindowContext::updateCursor()
     {
         NSWindow* win = (__bridge NSWindow*)ns_window;
         MangoContentView* root = (MangoContentView*)[win contentView];
-        root.cursorHidden = !cursor_visible;
+        root.cursorHidden = !showCursor();
         [win invalidateCursorRectsForView:root];
     }
 
