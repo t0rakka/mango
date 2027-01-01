@@ -4,6 +4,7 @@
 */
 #include <mango/mango.hpp>
 #include <algorithm>
+#include <atomic>
 
 using namespace mango;
 using namespace mango::filesystem;
@@ -11,9 +12,6 @@ using namespace mango::image;
 
 namespace
 {
-
-    // Floyd-Steinberg is on by default for low palette counts unless --no-dithering.
-    constexpr int quantize_dither_default_max_colors = 32;
 
     struct ImageEncoderArgs
     {
@@ -29,9 +27,11 @@ namespace
         bool list_encoders = false;
         std::string probe_extension;
 
+        int width = 0;
+        int height = 0;
+        int reduce = 0;
         int quantize_colors = 0;
         bool dither = false;
-        bool dither_set = false;
 
         std::string error;
     };
@@ -178,6 +178,23 @@ namespace
                 args.output_filename = value;
             });
 
+        commands.option2D("--size", "resize to exact dimensions (e.g. 600x400)",
+            [&](int width, int height)
+            {
+                if (!isValidImageDecodeDimensions(width, height))
+                    args.error = "Requested --size exceeds Mango's image dimensions.";
+                args.width = width;
+                args.height = height;
+            });
+
+        commands.optionInt("--reduce", "divide each dimension by N (1 = unchanged, 2 = half)",
+            [&](int value)
+            {
+                if (value < 1)
+                    args.error = "Expected --reduce to be a positive integer.";
+                args.reduce = value;
+            });
+
         commands.optionInt("--compression", "PNG libdeflate 0..12, zlib 0..9, fpng fixed; JXL 1..10, WP2 0..6",
             [&](int value)
             {
@@ -235,26 +252,23 @@ namespace
                 args.linear = true;
             });
 
-        commands.optionInt("--quantize", "quantize to N palette colors (1..256) before encode; "
-            "dithering defaults on for N<=" + std::to_string(quantize_dither_default_max_colors),
-            [&](int value)
-            {
-                args.quantize_colors = std::max(1, std::min(value, 256));
-            });
+        auto palette = [&](int value)
+        {
+            if (value < 1 || value > 256)
+                args.error = "Expected a palette size of 1..256 colors.";
+            args.quantize_colors = value;
+        };
 
-        commands.flag("--dithering", "force Floyd-Steinberg dithering during --quantize",
-            [&]()
-            {
-                args.dither = true;
-                args.dither_set = true;
-            });
+        commands.optionInt("--palette", "reduce to 1..256 colors before encoding", palette);
+        commands.optionInt("--quantize", "alias for --palette", palette);
 
-        commands.flag("--no-dithering", "disable dithering (overrides low-palette default)",
-            [&]()
-            {
-                args.dither = false;
-                args.dither_set = true;
-            });
+        auto dither = [&](bool enabled)
+        {
+            args.dither = enabled;
+        };
+
+        commands.optionBool("--dither", "Floyd-Steinberg dithering with --palette (default off)", dither);
+        commands.optionBool("--dithering", "alias for --dither", dither);
 
         commands.flag("--info", "enable decoder/encoder diagnostic output",
             [&]()
@@ -280,45 +294,25 @@ namespace
         });
     }
 
-    bool resolveQuantizeDithering(const ImageEncoderArgs& args)
-    {
-        if (args.dither_set)
-        {
-            return args.dither;
-        }
-
-        return args.quantize_colors > 0 &&
-               args.quantize_colors <= quantize_dither_default_max_colors;
-    }
-
-    ImageEncodeStatus saveWithQuantize(Bitmap& bitmap, const std::string& output, const ImageEncoderArgs& args)
+    ImageEncodeStatus saveWithQuantize(Bitmap& bitmap, const std::string& output, const ImageEncoderArgs& args,
+        int colors, const ImageEncodeCapabilities& caps)
     {
         ImageEncodeOptions encode_options = args.options;
         encode_options.lossless = args.lossless;
 
         const std::string extension = normalizeFormatExtension(getExtension(output));
 
-        if (args.quantize_colors > 0)
+        if (colors > 0)
         {
-            const bool dither = resolveQuantizeDithering(args);
+            const bool dither = args.dither;
             encode_options.dithering = dither;
 
-            const ImageEncodeCapabilities caps = getImageEncodeCapabilities(extension);
+            IndexedEncodeTarget target;
+            auto indexed = quantizeToIndexedBitmap(
+                bitmap, colors, dither, encode_options.quality, extension, &target);
 
-            if (!caps.indexed() && !caps.indexedAutoQuantize())
+            if (caps.indexed() || caps.indexedAutoQuantize())
             {
-                ImageEncodeStatus status;
-                status.setError("[mango-image-encoder] Format \"{}\" does not support indexed encoding.", extension);
-                return status;
-            }
-
-            if (caps.indexed())
-            {
-                IndexedEncodeTarget target;
-
-                std::unique_ptr<Bitmap> indexed = quantizeToIndexedBitmap(
-                    bitmap, args.quantize_colors, dither, encode_options.quality, extension, &target);
-
                 printLine("  quantize: {} colors -> table {} ({}-bit indices), dithering: {}",
                     target.color_count, target.table_size, target.index_bit_depth,
                     dither ? "on" : "off");
@@ -326,13 +320,12 @@ namespace
                 return indexed->save(output, encode_options);
             }
 
-            // indexed_auto (GIF): tool-side quantize for explicit color count / dither control.
-            std::unique_ptr<Bitmap> indexed = quantizeToIndexedBitmap(
-                bitmap, args.quantize_colors, dither, encode_options.quality, extension);
-
-            printLine("  quantize: {} colors, dithering: {}", args.quantize_colors, dither ? "on" : "off");
-
-            return indexed->save(output, encode_options);
+            // Apply the same color reduction to truecolor output (e.g. JPEG).
+            printLine("  quantize: {} colors -> RGB, dithering: {}", colors, dither ? "on" : "off");
+            const Format rgba(32, Format::UNORM, Format::RGBA, 8, 8, 8, 8);
+            Bitmap expanded(*indexed, rgba);
+            encode_options.dithering = false;
+            return expanded.save(output, encode_options);
         }
 
         encode_options.dithering = args.dither;
@@ -340,8 +333,9 @@ namespace
         return bitmap.save(output, encode_options);
     }
 
-    void runEncoder(const ImageEncoderArgs& args)
+    bool runEncoder(const ImageEncoderArgs& args)
     {
+        std::atomic<bool> success = true;
         ConcurrentQueue q;
 
         for (const auto& filename : args.filenames)
@@ -357,37 +351,68 @@ namespace
                 output = std::string(removeExtension(output)) + args.request_format;
             }
 
+            const auto extension = normalizeFormatExtension(getExtension(output));
+            const auto caps = getImageEncodeCapabilities(extension);
             printLine("Processing: \"{}\" --> \"{}\"", filename, output);
 
-            q.enqueue([=]
+            q.enqueue([&args, &success, filename, output, caps]
             {
-                std::unique_ptr<Bitmap> bitmap;
+                auto bitmap = std::make_unique<Bitmap>(filename);
+                if (!bitmap->image)
+                {
+                    success = false;
+                    return;
+                }
+
+                const int divisor = std::max(1, args.reduce);
+                const int width = args.width ? args.width : std::max(1, bitmap->width / divisor);
+                const int height = args.height ? args.height : std::max(1, bitmap->height / divisor);
+                int colors = args.quantize_colors;
+
+                if (width != bitmap->width || height != bitmap->height)
+                {
+                    // Filter resolved colors. Palette indices have no spatial meaning.
+                    if (!colors && bitmap->palette && !args.luminance)
+                    {
+                        const Palette& palette = *bitmap->palette;
+                        // The RGB quantizer would discard palette transparency.
+                        if ((caps.indexed() || caps.indexedAutoQuantize()) &&
+                            std::all_of(palette.color, palette.color + palette.size, [](Color c) { return c.a == 255; }))
+                        {
+                            colors = int(palette.size);
+                        }
+                    }
+
+                    Format format(32, Format::UNORM, Format::RGBA, 8, 8, 8, 8);
+                    format.flags |= bitmap->format.flags & Format::MASK;
+                    TemporaryBitmap source(*bitmap, format);
+                    auto resized = std::make_unique<Bitmap>(width, height, format);
+                    u32_bicubic_blit(*resized, source, 0, 0, float(source.width), float(source.height));
+                    printLine("  resize: {}x{} -> {}x{}", source.width, source.height, width, height);
+                    bitmap = std::move(resized);
+                }
 
                 if (args.luminance)
                 {
-                    Bitmap temp(filename);
-                    bitmap = std::make_unique<LuminanceBitmap>(temp, false, args.linear);
+                    bitmap = std::make_unique<LuminanceBitmap>(*bitmap, false, args.linear);
                 }
-                else
+                else if (args.linear && !bitmap->format.isLinear())
                 {
-                    bitmap = std::make_unique<Bitmap>(filename);
-
-                    if (args.linear && !bitmap->format.isLinear())
-                    {
-                        srgbToLinear(*bitmap);
-                    }
+                    srgbToLinear(*bitmap);
                 }
 
-                ImageEncodeStatus status = saveWithQuantize(*bitmap, output, args);
+                ImageEncodeStatus status = saveWithQuantize(*bitmap, output, args, colors, caps);
 
                 if (!status)
                 {
-                    printLine(Print::Warning, "{}", status.info);
+                    success = false;
+                    fmt::print(stderr, "Failed to write {}: {}\n", output, status.info);
                 }
             });
         }
 
         q.wait();
+        return success;
     }
 
 } // namespace
@@ -428,6 +453,17 @@ int main(int argc, const char* argv[])
         return 0;
     }
 
-    runEncoder(args);
-    return 0;
+    if (args.width && args.reduce)
+    {
+        printLine("Choose either --size or --reduce.");
+        return 1;
+    }
+
+    if (args.dither && !args.quantize_colors)
+    {
+        printLine("--dither requires --palette or --quantize.");
+        return 1;
+    }
+
+    return runEncoder(args) ? 0 : 1;
 }

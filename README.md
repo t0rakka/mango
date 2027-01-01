@@ -5,7 +5,7 @@
 
 #### [Installation](docs/installation/setup.md) · [Documentation](docs/README.md) · [Examples](docs/examples/examples.md) · [Roadmap](ROADMAP.md)
 
-**Live demos** · [WebGPU](https://liimatta.org/t0rakka-code/mango-webgpu/site/) · [WebGPU (threaded)](https://liimatta.org/t0rakka-code/mango-webgpu-threads/site/)
+**Live demos** · [WebGPU](https://liimatta.org/t0rakka-code/mango-webgpu/site/)
 
 ---
 

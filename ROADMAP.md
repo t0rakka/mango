@@ -8,9 +8,9 @@ local Commando port now runs Classic and Remix in Chromium. It lives in
 the separate `retrogames` checkout and uses the same simulation, mixer
 and assets as the desktop game.
 
-**Published demos** · [WebGPU](https://liimatta.org/t0rakka-code/mango-webgpu/site/) · [WebGPU with threads](https://liimatta.org/t0rakka-code/mango-webgpu-threads/site/)
+**Published demos** · [WebGPU](https://liimatta.org/t0rakka-code/mango-webgpu/site/)
 
-Published snapshots can lag behind `main`. Use a local build to test a checkout.
+The published snapshot can lag behind `main`. Use a local build to test a checkout.
 
 ### Next priorities
 

@@ -395,6 +395,35 @@ mango:            3.2           4.3        699
 ```
 
 
+### Resizing and palette encoding
+
+```sh
+mango-image-encoder --size=600x400 --output=preview.png photo.jpg
+mango-image-encoder --reduce=3 --palette=256 --dither --output=small.png art.png
+```
+
+Choose one sizing option. `--size` sets both dimensions exactly, which can
+change the aspect ratio. `--reduce=N` divides each dimension by a positive
+integer, rounding down to at least one pixel. A divisor of 1 skips resizing.
+
+Resizing uses Mango's RGBA8 resizer before quantization. For indexed input
+and an indexed output format, the encoder automatically quantizes the resized
+image to the original palette size. Transparent palettes default to RGBA
+where supported, since explicitly quantizing with the RGB quantizer drops alpha.
+
+`--palette=N` (also `--quantize=N`) reduces the image to 1–256 colors
+before encoding. PNG can store the palette directly. For JPEG, the encoder
+expands the reduced image back to RGB. Lossy compression and chroma
+subsampling can introduce additional colors when decoded.
+
+```sh
+mango-image-encoder --reduce=2 --palette=2 --dither --subsampling=16x16 --output=retro.jpg art.png
+```
+
+Floyd–Steinberg dithering defaults to off for every palette size. Use
+`--dither`, `--dither=on` or `--dither=true` to enable it during quantization.
+Use `--dither=off` or `--dither=false` to disable it. The last setting wins.
+
 ### Encoder effort
 
 `ImageEncodeOptions::compression` and `mango-image-encoder --compression`

@@ -34,6 +34,7 @@ set(MANGO_TESTS
     core_checksum
     core_commandline
     apng_test
+    bicubic_test
     image_inspect_test
     jpeg_marker_test
     quantize_test

@@ -47,13 +47,21 @@ namespace
                 series3 += delta;
                 m_table[i] = p0 + p1 + p2 + p3;
 
-                int32x4 scale = convert<int32x4>(m_table[i] * 256.0f);
+                int32x4 scale = fixedWeights(m_table[i]);
                 m_s16_table[i] = simd::narrow(scale, scale);
             }
         }
 
         ~CubicTable()
         {
+        }
+
+        // Keep constant colors and opaque alpha exact after rounding.
+        static int32x4 fixedWeights(float32x4 weights)
+        {
+            int32x4 w = convert<int32x4>(weights * 256.0f);
+            w.y = 256 - w.x - w.z - w.w;
+            return w;
         }
 
         const float32x4 cubicfv(int index) const
@@ -91,16 +99,29 @@ namespace
         return simd::pack(convert<int32x4>(s));
     }
 
-    // Reproduce the original 32-row accumulation even when a smaller
-    // work unit starts partway through a band.
-    float band_origin(float ypos, float dy, int y)
+    // A half-open source interval in 24.8 fixed point. Compute each boundary
+    // directly to prevent accumulated rounding error at the far edge.
+    struct AreaSpan
     {
-        const int base = y & ~31;
-        float fy = ypos + base * dy;
-        for (int i = base; i < y; ++i)
-            fy += dy;
-        return fy;
-    }
+        int first, last;
+        float start, end, scale;
+
+        AreaSpan(int index, float origin, double step, int limit)
+        {
+            const int a = int((origin + index * step) * 256.0);
+            const int b = int((origin + (index + 1) * step) * 256.0);
+            first = a >> 8;
+            last = std::min(limit - 1, (b - 1) >> 8);
+            start = (a & 255) / 256.0f;
+            end = ((-b) & 255) / 256.0f;
+            scale = 256.0f / float(b - a);
+        }
+
+        float weight(int i) const
+        {
+            return 1.0f - (i == first ? start : 0.0f) - (i == last ? end : 0.0f);
+        }
+    };
 
     template <class F>
     void parallel_bands(int height, F&& process)
@@ -115,62 +136,36 @@ namespace
 
     void u32_bicubic_xmin_ymin(const Surface& dest, const Surface& source, float xpos, float ypos, float xsize, float ysize)
     {
-        const float inv_area = 1.0f / ((xsize / dest.width) * (ysize / dest.height));
-
-        const float dx = xsize / dest.width;
-        const float dy = ysize / dest.height;
+        const double dx = double(xsize) / dest.width;
+        const double dy = double(ysize) / dest.height;
 
         parallel_bands(dest.height, [&](int y0, int y1)
         {
-            float fy = band_origin(ypos, dy, y0);
-
             for (int y = y0; y < y1; ++y)
             {
-                const int py0 = int(fy * 256.0f); fy += dy;
-                const int py1 = int(fy * 256.0f);
-
-                const float fy0 = (py0 & 0xff) / 256.0f * inv_area;
-                const float fy1 = (1.0f - ((py1 & 0xff) / 256.0f)) * inv_area;
-
-                const int iy0 = py0 >> 8;
-                const int iy1 = std::min(source.height - 1, py1 >> 8);
+                const AreaSpan ys(y, ypos, dy, source.height);
 
                 u32* buffer = dest.address<u32>(0, y);
 
-                float fx = xpos;
-
                 for (int x = 0; x < dest.width; ++x)
                 {
-                    const int px0 = int(fx * 256.0f); fx += dx;
-                    const int px1 = int(fx * 256.0f);
-
-                    const float fx0 = (px0 & 0xff) / 256.0f;
-                    const float fx1 = 1.0f - ((px1 & 0xff) / 256.0f);
-
-                    const int ix0 = px0 >> 8;
-                    const int ix1 = std::min(source.width - 1, px1 >> 8);
+                    const AreaSpan xs(x, xpos, dx, source.width);
 
                     float32x4 v = 0.0f;
 
-                    for (int j = iy0; j <= iy1; ++j)
+                    for (int j = ys.first; j <= ys.last; ++j)
                     {
                         u32* scan = source.address<u32>(0, j);
 
-                        float yfactor = inv_area;
-                        if (j == iy0) yfactor -= fy0;
-                        if (j == iy1) yfactor -= fy1;
-
-                        for (int i = ix0; i <= ix1; ++i)
+                        float32x4 row = 0.0f;
+                        for (int i = xs.first; i <= xs.last; ++i)
                         {
-                            float xfactor = yfactor;
-                            if (i == ix0) xfactor -= fx0 * yfactor;
-                            if (i == ix1) xfactor -= fx1 * yfactor;
-
-                            v = madd(v, unpack(scan, i), xfactor);
+                            row = madd(row, unpack(scan, i), xs.weight(i));
                         }
+                        v = madd(v, row, ys.weight(j));
                     }
 
-                    buffer[x] = pack(v);
+                    buffer[x] = pack(v * (xs.scale * ys.scale));
                 }
             }
         });
@@ -180,11 +175,9 @@ namespace
     {
         CubicTable<8> table;
 
-        const float inv_area = dest.width / xsize;
-
         const int ymax = source.height - 1;
 
-        const float dx = xsize / dest.width;
+        const double dx = double(xsize) / dest.width;
         const float dy = ysize / dest.height;
 
         parallel_bands(dest.height, [&](int y0, int y1)
@@ -207,31 +200,18 @@ namespace
 
                 u32* buffer = dest.address<u32>(0, y);
 
-                float fx = xpos;
-
                 for (int x = 0; x < dest.width; ++x)
                 {
-                    const int px0 = int(fx * 256.0f); fx += dx;
-                    const int px1 = int(fx * 256.0f);
-
-                    const float fx0 = (px0 & 0xff) / 256.0f;
-                    const float fx1 = 1.0f - ((px1 & 0xff) / 256.0f);
-
-                    const int ix0 = px0 >> 8;
-                    const int ix1 = std::min(ymax, px1 >> 8);
+                    const AreaSpan xs(x, xpos, dx, source.width);
 
                     float32x4 v0 = 0.0f;
                     float32x4 v1 = v0;
                     float32x4 v2 = v0;
                     float32x4 v3 = v0;
 
-                    for (int i = ix0; i <= ix1; ++i)
+                    for (int i = xs.first; i <= xs.last; ++i)
                     {
-                        float xfactor = inv_area;
-                        if (i == ix0) xfactor -= fx0 * inv_area;
-                        if (i == ix1) xfactor -= fx1 * inv_area;
-
-                        const float32x4 xxxx(xfactor);
+                        const float32x4 xxxx(xs.weight(i) * xs.scale);
 
                         v0 = madd(v0, unpack(scan0, i), xxxx);
                         v1 = madd(v1, unpack(scan1, i), xxxx);
@@ -254,28 +234,16 @@ namespace
     {
         CubicTable<8> table;
 
-        const float inv_area = dest.height / ysize;
-
         const int xmax = source.width - 1;
-        const int ymax = source.height - 1;
 
         const float dx = xsize / dest.width;
-        const float dy = ysize / dest.height;
+        const double dy = double(ysize) / dest.height;
 
         parallel_bands(dest.height, [&](int y0, int y1)
         {
-            float fy = band_origin(ypos, dy, y0);
-
             for (int y = y0; y < y1; ++y)
             {
-                const int py0 = int(fy * 256.0f); fy += dy;
-                const int py1 = int(fy * 256.0f);
-
-                const float fy0 = (py0 & 0xff) / 256.0f * inv_area;
-                const float fy1 = (1.0f - ((py1 & 0xff) / 256.0f)) * inv_area;
-
-                const int iy0 = py0 >> 8;
-                const int iy1 = std::min(ymax, py1 >> 8);
+                const AreaSpan ys(y, ypos, dy, source.height);
 
                 u32* buffer = dest.address<u32>(0, y);
 
@@ -295,15 +263,11 @@ namespace
                     float32x4 v2 = 0.0f;
                     float32x4 v3 = 0.0f;
 
-                    for (int j = iy0; j <= iy1; ++j)
+                    for (int j = ys.first; j <= ys.last; ++j)
                     {
                         u32* scan = source.address<u32>(0, j);
 
-                        float yfactor = inv_area;
-                        if (j == iy0) yfactor -= fy0;
-                        if (j == iy1) yfactor -= fy1;
-
-                        const float32x4 xxxx(yfactor);
+                        const float32x4 xxxx(ys.weight(j) * ys.scale);
 
                         v0 = madd(v0, unpack(scan, nx0), xxxx);
                         v1 = madd(v1, unpack(scan, nx1), xxxx);
@@ -353,7 +317,7 @@ namespace
 
                 u32* buffer = dest.address<u32>(0, y);
 
-                const int32x4 v_yscale = convert<int32x4>(yscale * 256.0f);
+                const int32x4 v_yscale = table.fixedWeights(yscale);
 
                 for (int x = 0; x < dest.width; ++x)
                 {
@@ -437,7 +401,7 @@ namespace
             {
                 int py = int((ypos + dy * y) * 256.0f);
                 const float32x4 yscale = table.cubicfv(py);
-                const int32x4 v_yscale = convert<int32x4>(yscale * 256.0f);
+                const int32x4 v_yscale = table.fixedWeights(yscale);
                 int iy = py >> 8;
 
                 const u32* scan0 = source.address<u32>(0, std::max(ymin, iy - 1));
@@ -462,7 +426,7 @@ namespace
                     uint8x16 s2;
                     uint8x16 s3;
 
-                    if (x >= 1 && x < dest.width - 2)
+                    if (ix >= 1 && ix < xmax - 1)
                     {
                         // no clipping required for interior
                         const int x0 = ix - 1;
@@ -516,19 +480,19 @@ namespace
 
                     int32x4 r_0 = simd::madd(r0001, v_xscale);
                     int32x4 r_1 = simd::madd(r0203, v_xscale);
-                    int32x4 r = mullo(hadd(r_0, r_1), v_yscale) >> 16;
+                    int32x4 r = mullo(hadd(r_0, r_1), v_yscale);
 
                     int32x4 g_0 = simd::madd(g0001, v_xscale);
                     int32x4 g_1 = simd::madd(g0203, v_xscale);
-                    int32x4 g = mullo(hadd(g_0, g_1), v_yscale) >> 16;
+                    int32x4 g = mullo(hadd(g_0, g_1), v_yscale);
 
                     int32x4 b_0 = simd::madd(b0001, v_xscale);
                     int32x4 b_1 = simd::madd(b0203, v_xscale);
-                    int32x4 b = mullo(hadd(b_0, b_1), v_yscale) >> 16;
+                    int32x4 b = mullo(hadd(b_0, b_1), v_yscale);
 
                     int32x4 a_0 = simd::madd(a0001, v_xscale);
                     int32x4 a_1 = simd::madd(a0203, v_xscale);
-                    int32x4 a = mullo(hadd(a_0, a_1), v_yscale) >> 16;
+                    int32x4 a = mullo(hadd(a_0, a_1), v_yscale);
 
                     int32x4 rb0 = unpacklo(r, b);
                     int32x4 rb1 = unpackhi(r, b);
@@ -540,7 +504,7 @@ namespace
 
                     int32x4 rgba0 = unpacklo(rb, ga);
                     int32x4 rgba1 = unpackhi(rb, ga);
-                    u32 rgba = simd::pack(rgba0 + rgba1);
+                    u32 rgba = simd::pack((rgba0 + rgba1 + int32x4(32768)) >> 16);
 
                     buffer[x] = rgba;
                 }

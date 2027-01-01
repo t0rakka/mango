@@ -127,6 +127,7 @@ namespace mango
     public:
         using Action = std::function<void()>;
         using ValueAction = std::function<void(std::string_view)>;
+        using BoolAction = std::function<void(bool value)>;
         using IntAction = std::function<void(int value)>;
         using FloatAction = std::function<void(float value)>;
         using Size2DAction = std::function<void(int width, int height)>;
@@ -166,6 +167,10 @@ namespace mango
         // Boolean / switch flag: --name
         CommandLine& flag(std::string_view name, Action action) const;
         CommandLine& flag(std::string_view name, std::string_view help, Action action) const;
+
+        // Optional inline boolean: --name, --name=on|off or --name=true|false.
+        CommandLine& optionBool(std::string_view name, BoolAction action) const;
+        CommandLine& optionBool(std::string_view name, std::string_view help, BoolAction action) const;
 
         // Option that consumes the next argument: --name value  (or --name=value)
         CommandLine& option(std::string_view name, ValueAction action) const;
@@ -212,6 +217,7 @@ namespace mango
             Int,
             Float,
             Size2D,
+            Bool,
         };
 
         struct Handler

@@ -917,6 +917,7 @@ namespace mango
                     }
                     break;
 
+                case ValueType::Bool:
                 case ValueType::Int:
                     if (!handler.intAction)
                     {
@@ -986,6 +987,23 @@ namespace mango
         handler.takesValue = true;
         handler.valueType = ValueType::String;
         handler.valueAction = std::move(action);
+        registerHandler(std::move(handler));
+        return const_cast<CommandLine&>(*this);
+    }
+
+    CommandLine& CommandLine::optionBool(std::string_view name, BoolAction action) const
+    {
+        return optionBool(name, {}, std::move(action));
+    }
+
+    CommandLine& CommandLine::optionBool(std::string_view name, std::string_view help, BoolAction action) const
+    {
+        Handler handler;
+        handler.name = std::string(name);
+        handler.help = std::string(help);
+        handler.takesValue = true;
+        handler.valueType = ValueType::Bool;
+        handler.intAction = std::move(action);
         registerHandler(std::move(handler));
         return const_cast<CommandLine&>(*this);
     }
@@ -1121,6 +1139,10 @@ namespace mango
                 {
                     value = arg.substr(eq + 1);
                 }
+                else if (handler->valueType == ValueType::Bool)
+                {
+                    value = "true";
+                }
                 else
                 {
                     if (i + 1 >= m_argv.size())
@@ -1136,6 +1158,18 @@ namespace mango
 
                 switch (handler->valueType)
                 {
+                    case ValueType::Bool:
+                        if (value == "true" || value == "on")
+                            handler->intAction(true);
+                        else if (value == "false" || value == "off")
+                            handler->intAction(false);
+                        else
+                        {
+                            printLine("Invalid value for option: {} (expected on, off, true or false)", name);
+                            return false;
+                        }
+                        break;
+
                     case ValueType::Int:
                     {
                         int parsed = 0;
@@ -1244,6 +1278,8 @@ namespace mango
         {
             switch (type)
             {
+                case ValueType::Bool:
+                    return "[=on|off|true|false]";
                 case ValueType::Int:
                     return " [=<integer>]";
                 case ValueType::Float:

@@ -182,6 +182,30 @@ namespace
         return true;
     }
 
+    bool test_optionBool()
+    {
+        std::vector<std::string> storage;
+        CommandLine commands = make_commands(
+            { "tool", "--dither", "input.jpg", "--dither=false", "--dither=true",
+              "--dither=off", "--dither=on" }, storage);
+        std::vector<bool> values;
+        commands.optionBool("--dither", [&](bool value) { values.push_back(value); });
+
+        CHECK(commands.parse());
+        CHECK(values == std::vector<bool>({ true, false, true, false, true }));
+        CHECK(commands.positionals().size() == 1);
+        CHECK(commands.positionals()[0] == "input.jpg");
+
+        for (const char* arg : { "--dither=", "--dither=maybe" })
+        {
+            CommandLine invalid = make_commands({ "tool", arg }, storage);
+            invalid.optionBool("--dither", [&](bool value) { values.push_back(value); });
+            CHECK(!invalid.parse());
+            CHECK(values.size() == 5);
+        }
+        return true;
+    }
+
     bool test_option2D_inline_value()
     {
         std::vector<std::string> storage;
@@ -312,6 +336,7 @@ namespace
         { "missing option value",          test_missing_option_value },
         { "help returns false",            test_help_returns_false },
         { "required positional",           test_required_positional },
+        { "optionBool",                    test_optionBool },
         { "flag inline value rejected",    test_flag_with_inline_value_rejected },
         { "option2D inline value",         test_option2D_inline_value },
         { "option2D separate value",       test_option2D_separate_value },
